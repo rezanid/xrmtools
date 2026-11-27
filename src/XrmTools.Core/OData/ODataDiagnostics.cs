@@ -28,7 +28,8 @@ internal static class ODataDiagnostics
                 if (expression.Length != 0)
                     references.Add((lineStarts[line] + column + group.Index + group.Value.Length - group.Value.TrimStart().Length, expression));
             }
-        }, (line, column, name) => diagnostics.Add(new(lineStarts[line] + column, name.Length, $"Duplicate request name '{name}'. Choose a unique name.")));
+        }, (line, column, name) => diagnostics.Add(new(lineStarts[line] + column, name.Length, $"Duplicate request name '{name}'. Choose a unique name.")),
+            guardError: (line, column, length, message) => diagnostics.Add(new(lineStarts[line] + column, Math.Min(length, text.Length - lineStarts[line] - column), message)));
 
         if (environmentVariables != null) document.SetEnvironmentVariables(environmentVariables);
         if (environmentError != null)

@@ -147,6 +147,18 @@ internal sealed class ODataExecutionCoordinator : IDisposable
                     var run = current.IsDocument ? captures.Begin(document, row.Request, current.Environment) : manualRun;
                     response = await send(document, row.Request, current.Environment, token, captures, run);
                     token.ThrowIfCancellationRequested();
+                    if (response.IsSkipped)
+                    {
+                        lock (gate)
+                        {
+                            if (closed) return;
+                            row.State = "Skipped";
+                            row.Message = LimitMessage(response.Status);
+                            row.ElapsedMilliseconds = watch.Elapsed.TotalMilliseconds;
+                        }
+                        Notify();
+                        continue;
+                    }
                     if (response.CanCapture)
                     {
                         var capture = new ODataCapturedResponse
@@ -292,6 +304,7 @@ internal sealed class ODataExecutionCoordinator : IDisposable
             Name = source.Name, RequestName = source.RequestName, Method = source.Method, Target = source.Target,
             Body = source.Body, ExecutableText = source.ExecutableText, Error = source.Error };
         copy.Headers.AddRange(source.Headers);
+        copy.Guards.AddRange(source.Guards);
         return copy;
     }
 }

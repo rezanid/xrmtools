@@ -187,6 +187,61 @@ internal static class ODataResponseReferences
         return -1;
     }
 
+    internal static JToken SelectScalar(string expression, Func<string, ODataCapturedResponse?> resolver, Action<ODataCapturedResponse> onCaptureUsed, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var prefix = Prefix.Match(expression);
+        if (!prefix.Success) throw new FormatException("Unsupported response expression.");
+        var capture = resolver(prefix.Groups[1].Value) ?? throw new FormatException("No captured response.");
+        JToken selected;
+        if (prefix.Groups[2].Value == "headers")
+            selected = Select(capture, "headers", prefix.Groups[3].Value, expression, token);
+        else
+        {
+            var steps = ParsePath(prefix.Groups[3].Value, expression);
+            using var input = new GuardNumberTextReader(capture.OpenBody(), token);
+            using var reader = new CancellableJsonReader(input, token);
+            using var output = new BoundedJsonText();
+            using var writer = new JsonTextWriter(output);
+            try
+            {
+                if (!reader.Read() || !WriteSelection(reader, writer, steps, 0, guardEncoded: true))
+                    throw new FormatException("Response selector is missing or has the wrong type.");
+                if (reader.Read()) throw new JsonReaderException("Extra content after JSON value.");
+                using var selectedReader = new JsonTextReader(new StringReader(output.ToString())) { DateParseHandling = DateParseHandling.None };
+                selected = JToken.ReadFrom(selectedReader);
+            }
+            catch (JsonException) { throw new FormatException("Invalid response JSON."); }
+            if (selected.Type == JTokenType.String)
+            {
+                string encoded = selected.Value<string>()!;
+                if (encoded.StartsWith("n:", StringComparison.Ordinal)) selected = new JRaw(encoded.Substring(2));
+                else if (encoded.StartsWith("s:", StringComparison.Ordinal)) selected = new JValue(encoded.Substring(2));
+                else throw new FormatException("Invalid response scalar.");
+            }
+        }
+        if (selected.Type != JTokenType.Raw) Scalar(selected, expression);
+        onCaptureUsed(capture);
+        return selected;
+    }
+
+    internal static string SubstituteGuard(string text, Func<string, ODataCapturedResponse?> resolver, Action<ODataCapturedResponse> onCaptureUsed, CancellationToken token)
+    {
+        var result = new StringBuilder();
+        int last = 0;
+        foreach (Match match in Placeholder.Matches(text))
+        {
+            token.ThrowIfCancellationRequested();
+            var selected = SelectScalar(match.Groups[1].Value.Trim(), resolver, onCaptureUsed, token);
+            string replacement = selected.Type == JTokenType.Raw ? selected.ToString() : Scalar(selected, "response");
+            if ((long)result.Length + match.Index - last + replacement.Length > ExpansionLimit) throw new FormatException("Guard value is too large.");
+            result.Append(text, last, match.Index - last).Append(replacement);
+            last = match.Index + match.Length;
+        }
+        if ((long)result.Length + text.Length - last > ExpansionLimit) throw new FormatException("Guard value is too large.");
+        return result.Append(text, last, text.Length - last).ToString();
+    }
+
     private static string Scalar(JToken value, string expression)
     {
         if (value.Type == JTokenType.String) return value.Value<string>()!;
@@ -375,7 +430,7 @@ internal static class ODataResponseReferences
         return steps;
     }
 
-    private static bool WriteSelection(JsonTextReader reader, JsonWriter writer, List<(string? Key, int Index)> steps, int depth, bool preview = false)
+    private static bool WriteSelection(JsonTextReader reader, JsonWriter writer, List<(string? Key, int Index)> steps, int depth, bool preview = false, bool guardEncoded = false)
     {
         if (depth == steps.Count)
         {
@@ -394,11 +449,11 @@ internal static class ODataResponseReferences
         while (reader.Read() && reader.TokenType != end)
         {
             if (reader.TokenType == JsonToken.Comment) continue;
-            bool match = project || (!found && (objectStep ? Equals(reader.Value, key) : item == index));
+            bool match = project || (!found && (objectStep ? Equals(reader.Value, guardEncoded ? "s:" + key : key) : item == index));
             if (objectStep && !reader.Read()) throw new JsonReaderException("Missing property value.");
             if (match)
             {
-                if (!WriteSelection(reader, writer, steps, depth + 1, preview)) return false;
+                if (!WriteSelection(reader, writer, steps, depth + 1, preview, guardEncoded)) return false;
                 found = true;
                 // Projected items must be consumed before advancing to their next sibling.
                 if (preview && !project && !steps.Take(depth).Any(step => step.Key == null && step.Index < 0)) return true;
@@ -467,6 +522,65 @@ internal static class ODataResponseReferences
             .Select(key => Identifier.Match(key) is { Success: true } match && match.Length == key.Length
                 ? "." + key : "['" + key.Replace("\\", "\\\\").Replace("'", "\\'") + "']")
             .Concat(array ? new[] { "[0]", "[*]" } : Array.Empty<string>()).ToArray();
+    }
+
+    // Encodes numbers as strings before Json.NET can round them; ordinary strings are tagged separately.
+    private sealed class GuardNumberTextReader(TextReader inner, CancellationToken token) : TextReader
+    {
+        private string pending = "";
+        private int pendingIndex, next = -2;
+        private bool inString, escape;
+
+        private int Next()
+        {
+            if (next != -2) { int value = next; next = -2; return value; }
+            return inner.Read();
+        }
+
+        public override int Read(char[] buffer, int index, int count)
+        {
+            int written = 0;
+            while (written < count)
+            {
+                token.ThrowIfCancellationRequested();
+                if (pendingIndex < pending.Length) { buffer[index + written++] = pending[pendingIndex++]; continue; }
+                int value = Next();
+                if (value < 0) break;
+                char c = (char)value;
+                if (inString)
+                {
+                    if (escape) escape = false;
+                    else if (c == '\\') escape = true;
+                    else if (c == '"') inString = false;
+                    buffer[index + written++] = c;
+                }
+                else if (c == '"')
+                {
+                    inString = true;
+                    pending = "\"s:"; pendingIndex = 0;
+                }
+                else if (c == '-' || (c >= '0' && c <= '9'))
+                {
+                    var number = new StringBuilder();
+                    number.Append(c);
+                    while ((value = Next()) >= 0)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        c = (char)value;
+                        if (!((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')) { next = value; break; }
+                        if (number.Length >= 65536) throw new FormatException("Response number is too large.");
+                        number.Append(c);
+                    }
+                    string raw = number.ToString();
+                    ODataGuardComparison.NormalizeNumber(raw);
+                    pending = "\"n:" + raw + "\""; pendingIndex = 0;
+                }
+                else buffer[index + written++] = c;
+            }
+            return written;
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
     }
 
     private sealed class CancellableJsonReader : JsonTextReader

@@ -33,6 +33,7 @@ internal sealed class ODataClassifier : IClassifier
             [ODataSyntaxKind.Heading] = registry.GetClassificationType(PredefinedClassificationTypeNames.PreprocessorKeyword),
             [ODataSyntaxKind.Comment] = registry.GetClassificationType(PredefinedClassificationTypeNames.Comment),
             [ODataSyntaxKind.NameDirective] = registry.GetClassificationType(PredefinedClassificationTypeNames.Keyword),
+            [ODataSyntaxKind.IfDirective] = registry.GetClassificationType(PredefinedClassificationTypeNames.Keyword),
             [ODataSyntaxKind.VariableDeclaration] = registry.GetClassificationType(PredefinedClassificationTypeNames.SymbolDefinition),
             [ODataSyntaxKind.VariableReference] = registry.GetClassificationType(PredefinedClassificationTypeNames.MarkupAttribute),
             [ODataSyntaxKind.HttpMethod] = registry.GetClassificationType(PredefinedClassificationTypeNames.MarkupNode),

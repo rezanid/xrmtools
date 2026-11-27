@@ -10,6 +10,7 @@ internal enum ODataSyntaxKind
     Heading,
     Comment,
     NameDirective,
+    IfDirective,
     VariableDeclaration,
     VariableReference,
     HttpMethod,
@@ -44,6 +45,7 @@ internal static class ODataSyntax
     public static bool IsHeading(string trimmed) => trimmed.StartsWith("###", StringComparison.Ordinal);
     public static bool IsComment(string trimmed) => trimmed.StartsWith("#", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal);
     public static bool IsNameDirective(string comment) => Directive.IsMatch(comment);
+    public static bool IsIfDirective(string value) => value.StartsWith("@if", StringComparison.Ordinal) && (value.Length == 3 || !(char.IsLetterOrDigit(value[3]) || value[3] == '_'));
     public static Match MatchRequestLine(string trimmed) => RequestLine.Match(trimmed);
 
     /// <summary>
@@ -86,7 +88,15 @@ internal static class ODataSyntax
                 int markerLength = trimmed[0] == '#' ? 1 : 2;
                 int directiveStart = start + markerLength;
                 while (directiveStart < length && char.IsWhiteSpace(line[directiveStart])) directiveStart++;
-                var directive = Directive.Match(line.Substring(directiveStart, length - directiveStart));
+                var directiveText = line.Substring(directiveStart, length - directiveStart);
+                var directive = Directive.Match(directiveText);
+                if (!request && IsIfDirective(directiveText))
+                {
+                    Add(start, directiveStart - start, ODataSyntaxKind.Comment);
+                    Add(directiveStart, 3, ODataSyntaxKind.IfDirective);
+                    Add(directiveStart + 3, length - directiveStart - 3, ODataSyntaxKind.Comment);
+                }
+                else
                 if (!request && directive.Success)
                 {
                     Add(start, directiveStart - start, ODataSyntaxKind.Comment);

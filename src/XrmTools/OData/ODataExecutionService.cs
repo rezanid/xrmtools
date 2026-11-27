@@ -20,6 +20,7 @@ using XrmTools.Options;
 
 internal sealed class ODataResponse : IDisposable
 {
+    public bool IsSkipped { get; set; }
     public string Status { get; set; } = "";
     public string Headers { get; set; } = "";
     public string Body { get; set; } = "";
@@ -175,9 +176,15 @@ internal sealed class ODataExecutionService
         ODataCaptureSession? session = null, ODataCaptureSession.Run run = default)
     {
         var used = new List<ODataCapturedResponse>();
-        var resolved = await Task.Run(() => document.Resolve(request, name => session?.Get(name), response => used.Add(response), cancellationToken), cancellationToken);
+        var resolved = await Task.Run(() =>
+        {
+            if (!document.EvaluateGuards(request, name => session?.Get(name), response => used.Add(response), cancellationToken))
+                return null;
+            return document.Resolve(request, name => session?.Get(name), response => used.Add(response), cancellationToken);
+        }, cancellationToken);
         var captured = expected with { };
         await VerifyEnvironmentAsync(captured, cancellationToken);
+        if (resolved == null) return new ODataResponse { IsSkipped = true, Status = "Skipped: an @if condition evaluated to false." };
         using var validation = ODataRequestBuilder.Build(resolved, captured.BaseServiceUrl!, "validation");
         var token = await authentication.PreAuthenticateAsync(captured, true, cancellationToken);
         if (token == null || string.IsNullOrEmpty(token.AccessToken) || token.ExpiresOn <= DateTimeOffset.UtcNow)

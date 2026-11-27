@@ -21,6 +21,7 @@ internal sealed class ODataRequest
     public string Body { get; set; } = "";
     public string ExecutableText { get; set; } = "";
     public List<KeyValuePair<string, string>> Headers { get; } = [];
+    public List<ODataGuard> Guards { get; } = [];
     public string? Error { get; set; }
 }
 
@@ -49,7 +50,8 @@ internal sealed class ODataDocument
     }
 
     public static ODataDocument Parse(string text, Action<int, int, string>? scanReferences = null,
-        Action<int, int, string>? duplicateName = null, Action<int, int, string, bool>? declaration = null)
+        Action<int, int, string>? duplicateName = null, Action<int, int, string, bool>? declaration = null,
+        Action<int, int, int, string>? guardError = null)
     {
         var document = new ODataDocument();
         var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
@@ -57,6 +59,7 @@ internal sealed class ODataDocument
         bool body = false;
         var bodyLines = new List<string>();
         var executableLines = new List<string>();
+        var guards = new List<ODataGuard>();
         string name = "";
         string requestName = "";
         int nameLine = 0, nameColumn = 0;
@@ -75,15 +78,36 @@ internal sealed class ODataDocument
             bodyLines.Clear();
             executableLines.Clear();
         }
+        void DiscardGuards()
+        {
+            foreach (var guard in guards)
+            {
+                string message = "@if must precede a request in the same section.";
+                guardError?.Invoke(guard.Line, 0, lines[guard.Line].Length, message);
+            }
+            guards.Clear();
+        }
+        void AddGuard(string expression, int line, int column)
+        {
+            guards.Add(new ODataGuard(expression, line));
+            scanReferences?.Invoke(line, column, expression);
+            try { ODataGuardComparison.Parse(expression); }
+            catch (FormatException)
+            {
+                string message = ODataGuardComparison.Invalid().Message;
+                guardError?.Invoke(line, column, Math.Max(1, expression.Length), message);
+            }
+        }
         for (int i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
             var trimmed = line.Trim();
-            int indentation = scanReferences == null && duplicateName == null && declaration == null
+            int indentation = scanReferences == null && duplicateName == null && declaration == null && guardError == null
                 ? 0 : line.IndexOf(trimmed, StringComparison.Ordinal);
             if (ODataSyntax.IsHeading(trimmed))
             {
                 Finish(i);
+                DiscardGuards();
                 sectionLine = i;
                 name = trimmed.Substring(3).Trim();
                 continue;
@@ -93,7 +117,13 @@ internal sealed class ODataDocument
                 if (ODataSyntax.IsComment(trimmed))
                 {
                     var comment = trimmed.StartsWith("#") ? trimmed.Substring(1).TrimStart() : trimmed.Substring(2).TrimStart();
-                    if (ODataSyntax.IsNameDirective(comment))
+                    if (ODataSyntax.IsIfDirective(comment))
+                    {
+                        int expressionOffset = 3;
+                        while (expressionOffset < comment.Length && char.IsWhiteSpace(comment[expressionOffset])) expressionOffset++;
+                        AddGuard(comment.Substring(expressionOffset), i, indentation + trimmed.Length - comment.Length + expressionOffset);
+                    }
+                    else if (ODataSyntax.IsNameDirective(comment))
                     {
                         var matchName = Regex.Match(comment, @"^@name\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", RegexOptions.CultureInvariant);
                         if (!matchName.Success) document.Errors.Add($"Line {i + 1}: expected # @name identifier (letters, digits, underscores; starting with a letter or underscore).");
@@ -109,8 +139,11 @@ internal sealed class ODataDocument
                             nameColumn = indentation + trimmed.Length - comment.Length + matchName.Groups[1].Index;
                         }
                     }
-                    else if (requestName.Length != 0 && ODataSyntax.MatchRequestLine(comment).Success)
+                    else if (ODataSyntax.MatchRequestLine(comment).Success)
+                    {
                         requestName = "";
+                        guards.Clear();
+                    }
                     continue;
                 }
                 if (trimmed.Length == 0) continue;
@@ -129,6 +162,8 @@ internal sealed class ODataDocument
                 }
                 var match = ODataSyntax.MatchRequestLine(trimmed);
                 request = new ODataRequest { Line = i, StartLine = sectionLine, Name = name, RequestName = requestName };
+                request.Guards.AddRange(guards);
+                guards.Clear();
                 if (requestName.Length != 0)
                 {
                     declaration?.Invoke(nameLine, nameColumn, requestName, true);
@@ -166,6 +201,7 @@ internal sealed class ODataDocument
         }
         Finish(lines.Length);
         if (requestName.Length != 0) document.Errors.Add("@name must precede a request.");
+        DiscardGuards();
         return document;
     }
 
@@ -239,14 +275,56 @@ internal sealed class ODataDocument
         string ExpandValue(string text, bool json, bool target = false) => ODataResponseReferences.Substitute(ExpandVariables(text, new HashSet<string>(StringComparer.Ordinal), true, null), json, resolver, onCaptureUsed, target, cancellationToken);
         var result = new ODataRequest { Line = source.Line, StartLine = source.StartLine, EndLine = source.EndLine, Name = source.Name, RequestName = source.RequestName, Method = source.Method, Target = ExpandValue(source.Target, false, target: true), Body = ExpandValue(source.Body, true) };
         foreach (var header in source.Headers) result.Headers.Add(new(header.Key, ExpandValue(header.Value, false)));
+        result.Guards.AddRange(source.Guards);
         if (result.Body.TrimStart().StartsWith("< ") || result.Body.TrimStart().StartsWith("> {%"))
             throw new FormatException("File includes and response scripts are not supported.");
         return result;
     }
 
+    public bool EvaluateGuards(ODataRequest request, Func<string, ODataCapturedResponse?> resolver, Action<ODataCapturedResponse> onCaptureUsed, CancellationToken token)
+    {
+        if (resolver == null) throw new ArgumentNullException(nameof(resolver));
+        if (onCaptureUsed == null) throw new ArgumentNullException(nameof(onCaptureUsed));
+        Validate(request, token);
+        var comparisons = new List<ODataGuardComparison.Comparison>();
+        foreach (var guard in request.Guards)
+        {
+            token.ThrowIfCancellationRequested();
+            comparisons.Add(ODataGuardComparison.Parse(guard.Expression));
+        }
+        foreach (var comparison in comparisons)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                if (!ODataGuardComparison.Evaluate(comparison, ResolveOperand)) return false;
+            }
+            catch (FormatException) { throw new FormatException("Unable to evaluate @if comparison; check its operands and response references."); }
+            catch (OverflowException) { throw new FormatException("Unable to evaluate @if comparison; a number is out of range."); }
+        }
+        return true;
+
+        Newtonsoft.Json.Linq.JToken ResolveOperand(string operand)
+        {
+            if (operand[0] == '"')
+            {
+                string content = ODataGuardComparison.Unquote(operand);
+                string expanded = ExpandVariables(content, new HashSet<string>(StringComparer.Ordinal), true, null);
+                return new Newtonsoft.Json.Linq.JValue(ODataResponseReferences.SubstituteGuard(expanded, resolver, onCaptureUsed, token));
+            }
+            var match = Variable.Match(operand);
+            if (!match.Success) return ODataGuardComparison.ParseScalar(operand);
+            string key = match.Groups[1].Value.Trim();
+            if (key.Contains(".response")) return ODataResponseReferences.SelectScalar(key, resolver, onCaptureUsed, token);
+            string value = ExpandVariables(operand, new HashSet<string>(StringComparer.Ordinal), true, null);
+            return new Newtonsoft.Json.Linq.JValue(ODataResponseReferences.SubstituteGuard(value, resolver, onCaptureUsed, token));
+        }
+    }
+
     public string Fingerprint(ODataRequest request)
     {
         if (request.Error != null) throw new FormatException(request.Error);
+        ValidateGuards(request);
         var used = new Dictionary<string, string>(StringComparer.Ordinal);
         var text = new StringBuilder();
         void Add(string value) => text.Append(value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(value);
@@ -256,6 +334,18 @@ internal sealed class ODataDocument
             ExpandVariables(value, new HashSet<string>(StringComparer.Ordinal), true, used, evaluateDynamic: false);
         }
         Add(request.ExecutableText);
+        Add(request.Guards.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var guard in request.Guards)
+        {
+            try
+            {
+                AddSource(guard.Expression);
+                var comparison = ODataGuardComparison.Parse(guard.Expression);
+                if (comparison.Left.StartsWith("\"", StringComparison.Ordinal)) AddSource(ODataGuardComparison.Unquote(comparison.Left));
+                if (comparison.Right.StartsWith("\"", StringComparison.Ordinal)) AddSource(ODataGuardComparison.Unquote(comparison.Right));
+            }
+            catch (FormatException) { throw new FormatException("Unable to fingerprint @if comparison; check its variable references."); }
+        }
         Add(request.Method);
         AddSource(request.Target);
         Add(request.Headers.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -266,9 +356,22 @@ internal sealed class ODataDocument
         return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text.ToString()))).Replace("-", "");
     }
 
-    private void Validate(ODataRequest request)
+    private void Validate(ODataRequest request, CancellationToken token = default)
     {
         if (Errors.Count > 0) throw new FormatException(string.Join(Environment.NewLine, Errors));
         if (request.Error != null) throw new FormatException(request.Error);
+        ValidateGuards(request, token);
+    }
+
+    private static void ValidateGuards(ODataRequest request, CancellationToken token = default)
+    {
+        var errors = new List<string>();
+        foreach (var guard in request.Guards)
+        {
+            token.ThrowIfCancellationRequested();
+            try { ODataGuardComparison.Parse(guard.Expression); }
+            catch (FormatException) { errors.Add($"Line {guard.Line + 1}: {ODataGuardComparison.Invalid().Message}"); }
+        }
+        if (errors.Count != 0) throw new FormatException(string.Join(Environment.NewLine, errors));
     }
 }
