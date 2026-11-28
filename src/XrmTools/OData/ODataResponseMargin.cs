@@ -70,7 +70,9 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private ODataStoredBody? displayedBody;
     private readonly DataGrid headers = ResponseHeaders();
     private readonly TextBox requestInfo = ResponseText();
-    private readonly RadioButton[] responseTabs = new RadioButton[3];
+    private readonly TextBox assertionInfo = ResponseText();
+    private readonly TextBlock assertionSummary = new() { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+    private readonly RadioButton[] responseTabs = new RadioButton[4];
     private ITrackingPoint? activeRequestPosition;
     internal Guid? ActiveRequestId => coordinator.ActiveId;
     internal bool IsExecuting => coordinator.IsExecuting;
@@ -155,6 +157,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         metrics.Children.Add(statusBadge);
         metrics.Children.Add(Metric("Time: ", time));
         metrics.Children.Add(Metric("Size: ", size));
+        metrics.Children.Add(assertionSummary);
         var metricsBorder = new Border { Padding = new Thickness(10, 6, 10, 6),
             BorderThickness = new Thickness(0, 0, 0, 1), Child = metrics };
         metricsBorder.SetResourceReference(BackgroundProperty, EnvironmentColors.CommandBarGradientBrushKey);
@@ -209,8 +212,8 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         saveBody.Click += SaveBody;
         bodyPage.Children.Add(saveBody);
         bodyPage.Children.Add(ResponseScroll(body));
-        var pages = new FrameworkElement[] { bodyPage, headers, ResponseScroll(requestInfo) };
-        var names = new[] { "Body", "Headers", "Raw" };
+        var pages = new FrameworkElement[] { bodyPage, headers, ResponseScroll(requestInfo), ResponseScroll(assertionInfo) };
+        var names = new[] { "Body", "Headers", "Raw", "Assertions" };
         for (int i = 0; i < names.Length; i++)
         {
             int index = i;
@@ -226,7 +229,10 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
                 int delta = e.Key == Key.Right || e.Key == Key.Down ? 1 :
                     e.Key == Key.Left || e.Key == Key.Up ? -1 : 0;
                 if (delta == 0) return;
-                var next = responseTabs[(index + delta + responseTabs.Length) % responseTabs.Length];
+                int nextIndex = index;
+                do { nextIndex = (nextIndex + delta + responseTabs.Length) % responseTabs.Length; }
+                while (responseTabs[nextIndex].Visibility != Visibility.Visible && nextIndex != index);
+                var next = responseTabs[nextIndex];
                 next.IsChecked = true;
                 next.Focus();
                 e.Handled = true;
@@ -235,6 +241,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             content.Children.Add(pages[i]);
         }
         responseTabs[2].ToolTip = "Request and response with credential headers redacted. This is not a wire capture.";
+        responseTabs[3].Visibility = Visibility.Collapsed;
         responseTabs[0].IsChecked = true;
         var contentBorder = new Border { Margin = new Thickness(10, 4, 10, 10),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Child = content };
@@ -458,6 +465,11 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         renderedBodyAvailable = row.BodyAvailable;
         renderedState = row.State;
         renderedMessage = row.Message;
+        bool hasAssertions = response != null && (response.Assertions.Count != 0 || response.AssertionResultsEvicted);
+        responseTabs[3].Visibility = hasAssertions ? Visibility.Visible : Visibility.Collapsed;
+        if (!hasAssertions && responseTabs[3].IsChecked == true) responseTabs[0].IsChecked = true;
+        assertionSummary.Text = response == null ? "" : ODataResponseFormatter.AssertionSummary(response);
+        assertionInfo.Text = response == null ? "" : ODataResponseFormatter.AssertionDetails(response);
         if (response == null)
         {
             headers.ItemsSource = null;
@@ -706,6 +718,10 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private void ShowError(string label, string message)
     {
         renderedRow = null;
+        assertionSummary.Text = "";
+        assertionInfo.Text = "";
+        responseTabs[3].Visibility = Visibility.Collapsed;
+        if (responseTabs[3].IsChecked == true) responseTabs[0].IsChecked = true;
         ShowBadge(label, label == "Error" || label == "Failed" ? 500 : 0);
         time.Text = "--";
         size.Text = "--";

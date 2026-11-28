@@ -9,6 +9,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
+internal sealed class ODataUndefinedVariableException(string message) : FormatException(message);
+
 internal sealed class ODataRequest
 {
     public int Line { get; set; }
@@ -22,6 +24,7 @@ internal sealed class ODataRequest
     public string ExecutableText { get; set; } = "";
     public List<KeyValuePair<string, string>> Headers { get; } = [];
     public List<ODataGuard> Guards { get; } = [];
+    public List<ODataAssertion> Assertions { get; } = [];
     public string? Error { get; set; }
 }
 
@@ -51,7 +54,7 @@ internal sealed class ODataDocument
 
     public static ODataDocument Parse(string text, Action<int, int, string>? scanReferences = null,
         Action<int, int, string>? duplicateName = null, Action<int, int, string, bool>? declaration = null,
-        Action<int, int, int, string>? guardError = null)
+        Action<int, int, int, string>? guardError = null, Action<int, int, int, string>? assertionError = null)
     {
         var document = new ODataDocument();
         var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
@@ -60,6 +63,7 @@ internal sealed class ODataDocument
         var bodyLines = new List<string>();
         var executableLines = new List<string>();
         var guards = new List<ODataGuard>();
+        var assertions = new List<ODataAssertion>();
         string name = "";
         string requestName = "";
         int nameLine = 0, nameColumn = 0;
@@ -87,6 +91,23 @@ internal sealed class ODataDocument
             }
             guards.Clear();
         }
+        void DiscardAssertions()
+        {
+            foreach (var assertion in assertions)
+                assertionError?.Invoke(assertion.Line, 0, lines[assertion.Line].Length, "@assert must precede a request in the same section.");
+            assertions.Clear();
+        }
+        void AddAssertion(string expression, int line, int column)
+        {
+            assertions.Add(new ODataAssertion(expression, line));
+            try
+            {
+                var comparison = ODataAssertionComparison.Parse(expression);
+                int rightOffset = expression.LastIndexOf(comparison.Right, StringComparison.Ordinal);
+                scanReferences?.Invoke(line, column + rightOffset, comparison.Right);
+            }
+            catch (FormatException) { assertionError?.Invoke(line, column, Math.Max(1, expression.Length), ODataAssertionComparison.Invalid().Message); }
+        }
         void AddGuard(string expression, int line, int column)
         {
             guards.Add(new ODataGuard(expression, line));
@@ -102,12 +123,13 @@ internal sealed class ODataDocument
         {
             var line = lines[i];
             var trimmed = line.Trim();
-            int indentation = scanReferences == null && duplicateName == null && declaration == null && guardError == null
+            int indentation = scanReferences == null && duplicateName == null && declaration == null && guardError == null && assertionError == null
                 ? 0 : line.IndexOf(trimmed, StringComparison.Ordinal);
             if (ODataSyntax.IsHeading(trimmed))
             {
                 Finish(i);
                 DiscardGuards();
+                DiscardAssertions();
                 sectionLine = i;
                 name = trimmed.Substring(3).Trim();
                 continue;
@@ -122,6 +144,12 @@ internal sealed class ODataDocument
                         int expressionOffset = 3;
                         while (expressionOffset < comment.Length && char.IsWhiteSpace(comment[expressionOffset])) expressionOffset++;
                         AddGuard(comment.Substring(expressionOffset), i, indentation + trimmed.Length - comment.Length + expressionOffset);
+                    }
+                    else if (ODataSyntax.IsAssertDirective(comment))
+                    {
+                        int expressionOffset = 7;
+                        while (expressionOffset < comment.Length && char.IsWhiteSpace(comment[expressionOffset])) expressionOffset++;
+                        AddAssertion(comment.Substring(expressionOffset), i, indentation + trimmed.Length - comment.Length + expressionOffset);
                     }
                     else if (ODataSyntax.IsNameDirective(comment))
                     {
@@ -143,6 +171,7 @@ internal sealed class ODataDocument
                     {
                         requestName = "";
                         guards.Clear();
+                        assertions.Clear();
                     }
                     continue;
                 }
@@ -163,7 +192,9 @@ internal sealed class ODataDocument
                 var match = ODataSyntax.MatchRequestLine(trimmed);
                 request = new ODataRequest { Line = i, StartLine = sectionLine, Name = name, RequestName = requestName };
                 request.Guards.AddRange(guards);
+                request.Assertions.AddRange(assertions);
                 guards.Clear();
+                assertions.Clear();
                 if (requestName.Length != 0)
                 {
                     declaration?.Invoke(nameLine, nameColumn, requestName, true);
@@ -202,6 +233,7 @@ internal sealed class ODataDocument
         Finish(lines.Length);
         if (requestName.Length != 0) document.Errors.Add("@name must precede a request.");
         DiscardGuards();
+        DiscardAssertions();
         return document;
     }
 
@@ -235,7 +267,7 @@ internal sealed class ODataDocument
         return dependencies;
     }
 
-    private string ExpandVariables(string value, HashSet<string> stack, bool allowResponses, Dictionary<string, string>? used, bool evaluateDynamic = true, int limit = int.MaxValue)
+    private string ExpandVariables(string value, HashSet<string> stack, bool allowResponses, Dictionary<string, string>? used, bool evaluateDynamic = true, int limit = int.MaxValue, bool classifyMissing = false)
     {
         if (value.Length > limit) throw new FormatException("The variable is too large to expand for inspection.");
         var result = new StringBuilder();
@@ -257,10 +289,15 @@ internal sealed class ODataDocument
             if (ODataBuiltInVariables.All.TryGetValue(key, out var builtIn))
                 return evaluateDynamic ? builtIn.Evaluate() : match.Value;
             if (allowResponses && key.Contains(".response")) return match.Value;
-            if (!EffectiveVariables.TryGetValue(key, out var replacement)) throw new FormatException($"Undefined variable '{key}'. Define it with @name = value, provide it in the selected environment profile, or use a supported named response reference.");
+            if (!EffectiveVariables.TryGetValue(key, out var replacement))
+            {
+                string message = $"Undefined variable '{key}'. Define it with @name = value, provide it in the selected environment profile, or use a supported named response reference.";
+                if (classifyMissing) throw new ODataUndefinedVariableException(message);
+                throw new FormatException(message);
+            }
             if (stack.Count >= 32 || !stack.Add(key)) throw new FormatException($"Cyclic or excessively nested variable '{key}'.");
             if (used != null) used[key] = replacement;
-            try { return ExpandVariables(replacement, stack, allowResponses, used, evaluateDynamic, limit); }
+            try { return ExpandVariables(replacement, stack, allowResponses, used, evaluateDynamic, limit, classifyMissing); }
             finally { stack.Remove(key); }
         }
     }
@@ -276,6 +313,7 @@ internal sealed class ODataDocument
         var result = new ODataRequest { Line = source.Line, StartLine = source.StartLine, EndLine = source.EndLine, Name = source.Name, RequestName = source.RequestName, Method = source.Method, Target = ExpandValue(source.Target, false, target: true), Body = ExpandValue(source.Body, true) };
         foreach (var header in source.Headers) result.Headers.Add(new(header.Key, ExpandValue(header.Value, false)));
         result.Guards.AddRange(source.Guards);
+        result.Assertions.AddRange(source.Assertions);
         if (result.Body.TrimStart().StartsWith("< ") || result.Body.TrimStart().StartsWith("> {%"))
             throw new FormatException("File includes and response scripts are not supported.");
         return result;
@@ -297,34 +335,34 @@ internal sealed class ODataDocument
             token.ThrowIfCancellationRequested();
             try
             {
-                if (!ODataGuardComparison.Evaluate(comparison, ResolveOperand)) return false;
+                if (!ODataGuardComparison.Evaluate(comparison, operand => ResolveComparisonOperand(operand, resolver, onCaptureUsed, token))) return false;
             }
             catch (FormatException) { throw new FormatException("Unable to evaluate @if comparison; check its operands and response references."); }
             catch (OverflowException) { throw new FormatException("Unable to evaluate @if comparison; a number is out of range."); }
         }
         return true;
-
-        Newtonsoft.Json.Linq.JToken ResolveOperand(string operand)
-        {
-            if (operand[0] == '"')
-            {
-                string content = ODataGuardComparison.Unquote(operand);
-                string expanded = ExpandVariables(content, new HashSet<string>(StringComparer.Ordinal), true, null);
-                return new Newtonsoft.Json.Linq.JValue(ODataResponseReferences.SubstituteGuard(expanded, resolver, onCaptureUsed, token));
-            }
-            var match = Variable.Match(operand);
-            if (!match.Success) return ODataGuardComparison.ParseScalar(operand);
-            string key = match.Groups[1].Value.Trim();
-            if (key.Contains(".response")) return ODataResponseReferences.SelectScalar(key, resolver, onCaptureUsed, token);
-            string value = ExpandVariables(operand, new HashSet<string>(StringComparer.Ordinal), true, null);
-            return new Newtonsoft.Json.Linq.JValue(ODataResponseReferences.SubstituteGuard(value, resolver, onCaptureUsed, token));
-        }
     }
 
+    private Newtonsoft.Json.Linq.JToken ResolveComparisonOperand(string operand, Func<string, ODataCapturedResponse?> resolver, Action<ODataCapturedResponse> onCaptureUsed, CancellationToken token, bool classifyMissing = false)
+    {
+        if (operand[0] == '"')
+        {
+            string content = ODataGuardComparison.Unquote(operand);
+            string expanded = ExpandVariables(content, new HashSet<string>(StringComparer.Ordinal), true, null, classifyMissing: classifyMissing);
+            return new Newtonsoft.Json.Linq.JValue(ODataResponseReferences.SubstituteGuard(expanded, resolver, onCaptureUsed, token));
+        }
+        var match = Variable.Match(operand);
+        if (!match.Success) return ODataGuardComparison.ParseScalar(operand);
+        string key = match.Groups[1].Value.Trim();
+        if (key.Contains(".response")) return ODataResponseReferences.SelectScalar(key, resolver, onCaptureUsed, token);
+        string value = ExpandVariables(operand, new HashSet<string>(StringComparer.Ordinal), true, null, classifyMissing: classifyMissing);
+        return new Newtonsoft.Json.Linq.JValue(ODataResponseReferences.SubstituteGuard(value, resolver, onCaptureUsed, token));
+    }
     public string Fingerprint(ODataRequest request)
     {
         if (request.Error != null) throw new FormatException(request.Error);
         ValidateGuards(request);
+        ValidateAssertions(request);
         var used = new Dictionary<string, string>(StringComparer.Ordinal);
         var text = new StringBuilder();
         void Add(string value) => text.Append(value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(value);
@@ -346,6 +384,27 @@ internal sealed class ODataDocument
             }
             catch (FormatException) { throw new FormatException("Unable to fingerprint @if comparison; check its variable references."); }
         }
+        Add(request.Assertions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var assertion in request.Assertions)
+        {
+            Add(assertion.Expression);
+            var comparison = ODataAssertionComparison.Parse(assertion.Expression);
+            string operand = comparison.Right.StartsWith("\"", StringComparison.Ordinal) ? ODataGuardComparison.Unquote(comparison.Right) : comparison.Right;
+            var pending = new Stack<string>();
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            pending.Push(operand);
+            while (pending.Count != 0)
+                foreach (Match match in Variable.Matches(pending.Pop()))
+                {
+                    string key = match.Groups[1].Value.Trim();
+                    if (!visited.Add(key) || key.Contains(".response") || ODataBuiltInVariables.All.ContainsKey(key)) continue;
+                    if (EffectiveVariables.TryGetValue(key, out string value))
+                    {
+                        used[key] = value;
+                        pending.Push(value);
+                    }
+                }
+        }
         Add(request.Method);
         AddSource(request.Target);
         Add(request.Headers.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -361,6 +420,7 @@ internal sealed class ODataDocument
         if (Errors.Count > 0) throw new FormatException(string.Join(Environment.NewLine, Errors));
         if (request.Error != null) throw new FormatException(request.Error);
         ValidateGuards(request, token);
+        ValidateAssertions(request, token);
     }
 
     private static void ValidateGuards(ODataRequest request, CancellationToken token = default)
@@ -374,4 +434,70 @@ internal sealed class ODataDocument
         }
         if (errors.Count != 0) throw new FormatException(string.Join(Environment.NewLine, errors));
     }
+    private static void ValidateAssertions(ODataRequest request, CancellationToken token = default)
+    {
+        var errors = new List<string>();
+        foreach (var assertion in request.Assertions)
+        {
+            token.ThrowIfCancellationRequested();
+            try { ODataAssertionComparison.Parse(assertion.Expression); }
+            catch (FormatException) { errors.Add($"Line {assertion.Line + 1}: {ODataAssertionComparison.Invalid().Message}"); }
+        }
+        if (errors.Count != 0) throw new FormatException(string.Join(Environment.NewLine, errors));
+    }
+
+    public IReadOnlyList<ODataPreparedAssertion> PrepareAssertions(ODataRequest request, Func<string, ODataCapturedResponse?> resolver, Action<ODataCapturedResponse> onCaptureUsed, CancellationToken token)
+    {
+        if (resolver == null) throw new ArgumentNullException(nameof(resolver));
+        if (onCaptureUsed == null) throw new ArgumentNullException(nameof(onCaptureUsed));
+        Validate(request, token);
+        var result = new List<ODataPreparedAssertion>();
+        long retained = 0;
+        int selectorPreviewBudget = 16384;
+        const int retentionLimit = 4 * 1024 * 1024;
+        foreach (var assertion in request.Assertions)
+        {
+            token.ThrowIfCancellationRequested();
+            var comparison = ODataAssertionComparison.Parse(assertion.Expression);
+            bool callbackFailed = false;
+            bool selectorAvailable = retained + comparison.Left.Length <= retentionLimit;
+            string selector = selectorAvailable ? comparison.Left : ODataAssertionComparison.Bound(comparison.Left);
+            if (selectorAvailable) retained += selector.Length;
+            else if (selector.Length <= selectorPreviewBudget) selectorPreviewBudget -= selector.Length;
+            else selector = "[selector omitted]";
+            try
+            {
+                var expected = ResolveComparisonOperand(comparison.Right, resolver, capture => { callbackFailed = true; onCaptureUsed(capture); callbackFailed = false; }, token, classifyMissing: true);
+                long size = expected.Type == Newtonsoft.Json.Linq.JTokenType.String ? ((string)((Newtonsoft.Json.Linq.JValue)expected).Value!).Length : expected.ToString().Length;
+                if (!selectorAvailable || retained + size > retentionLimit)
+                    result.Add(new(assertion.Line, selector, comparison.Operator, null, "Assertion preparation limit exceeded.", ODataAssertionErrorKind.ExpectedUnavailable, ODataExpectedErrorKind.LimitExceeded));
+                else
+                {
+                    retained += size;
+                    result.Add(new(assertion.Line, selector, comparison.Operator, expected, null, ODataAssertionErrorKind.None, ODataExpectedErrorKind.None));
+                }
+            }
+            catch (ODataUndefinedVariableException) when (!callbackFailed) { AddError(ODataExpectedErrorKind.UnresolvedVariable, "Expected variable is not defined."); }
+            catch (ODataMissingCaptureException) when (!callbackFailed) { AddError(ODataExpectedErrorKind.MissingCapture, "Expected named response is unavailable."); }
+            catch (ODataScalarSelectionException ex) when (!callbackFailed)
+            {
+                var kind = ex.Kind == ODataAssertionErrorKind.NonScalar ? ODataExpectedErrorKind.NonScalar :
+                    ex.Kind == ODataAssertionErrorKind.InvalidJson ? ODataExpectedErrorKind.InvalidJson : ODataExpectedErrorKind.SelectorMissingOrWrongType;
+                string message = kind == ODataExpectedErrorKind.NonScalar ? "Expected response selection is not a scalar." :
+                    kind == ODataExpectedErrorKind.InvalidJson ? "Expected response body is not valid JSON." : "Expected response selector is missing or has the wrong type.";
+                AddError(kind, message);
+            }
+            catch (FormatException) when (!callbackFailed) { AddError(ODataExpectedErrorKind.Other, "Expected value unavailable; check variables and named response references."); }
+            catch (OverflowException) when (!callbackFailed) { AddError(ODataExpectedErrorKind.NumberOutOfRange, "Expected number is out of range."); }
+            catch (System.IO.IOException) when (!callbackFailed) { AddError(ODataExpectedErrorKind.BodyUnavailable, "Expected response body is unavailable."); }
+            catch (UnauthorizedAccessException) when (!callbackFailed) { AddError(ODataExpectedErrorKind.BodyUnavailable, "Expected response body is unavailable."); }
+
+            void AddError(ODataExpectedErrorKind kind, string message) =>
+                result.Add(new(assertion.Line, selector, comparison.Operator, null, message, ODataAssertionErrorKind.ExpectedUnavailable, kind));
+        }
+        return result.AsReadOnly();
+    }
+
+    public IReadOnlyList<ODataAssertionResult> EvaluateAssertions(IReadOnlyList<ODataPreparedAssertion> assertions, int statusCode, ODataCapturedResponse response, CancellationToken token)
+        => ODataAssertionComparison.Evaluate(assertions, statusCode, response, token);
 }

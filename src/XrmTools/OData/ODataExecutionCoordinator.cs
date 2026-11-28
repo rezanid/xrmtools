@@ -159,7 +159,7 @@ internal sealed class ODataExecutionCoordinator : IDisposable
                         Notify();
                         continue;
                     }
-                    if (response.CanCapture)
+                    if (response.CanCapture && response.Assertions.All(assertion => assertion.Passed))
                     {
                         var capture = new ODataCapturedResponse
                         {
@@ -177,13 +177,16 @@ internal sealed class ODataExecutionCoordinator : IDisposable
                         row.Response = response;
                         row.BodyAvailable = true;
                         row.ElapsedMilliseconds = response.ElapsedMilliseconds;
-                        row.State = response.StatusCode >= 200 && response.StatusCode < 300 ? "Succeeded" : "Failed";
-                        if (row.State == "Failed") row.Message = LimitMessage(response.Status);
+                        bool assertionsPassed = response.Assertions.All(assertion => assertion.Passed);
+                        row.State = response.StatusCode >= 200 && response.StatusCode < 300 && assertionsPassed ? "Succeeded" : "Failed";
+                        if (row.State == "Failed") row.Message = assertionsPassed ? LimitMessage(response.Status) : "One or more assertions failed or could not be evaluated.";
                         // Capture metadata has already been published; it is not needed by result viewers.
                         response.CapturableHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                         response.Principal = null;
                         long fileSize = response.StoredBody == null ? 0 : Math.Min(Math.Max(response.ContentByteLength, 0), ResultBudget + 1);
                         long size = 256 + fileSize + 2L * (response.Body.Length + (long)response.Raw.Length + response.Headers.Length + response.Request.Length + response.Status.Length);
+                        foreach (var assertion in response.Assertions)
+                            size += 96 + 2L * ((assertion.Error?.Length ?? 0) + (assertion.ExpectedPreview?.Length ?? 0) + (assertion.ActualPreview?.Length ?? 0) + assertion.Selector.Length + assertion.Operator.Length);
                         retained.Enqueue((row, size));
                         retainedBytes += size;
                         response = null;
@@ -198,6 +201,8 @@ internal sealed class ODataExecutionCoordinator : IDisposable
                             owned.Headers = Evicted;
                             owned.Request = Evicted;
                             owned.Status = Evicted;
+                            owned.AssertionResultsEvicted = owned.Assertions.Count != 0;
+                            owned.Assertions = Array.Empty<ODataAssertionResult>();
                             old.Row.BodyAvailable = false;
                         }
                     }
@@ -305,6 +310,7 @@ internal sealed class ODataExecutionCoordinator : IDisposable
             Body = source.Body, ExecutableText = source.ExecutableText, Error = source.Error };
         copy.Headers.AddRange(source.Headers);
         copy.Guards.AddRange(source.Guards);
+        copy.Assertions.AddRange(source.Assertions);
         return copy;
     }
 }

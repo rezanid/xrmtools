@@ -14,6 +14,34 @@ internal static class ODataResponseFormatter
     public static string Time(double milliseconds) => milliseconds < 1000 ? $"{milliseconds:0.##} ms" : $"{milliseconds / 1000:0.##} s";
     public static string Size(long bytes) => bytes < 1024 ? $"{bytes} B" : bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes / (1024d * 1024):0.#} MB";
 
+    public static string AssertionSummary(ODataResponse response)
+    {
+        if (response.AssertionResultsEvicted) return "Assertions unavailable";
+        if (response.Assertions.Count == 0) return "";
+        int passed = response.Assertions.Count(assertion => assertion.Passed);
+        return $"Assertions: {passed}/{response.Assertions.Count} passed";
+    }
+
+    public static string AssertionDetails(ODataResponse response)
+    {
+        if (response.AssertionResultsEvicted) return "Assertion results are no longer available (retention limit reached).";
+        var text = new StringBuilder();
+        foreach (var assertion in response.Assertions)
+        {
+            if (text.Length >= 65536) { text.AppendLine("[Additional assertion results omitted from display.]"); break; }
+            text.Append("Line ").Append(assertion.Line + 1).Append(": ")
+                .AppendLine(assertion.Passed ? "Passed" : assertion.Error != null ? "Could not evaluate" : "Failed");
+            if (assertion.Error != null) text.Append("  ").Append(assertion.Selector).Append(": ").AppendLine(assertion.Error);
+            else if (!assertion.Passed)
+            {
+                text.Append("  Expected ").Append(assertion.Selector).Append(' ').Append(assertion.Operator).Append(' ')
+                    .AppendLine(assertion.ExpectedPreview ?? "[preview unavailable]");
+                text.Append("  Actual: ").AppendLine(assertion.ActualPreview ?? "[preview unavailable]");
+            }
+        }
+        return text.ToString();
+    }
+
     internal static bool IsSensitive(string name) =>
         name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||

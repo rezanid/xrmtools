@@ -76,6 +76,13 @@ internal sealed class ODataCapturedResponse : IDisposable
         name.Equals("X-Ms-Authorization-Auxiliary", StringComparison.OrdinalIgnoreCase);
 }
 
+internal sealed class ODataMissingCaptureException() : FormatException("No captured response.");
+
+internal sealed class ODataScalarSelectionException(ODataAssertionErrorKind kind) : FormatException
+{
+    public ODataAssertionErrorKind Kind { get; } = kind;
+}
+
 internal static class ODataResponseReferences
 {
     private const int ExpansionLimit = 4 * 1024 * 1024;
@@ -192,10 +199,16 @@ internal static class ODataResponseReferences
         token.ThrowIfCancellationRequested();
         var prefix = Prefix.Match(expression);
         if (!prefix.Success) throw new FormatException("Unsupported response expression.");
-        var capture = resolver(prefix.Groups[1].Value) ?? throw new FormatException("No captured response.");
+        var capture = resolver(prefix.Groups[1].Value) ?? throw new ODataMissingCaptureException();
+        onCaptureUsed(capture);
         JToken selected;
         if (prefix.Groups[2].Value == "headers")
-            selected = Select(capture, "headers", prefix.Groups[3].Value, expression, token);
+        {
+            string header = ParseHeader(prefix.Groups[3].Value, expression);
+            if (ODataCapturedResponse.IsCredentialHeader(header) || !capture.Headers.TryGetValue(header, out var value))
+                throw new ODataScalarSelectionException(ODataAssertionErrorKind.SelectorMissingOrWrongType);
+            selected = new JValue(value);
+        }
         else
         {
             var steps = ParsePath(prefix.Groups[3].Value, expression);
@@ -206,12 +219,12 @@ internal static class ODataResponseReferences
             try
             {
                 if (!reader.Read() || !WriteSelection(reader, writer, steps, 0, guardEncoded: true))
-                    throw new FormatException("Response selector is missing or has the wrong type.");
+                    throw new ODataScalarSelectionException(ODataAssertionErrorKind.SelectorMissingOrWrongType);
                 if (reader.Read()) throw new JsonReaderException("Extra content after JSON value.");
                 using var selectedReader = new JsonTextReader(new StringReader(output.ToString())) { DateParseHandling = DateParseHandling.None };
                 selected = JToken.ReadFrom(selectedReader);
             }
-            catch (JsonException) { throw new FormatException("Invalid response JSON."); }
+            catch (JsonException) { throw new ODataScalarSelectionException(ODataAssertionErrorKind.InvalidJson); }
             if (selected.Type == JTokenType.String)
             {
                 string encoded = selected.Value<string>()!;
@@ -220,8 +233,8 @@ internal static class ODataResponseReferences
                 else throw new FormatException("Invalid response scalar.");
             }
         }
-        if (selected.Type != JTokenType.Raw) Scalar(selected, expression);
-        onCaptureUsed(capture);
+        if (selected.Type != JTokenType.Raw && selected.Type != JTokenType.String && selected.Type != JTokenType.Integer && selected.Type != JTokenType.Float && selected.Type != JTokenType.Boolean && selected.Type != JTokenType.Null)
+            throw new ODataScalarSelectionException(ODataAssertionErrorKind.NonScalar);
         return selected;
     }
 

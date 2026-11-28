@@ -11,6 +11,7 @@ internal enum ODataSyntaxKind
     Comment,
     NameDirective,
     IfDirective,
+    AssertDirective,
     VariableDeclaration,
     VariableReference,
     HttpMethod,
@@ -46,6 +47,7 @@ internal static class ODataSyntax
     public static bool IsComment(string trimmed) => trimmed.StartsWith("#", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal);
     public static bool IsNameDirective(string comment) => Directive.IsMatch(comment);
     public static bool IsIfDirective(string value) => value.StartsWith("@if", StringComparison.Ordinal) && (value.Length == 3 || !(char.IsLetterOrDigit(value[3]) || value[3] == '_'));
+    public static bool IsAssertDirective(string value) => value.StartsWith("@assert", StringComparison.Ordinal) && (value.Length == 7 || !(char.IsLetterOrDigit(value[7]) || value[7] == '_'));
     public static Match MatchRequestLine(string trimmed) => RequestLine.Match(trimmed);
 
     /// <summary>
@@ -95,6 +97,12 @@ internal static class ODataSyntax
                     Add(start, directiveStart - start, ODataSyntaxKind.Comment);
                     Add(directiveStart, 3, ODataSyntaxKind.IfDirective);
                     Add(directiveStart + 3, length - directiveStart - 3, ODataSyntaxKind.Comment);
+                }
+                else if (!request && IsAssertDirective(directiveText))
+                {
+                    Add(start, directiveStart - start, ODataSyntaxKind.Comment);
+                    Add(directiveStart, 7, ODataSyntaxKind.AssertDirective);
+                    Add(directiveStart + 7, length - directiveStart - 7, ODataSyntaxKind.Comment);
                 }
                 else
                 if (!request && directive.Success)

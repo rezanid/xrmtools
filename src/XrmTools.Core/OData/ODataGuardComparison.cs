@@ -18,13 +18,31 @@ internal static class ODataGuardComparison
     internal readonly record struct Comparison(string Left, string Operator, string Right);
     private static readonly Regex Number = new(@"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$", RegexOptions.CultureInvariant);
 
-    public static Comparison Parse(string expression)
+    public static Comparison Parse(string expression) => Parse(expression, ValidateOperand, false);
+
+    internal static Comparison Parse(string expression, Action<string> validateLeft, bool selectorLeft)
     {
         bool quoted = false, escaped = false, placeholder = false;
+        char bracketQuote = '\0';
+        bool bracket = false;
         int operatorIndex = -1;
         for (int i = 0; i < expression.Length; i++)
         {
             char c = expression[i];
+            if (selectorLeft && operatorIndex < 0 && !placeholder)
+            {
+                if (bracketQuote != '\0')
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == bracketQuote) bracketQuote = '\0';
+                    continue;
+                }
+                if (bracket && (c == '\'' || c == '"')) { bracketQuote = c; continue; }
+                if (c == '[') { bracket = true; continue; }
+                if (c == ']') { bracket = false; continue; }
+                if (bracket) continue;
+            }
             if (placeholder)
             {
                 if (c == '}' && i + 1 < expression.Length && expression[i + 1] == '}') { placeholder = false; i++; }
@@ -48,7 +66,7 @@ internal static class ODataGuardComparison
         if (quoted || placeholder || operatorIndex < 0) throw Invalid();
         string left = expression.Substring(0, operatorIndex).Trim();
         string right = expression.Substring(operatorIndex + 2).Trim();
-        ValidateOperand(left);
+        validateLeft(left);
         ValidateOperand(right);
         return new(left, expression.Substring(operatorIndex, 2), right);
     }

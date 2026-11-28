@@ -26,6 +26,8 @@ internal sealed class ODataResponse : IDisposable
     public string Body { get; set; } = "";
     public bool IsJson { get; set; }
     public ODataStoredBody? StoredBody { get; set; }
+    public IReadOnlyList<ODataAssertionResult> Assertions { get; set; } = Array.Empty<ODataAssertionResult>();
+    public bool AssertionResultsEvicted { get; set; }
     public void Dispose()
     {
         StoredBody?.Release();
@@ -176,15 +178,18 @@ internal sealed class ODataExecutionService
         ODataCaptureSession? session = null, ODataCaptureSession.Run run = default)
     {
         var used = new List<ODataCapturedResponse>();
-        var resolved = await Task.Run(() =>
+        var preparation = await Task.Run(() =>
         {
             if (!document.EvaluateGuards(request, name => session?.Get(name), response => used.Add(response), cancellationToken))
-                return null;
-            return document.Resolve(request, name => session?.Get(name), response => used.Add(response), cancellationToken);
+                return (Request: (ODataRequest?)null, Assertions: (IReadOnlyList<ODataPreparedAssertion>)Array.Empty<ODataPreparedAssertion>());
+            var resolved = document.Resolve(request, name => session?.Get(name), response => used.Add(response), cancellationToken);
+            var assertions = document.PrepareAssertions(request, name => session?.Get(name), response => used.Add(response), cancellationToken);
+            return (Request: (ODataRequest?)resolved, Assertions: assertions);
         }, cancellationToken);
         var captured = expected with { };
         await VerifyEnvironmentAsync(captured, cancellationToken);
-        if (resolved == null) return new ODataResponse { IsSkipped = true, Status = "Skipped: an @if condition evaluated to false." };
+        if (preparation.Request == null) return new ODataResponse { IsSkipped = true, Status = "Skipped: an @if condition evaluated to false." };
+        var resolved = preparation.Request;
         using var validation = ODataRequestBuilder.Build(resolved, captured.BaseServiceUrl!, "validation");
         var token = await authentication.PreAuthenticateAsync(captured, true, cancellationToken);
         if (token == null || string.IsNullOrEmpty(token.AccessToken) || token.ExpiresOn <= DateTimeOffset.UtcNow)
@@ -204,8 +209,14 @@ internal sealed class ODataExecutionService
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (preparation.Assertions.Count != 0)
+            {
+                var actual = new ODataCapturedResponse { Body = response.Body, StoredBody = response.StoredBody };
+                response.Assertions = await Task.Run(() => document.EvaluateAssertions(preparation.Assertions, response.StatusCode, actual, cancellationToken), cancellationToken);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             response.Principal = principal;
-            if (session != null && request.RequestName.Length != 0 && response.StatusCode >= 200 && response.StatusCode < 300)
+            if (session != null && request.RequestName.Length != 0 && response.StatusCode >= 200 && response.StatusCode < 300 && response.Assertions.All(assertion => assertion.Passed))
             {
                 var current = await environments.GetSelectedEnvironmentAsync();
                 cancellationToken.ThrowIfCancellationRequested();
