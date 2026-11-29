@@ -35,6 +35,17 @@ env:
   VSIX_STAGING_DIR: "artifacts/vsix"
 
 jobs:
+  validate_publisher:
+    name: Validate Marketplace publisher
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify publisher startup and telemetry shutdown
+        shell: pwsh
+        run: ./.github/scripts/Initialize-VsixPublisher.ps1
+
   validate:
     name: Build & Test (no private key)
     runs-on: windows-latest
