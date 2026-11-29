@@ -214,15 +214,6 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout publisher setup from workflow revision
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Initialize and verify Marketplace publisher
-        shell: pwsh
-        run: ./.github/scripts/Initialize-VsixPublisher.ps1
-
       - name: Checkout nightly tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -246,12 +237,43 @@ jobs:
 
       - name: Publish to Visual Studio Marketplace
         if: ${{ !inputs.dry_run }}
-        uses: cezarypiatek/VsixPublisherAction@7fe77f7bc757ec948958f91abab76b0a14ff4be7
-        with:
-          extension-file: ${{ steps.stage_vsix.outputs.vsix }}
-          publish-manifest-file: "vs-publish.json"
-          personal-access-code: ${{ secrets.VS_PUBLISHER_ACCESS_TOKEN }}
-          vs-version: "[17.0,18.0)"
+        shell: pwsh
+        env:
+          VS_PUBLISHER_ACCESS_TOKEN: ${{ secrets.VS_PUBLISHER_ACCESS_TOKEN }}
+          VSIX_FILE: ${{ steps.stage_vsix.outputs.vsix }}
+        run: |
+          $installation = & vswhere -products * -requires Microsoft.Component.MSBuild -property installationPath -latest -version '[17.0,18.0)'
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($installation)) {
+            throw 'Visual Studio 2022 was not found.'
+          }
+
+          $publisher = Join-Path $installation 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe'
+          if (-not (Test-Path -LiteralPath $publisher)) {
+            throw "VsixPublisher.exe was not found: $publisher"
+          }
+
+          $publisherOutput = @(& $publisher publish `
+            -personalAccessToken $env:VS_PUBLISHER_ACCESS_TOKEN `
+            -payload $env:VSIX_FILE `
+            -publishManifest 'vs-publish.json' 2>&1)
+          $publisherExitCode = [long]$LASTEXITCODE
+          if ($publisherExitCode -lt 0) {
+            $publisherExitCode += 4294967296
+          }
+
+          $publisherOutput | ForEach-Object { Write-Host $_ }
+          $uploadConfirmed = ($publisherOutput -join "`n") -match "(?i)VsixPub0038\s*:\s*Uploaded 'Xrm Tools' to the marketplace\."
+
+          if ($publisherExitCode -eq 0 -and $uploadConfirmed) {
+            return
+          }
+
+          if ($publisherExitCode -eq 3762504530 -and $uploadConfirmed) {
+            Write-Warning 'VsixPublisher confirmed the upload, then exited with a .NET telemetry exception. Treating the confirmed upload as successful.'
+            return
+          }
+
+          throw "VsixPublisher exited with code $publisherExitCode; Marketplace upload success was not confirmed."
 
       - name: Create GitHub Release (tag = vsix/<version>)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
