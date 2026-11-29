@@ -214,6 +214,15 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout publisher setup from workflow revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Initialize and verify Marketplace publisher
+        shell: pwsh
+        run: ./.github/scripts/Initialize-VsixPublisher.ps1
+
       - name: Checkout nightly tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
