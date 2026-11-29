@@ -56,6 +56,7 @@ internal sealed class ProcessCommandRunner : IProcessCommandRunner
             EnableRaisingEvents = true
         };
 
+        // A separate HasExited completion can dispose the process while this callback is still running.
         var exitCodeSource = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         process.Exited += (_, _) => exitCodeSource.TrySetResult(process.ExitCode);
 
@@ -69,11 +70,6 @@ internal sealed class ProcessCommandRunner : IProcessCommandRunner
         catch (Exception ex) when (ex is Win32Exception or FileNotFoundException or InvalidOperationException)
         {
             throw new ProcessCommandStartException(request.FileName, ex);
-        }
-
-        if (process.HasExited)
-        {
-            exitCodeSource.TrySetResult(process.ExitCode);
         }
 
         using var cancellationRegistration = cancellationToken.Register(() => TryKillProcessTree(process));

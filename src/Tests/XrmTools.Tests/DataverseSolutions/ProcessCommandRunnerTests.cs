@@ -38,6 +38,24 @@ public class ProcessCommandRunnerTests
     }
 
     [Fact]
+    public async Task RunAsync_HandlesManyQuickExits()
+    {
+        var runner = new ProcessCommandRunner();
+        var request = new ProcessCommandRequest
+        {
+            FileName = CmdExePath,
+            WorkingDirectory = Environment.CurrentDirectory,
+            Arguments = ["/d", "/c", "exit /b 3"]
+        };
+
+        for (var i = 0; i < 50; i++)
+        {
+            var result = await runner.RunAsync(request, new Progress<ProcessOutputLine>(_ => { }), CancellationToken.None);
+            result.ExitCode.Should().Be(3);
+        }
+    }
+
+    [Fact]
     public async Task RunAsync_GivesEnvironmentVariablesToTheChildProcessOnly()
     {
         var runner = new ProcessCommandRunner();
