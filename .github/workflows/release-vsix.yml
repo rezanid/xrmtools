@@ -67,13 +67,17 @@ jobs:
             await core.summary.addRaw(body + '\n').write();
 
   release:
-    name: Promote nightly to Marketplace
+    name: Build signed Marketplace VSIX
     needs: list_nightlies
     runs-on: windows-latest
 
     environment: vs-marketplace
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.derive.outputs.version }}
+      nightly_tag: ${{ steps.derive.outputs.nightly_tag }}
+      artifact_name: marketplace-vsix-${{ github.run_attempt }}
 
     steps:
       - name: Derive version from nightly tag
@@ -192,19 +196,59 @@ jobs:
           "vsix=$dest" | Out-File -Append $env:GITHUB_OUTPUT
           Write-Host "Staged VSIX: $dest"
 
+      - name: Upload staged VSIX
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: marketplace-vsix-${{ github.run_attempt }}
+          path: ${{ steps.stage_vsix.outputs.vsix }}
+          if-no-files-found: error
+
+  publish:
+    name: Promote nightly to Marketplace
+    needs: release
+    # VS 2026's VsixPublisher has an authentication assembly mismatch on the
+    # current runner image. Keep the .NET 10 build above on its newer image.
+    runs-on: windows-2022
+    environment: vs-marketplace
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout nightly tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release.outputs.nightly_tag }}
+
+      - name: Download staged VSIX
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.release.outputs.artifact_name }}
+          path: ${{ env.VSIX_STAGING_DIR }}
+
+      - name: Locate staged VSIX
+        id: stage_vsix
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path "${{ env.VSIX_STAGING_DIR }}" -Filter *.vsix -File)
+          if ($files.Count -ne 1) {
+            throw "Expected one staged VSIX, found $($files.Count)."
+          }
+          "vsix=$($files[0].FullName)" | Out-File -Append $env:GITHUB_OUTPUT
+
       - name: Publish to Visual Studio Marketplace
         if: ${{ !inputs.dry_run }}
-        uses: cezarypiatek/VsixPublisherAction@9c6b58b5955df9901a6e9834be1d0a94cd54aeba # 1.0
+        uses: cezarypiatek/VsixPublisherAction@7fe77f7bc757ec948958f91abab76b0a14ff4be7
         with:
           extension-file: ${{ steps.stage_vsix.outputs.vsix }}
           publish-manifest-file: "vs-publish.json"
           personal-access-code: ${{ secrets.VS_PUBLISHER_ACCESS_TOKEN }}
+          vs-version: "[17.0,18.0)"
 
       - name: Create GitHub Release (tag = vsix/<version>)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: vsix/${{ steps.derive.outputs.version }}
-          name: ${{ inputs.release_title != '' && inputs.release_title || format('Xrm Tools v{0}', steps.derive.outputs.version) }}
+          tag_name: vsix/${{ needs.release.outputs.version }}
+          name: ${{ inputs.release_title != '' && inputs.release_title || format('Xrm Tools v{0}', needs.release.outputs.version) }}
           prerelease: ${{ inputs.prerelease }}
           draft: ${{ inputs.draft_release }}
           generate_release_notes: true
@@ -213,8 +257,8 @@ jobs:
       - name: Summary
         shell: pwsh
         run: |
-          $nightly = "${{ steps.derive.outputs.nightly_tag }}"
-          $version = "${{ steps.derive.outputs.version }}"
+          $nightly = "${{ needs.release.outputs.nightly_tag }}"
+          $version = "${{ needs.release.outputs.version }}"
           "### Marketplace release published" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           "- Nightly: **$nightly**" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           "- Release tag: **vsix/$version**" | Out-File -Append $env:GITHUB_STEP_SUMMARY
