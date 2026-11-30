@@ -9,15 +9,13 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
-using XrmTools.Http;
 using XrmTools.OData;
 
 [Export]
 internal sealed class TraceExplorerService : ITraceExplorerService
 {
     private readonly IEnvironmentSelection environments;
-    private readonly IXrmHttpClientFactory authentication;
-    private readonly IODataTransport transport;
+    private readonly IDataverseConnection connection;
     private readonly TraceLoggingLeaseManager traceLoggingLeases;
     internal const int MaximumRecords = 2000;
     public event Action<DataverseEnvironment, TraceLoggingConfiguration>? TraceLoggingConfigurationChanged;
@@ -28,11 +26,10 @@ internal sealed class TraceExplorerService : ITraceExplorerService
     }
 
     [ImportingConstructor]
-    public TraceExplorerService(IEnvironmentSelection environments, IXrmHttpClientFactory authentication, IODataTransport transport)
+    public TraceExplorerService(IEnvironmentSelection environments, IDataverseConnection connection)
     {
         this.environments = environments;
-        this.authentication = authentication;
-        this.transport = transport;
+        this.connection = connection;
         traceLoggingLeases = new TraceLoggingLeaseManager(this);
     }
 
@@ -42,14 +39,11 @@ internal sealed class TraceExplorerService : ITraceExplorerService
     {
         cancellation.ThrowIfCancellationRequested();
         if (verifySelectedEnvironment) await VerifyEnvironmentAsync(environment, cancellation);
-        using var validation = ODataRequestBuilder.Build(request, environment.BaseServiceUrl!, "validation");
-        var token = await authentication.PreAuthenticateAsync(environment, interactive, cancellation);
-        if (token == null || string.IsNullOrEmpty(token.AccessToken) || token.ExpiresOn <= DateTimeOffset.UtcNow)
-            throw new InvalidOperationException("Sign in using Apply or Refresh to continue.");
+        using var message = ODataRequestBuilder.Build(request, environment.BaseServiceUrl!);
         cancellation.ThrowIfCancellationRequested();
         if (verifySelectedEnvironment) await VerifyEnvironmentAsync(environment, cancellation);
-        using var message = ODataRequestBuilder.Build(request, environment.BaseServiceUrl!, token.AccessToken);
-        var response = await transport.SendAsync(message, cancellation).ConfigureAwait(false);
+        var response = await ODataTransport.SendCoreAsync((http, token) => connection.SendAsync(environment, http, interactive, token),
+            message, cancellation).ConfigureAwait(false);
         if (verifySelectedEnvironment) await VerifyEnvironmentAsync(environment, cancellation).ConfigureAwait(false);
         if (response.StatusCode < 200 || response.StatusCode >= 300)
         {
@@ -77,7 +71,9 @@ internal sealed class TraceExplorerService : ITraceExplorerService
     private async Task VerifyEnvironmentAsync(DataverseEnvironment environment, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if ((await environments.GetSelectedEnvironmentAsync())?.ConnectionString != environment.ConnectionString)
+        var selected = await environments.GetSelectedEnvironmentAsync();
+        if (selected?.ConnectionString != environment.ConnectionString ||
+            !string.Equals(selected?.Name, environment.Name, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Environment changed. Apply the filter again.");
         cancellation.ThrowIfCancellationRequested();
     }

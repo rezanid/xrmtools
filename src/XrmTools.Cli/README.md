@@ -1,0 +1,216 @@
+# Xrm Tools CLI
+
+`xrmtools` saves named Dataverse environments, signs in with Microsoft Entra, and runs the read-only Web API `WhoAmI` function.
+
+## Build and run
+
+Install the .NET 11 SDK. Run the commands below from `src/XrmTools.Cli` so the CLI's `global.json` selects the SDK. The CLI has its own solution and can be built without Visual Studio.
+
+```sh
+dotnet build XrmTools.Cli.slnx -c Release
+dotnet Tests/bin/Release/net11.0/XrmTools.Cli.Tests.dll
+dotnet run --project Cli -c Release --no-build -- --help
+```
+
+The CLI ships inside the Windows VSIX under `cli/`. This path is intended for the out-of-process editor host. The VSIX still uses its existing editor implementation until the LSP integration is added. It is a framework-dependent payload and requires the .NET 11 runtime on the host. Locate the installed extension directory and run `dotnet <extension-directory>/cli/xrmtools.dll --help`. To verify a local publish payload without installing the VSIX, run:
+
+```powershell
+dotnet publish Cli/XrmTools.Cli.csproj -c Release --no-self-contained -p:UseAppHost=false -o out/payload
+./Test-Payload.ps1 -CliPath ./out/payload/xrmtools.dll
+```
+
+## Configure Microsoft Entra
+
+When `XRMTOOLS_TENANT_ID` is unset, login discovers the Microsoft Entra tenant from the saved Dataverse URL and remembers it for WhoAmI. Set `XRMTOOLS_TENANT_ID` to override discovery. If `XRMTOOLS_CLIENT_ID` is unset, the CLI uses the same interim Microsoft Dataverse sample client ID as the VSIX (`51f81489-12ee-4a9e-aaae-a2591f45987d`). Consent and sign-in are subject to your tenant policy.
+
+### Use your own app registration
+
+Set `XRMTOOLS_CLIENT_ID` to override the sample registration:
+
+1. Register an application in the Microsoft Entra tenant that owns the Dataverse environment. A single-tenant registration works for this setup. Copy the **Application (client) ID** and **Directory (tenant) ID**.
+2. Under **Authentication**, add the **Mobile and desktop applications** platform and register `http://localhost` for system-browser sign-in. For optional device-code sign-in, also set **Allow public client flows** to **Yes**. Your organization's Conditional Access policies must permit device code.
+3. Under **API permissions**, add **Dynamics CRM → Delegated permissions → user_impersonation**. Grant consent according to your tenant policy. Sign in with a work or school account that has access to the Dataverse environment.
+4. Set the two IDs in the shell that runs the CLI. Use the same IDs for login and subsequent WhoAmI calls.
+
+For PowerShell:
+
+```powershell
+$env:XRMTOOLS_CLIENT_ID = '<application-client-guid>'
+$env:XRMTOOLS_TENANT_ID = '<directory-tenant-guid>'
+```
+
+For bash or zsh:
+
+```sh
+export XRMTOOLS_CLIENT_ID='<application-client-guid>'
+export XRMTOOLS_TENANT_ID='<directory-tenant-guid>'
+```
+
+[Microsoft Entra device-code flow](https://learn.microsoft.com/en-us/entra/msal/dotnet/acquiring-tokens/desktop-mobile/device-code-flow) · [Dataverse OAuth configuration](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/authenticate-oauth)
+
+### App-only authentication for automation
+
+Create a Microsoft Entra app registration for the workload. In the Power Platform admin center, add that app as an application user in the target Dataverse environment and assign the security roles it needs.
+
+Choose an environment-variable prefix for each identity, such as `DEV`, `QA`, or `PROD`. For `--credentials DEV`, set `DEV_CLIENT_ID` and `DEV_TENANT_ID` to the app and tenant GUIDs. If `DEV_TENANT_ID` is absent, `env add` uses `XRMTOOLS_TENANT_ID`. A profile saves the resolved IDs, auth method, and prefix. Credential values are read when `whoami` runs, so changing a credential does not require re-adding the profile. Prefixes may contain up to 64 ASCII letters, digits, or underscores and must start with a letter or underscore. Match the environment variables' capitalization on case-sensitive platforms.
+
+| `--auth` | Entra setup | Runtime credential with prefix `DEV` |
+| --- | --- | --- |
+| `client-secret` | Create a client secret under **Certificates & secrets**. | Inject the secret **value** as `DEV_CLIENT_SECRET` from your CI secret store. |
+| `certificate` | Upload the public certificate under **Certificates & secrets**. | Set `DEV_CLIENT_CERTIFICATE_PATH` to a PKCS#12 file (`.pfx` or `.p12`) with an RSA private key. Set `DEV_CLIENT_CERTIFICATE_PASSWORD` if the file is password-protected. On Windows, the path also accepts `Cert:\CurrentUser\My\<thumbprint>` or `Cert:\LocalMachine\My\<thumbprint>`. Use the 40-character hexadecimal thumbprint and give the CLI's account access to the private key. A store path needs no password. |
+| `federated` | Add a federated identity credential that matches the workload token's issuer, subject, and audience. Use `api://AzureADTokenExchange` as the audience for Microsoft Entra public cloud. | Set `DEV_FEDERATED_TOKEN_FILE` to a file containing a fresh OIDC token from your workload identity provider. |
+
+For example, with the IDs set for each prefix, add app-only profiles and choose one for subsequent commands:
+
+```powershell
+xrmtools env add dev --url $devUrl --auth client-secret --credentials DEV
+xrmtools env add qa --url $qaUrl --auth certificate --credentials QA
+xrmtools env add prod --url $prodUrl --auth federated --credentials PROD
+xrmtools env use qa
+xrmtools env whoami --output json
+xrmtools env whoami --environment prod --output json
+```
+
+App-only `env add` saves the profile without signing in or changing the current selection. Set the runtime credential variables before running `whoami`. To test a Windows store certificate for the example above, set `$env:QA_CLIENT_CERTIFICATE_PATH = 'Cert:\CurrentUser\My\<thumbprint>'` in the shell running the CLI.
+
+Each app-only request exchanges the credential with Entra using the organization's `/.default` scope. Check that `whoami` exits 0 with one JSON object on stdout and that its `userId` matches the Dataverse application user's ID. Remove the credential variable and repeat to verify exit 2 with a diagnostic on stderr and empty stdout.
+
+Keep credential files private to the account or job running the CLI. On macOS, .NET uses a temporary keychain to import the PKCS#12 certificate. App-only credentials and tokens are kept out of profile files and the delegated sign-in cache.
+
+URL-only profiles use user sign-in. To use both a user account and an application identity against the same Dataverse URL, create two named profiles and select the appropriate one with `--environment` or `env use`.
+
+- [Manage Dataverse application users](https://learn.microsoft.com/en-us/power-platform/admin/manage-application-users)
+- [Microsoft Entra workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation)
+- [Microsoft Entra client credentials flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+
+## Command reference
+
+`xrmtools env` and `xrmtools environment` are aliases. Angle brackets indicate a required value. Square brackets indicate an optional flag or option.
+
+| Command | Behavior |
+| --- | --- |
+| `xrmtools env add <name> --url <url> [--no-login] [--auth <mode> --credentials <prefix>]` | Save an HTTPS Dataverse environment. User profiles sign in and become current on success unless you use `--no-login`. App-only profiles may use an explicit secret reference. |
+| `xrmtools env test <name> --url <url> [--auth <mode> --credentials <prefix>]` | Test a draft profile and print its WhoAmI result as JSON. A user draft signs in with a temporary cache. App-only drafts accept the same secret references as `env add`. |
+| `xrmtools env rename <name> --to <name>` | Rename a profile and update the current selection if it points to that profile. A user profile may need a new sign-in because its cache is keyed by name. |
+| `xrmtools env list` | List saved names and URLs. An asterisk marks the current environment. |
+| `xrmtools env use <name>` | Select a saved profile for subsequent commands. |
+| `xrmtools env remove <name>` | Delete a local profile and clear the selection if it was current. Cached credentials remain in place. |
+| `xrmtools env login [--environment <name>] [--method <method>]` | Sign in to the specified or current user profile. Methods are `browser`, `device-code`, and `wam`. Omit the option to use the system browser. |
+| `xrmtools env logout [--environment <name>]` | Clear the local CLI sign-in for the specified or current user profile. The profile remains selected. Windows broker accounts and Entra sessions remain available. |
+| `xrmtools env whoami [--environment <name>] [--output <format>]` | Show identity for the specified or current environment using that profile's authentication settings. Formats are `text` (default) and `json`. |
+
+Run `xrmtools --help`, `xrmtools env --help`, or `xrmtools env <command> --help` for usage. `-h` is an alias for `--help` at each level. Run `xrmtools --version` for the CLI version.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `XRMTOOLS_CLIENT_ID` | Override the default Entra public client ID with your app registration's GUID. |
+| `XRMTOOLS_TENANT_ID` | Override Dataverse tenant discovery with the Entra tenant GUID or supply the fallback tenant for app-only profiles. |
+| `XRMTOOLS_HOME` | Override the CLI data directory with an absolute path. |
+
+## Run against Dataverse
+Use the actual organization's HTTPS root URL from your environment.
+
+```sh
+xrmtools env add dev --url https://contoso.crm4.dynamics.com
+xrmtools env list
+xrmtools env whoami
+xrmtools env whoami --output json
+```
+
+By default, `env add` for a user profile signs in and selects the environment after sign-in succeeds. If sign-in fails or is cancelled, the profile stays saved and the previous selection stays current. Use `env add --no-login` to save only, including in scripts. Redirecting input or output does not skip sign-in.
+
+Use `env use <name>` to switch the current environment. `env list` marks it with `*`. Use `env remove <name>` to delete a local profile and clear the selection if it was current. `env login` and `env whoami` use the current environment unless you supply `--environment <name>`.
+
+With the interim sample registration, login opens your default system browser. Use `--method browser` to select it explicitly. To sign in from another device, run `xrmtools env login --environment dev --method device-code`. Device-code instructions go to stderr. WhoAmI acquires a token silently, refreshing it when possible. If Entra requires another sign-in, the error gives the login command to run. JSON mode writes one object with `userId`, `businessUnitId`, and `organizationId` to stdout on success.
+
+Names are case-insensitive and can contain up to 64 letters, digits, spaces, hyphens, or underscores. Start the name with a letter or digit. The organization URL accepts a DNS hostname, HTTPS on the default port, and an optional trailing slash. Validation is local.
+
+Profiles are stored under `XrmTools/Cli/profiles` in the current user's .NET local application data directory. An absolute `XRMTOOLS_HOME` overrides the CLI data directory. Use a directory private to your user. The MSAL cache is scoped by profile, app and tenant and uses Windows DPAPI, macOS Keychain, or Linux Secret Service. On Linux, sign in from a session with an unlocked Secret Service keyring and libsecret available. Sign-in fails if secure storage is unavailable.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 2 | Invalid command, input, or local configuration |
+| 1 | Authentication or Dataverse request failed |
+| 130 | Cancelled with Ctrl+C |
+
+## Windows Account Manager
+
+To use WAM, run `xrmtools env login --environment dev --method wam` in an interactive Windows terminal. Register `ms-appx-web://microsoft.aad.brokerplugin/{client-id}` under **Mobile and desktop applications** for your Entra app. The sample registration's WAM support is unverified. With a customer-owned registration, set `XRMTOOLS_CLIENT_ID` to its client ID before signing in. Later WhoAmI calls use the broker account selected during login.
+
+Browser sign-in uses an MSAL-managed localhost callback during login. Tenant discovery follows up to three same-origin HTTPS redirects and reads the tenant GUID from the Entra redirect. It stops before contacting Entra. WAM hands interactive sign-in to Windows.
+
+## Packaged VSIX smoke test
+
+1. Build the VSIX with Visual Studio MSBuild and install it into a test instance. Locate `cli/xrmtools.dll` under the installed extension and use `dotnet <path-to-xrmtools.dll>` in place of `xrmtools` below.
+2. Point `XRMTOOLS_HOME` at a fresh absolute directory. Run `env add dev --url <Dataverse-root-url>` and finish browser sign-in. Check the completion page and confirm `env whoami --output json` returns the three IDs.
+3. Run `env logout`. Confirm `env list` still marks `dev` as current and `env whoami` asks you to sign in. Run `env login` and verify WhoAmI recovers.
+4. Add a second profile with `--no-login`. Switch to it, remove it, and confirm `env list` has no current marker. Run `env use dev` and verify WhoAmI succeeds again.
+5. For WAM, repeat login with `--method wam` on Windows using a broker-enabled registration. For macOS and Linux, publish the portable payload and run the browser login, WhoAmI and logout sequence with Keychain or Secret Service available.
+
+## Manual smoke test
+
+- Check `xrmtools --help`, `xrmtools env --help`, and `xrmtools --version`.
+- Add a test environment with `--no-login`, select it with `env use <name>`, and open a fresh shell to check that `env list` marks the profile as current. Try adding its name with different capitalization and confirm exit 2.
+- Run WhoAmI before login and check stderr for the sign-in command.
+- Run login and complete Entra sign-in in the browser. To test the device-code option, repeat login with `--method device-code` in a tenant that allows it. In a new process with the same data directory and any Entra overrides, run WhoAmI twice and confirm both calls return the same three IDs without a second sign-in prompt.
+- Run WhoAmI with `--output json`, redirect stdout to a file, and parse it as JSON. Start another login and press Ctrl+C to check exit 130.
+
+
+## Local backend
+
+Launch the packaged CLI as `dotnet xrmtools.dll backend serve`. The backend accepts a UTF-8 JSON object per line on stdin and emits UTF-8 JSON events on stdout. Keep stdin open for the session. Its EOF stops the server and cancels outstanding requests. Start with `hello` and check that the reply has `version: 1`. Use a unique non-empty GUID in `id` for each active request. Events carry the same ID. `complete` and `error` are terminal. Send `{"id":"<request-guid>","operation":"cancel"}` to cancel an active request. A cancelled write may already have reached Dataverse.
+
+| Operation | Request fields and behavior |
+| --- | --- |
+| `profiles.list` | Returns `catalog` with `profiles` in catalog order, `current`, and `revision`. |
+| `profiles.resolveUrl` | Takes `organizationUrl` and returns the first matching `profile` in catalog order. |
+| `profiles.use` | Takes `environment` and sets the CLI's current profile. A Visual Studio project or solution should supply its resolved profile explicitly to connection operations. |
+| `profiles.rename` | Takes `environment` and `newName`. The new name replaces the old name in place within the catalog. |
+| `profiles.save` | Takes the draft `profiles`, desired `current`, and the previously read `revision`. Commits the entire catalog in one replacement or rejects a stale revision. |
+| `profiles.import` | Takes `profiles` and optional `current`. Appends new names in input order, accepts an identical existing profile on a retry, rejects conflicting names, and preserves an existing current selection. |
+| `profiles.importVsix` | Takes `profiles`, optional `current`, and a Visual Studio settings source ID in `importSource`. Imports each source once, keeps both profiles when names conflict, and returns `renamedProfiles` and the resulting catalog. |
+| `profiles.test` | Takes an unsaved `profile`, optional `signInMethod` and `ownerWindow`. Returns `identity`. For a user draft with no method, attempts silent sign-in. An explicit method uses an isolated draft sign-in cache. |
+| `auth.signIn`, `auth.signOut` | Take `environment`. Sign-in accepts `signInMethod` of `auto`, `browser`, `device-code`, or `wam`. Supply a live Windows HWND as a decimal integer in `ownerWindow` for hosted WAM. Display any `instruction` event to the user. |
+| `auth.identity` | Takes `environment` and acquires authentication silently. Returns the authenticated `principal` when available. |
+| `http.send` | Takes `environment`, `method`, and an organization-relative `path` under `/api/data/v9.2/`. Optional `headers` map names to arrays of values. Supply `upload: true` for a request body and optionally its `contentLength` in bytes. Supply `organizationUrl` or `expectedPrincipal` to reject requests when the selected profile's URL or authenticated identity has changed. |
+
+Profiles in the protocol contain `name` and `organizationUrl`. Optional `userAuthentication` contains `clientId` and `tenantId` overrides. Optional `appAuthentication` contains `kind` (1 federated, 2 certificate, 3 client secret), `clientId`, `tenantId`, and the `credentials` prefix. For a client secret or certificate password, `appAuthentication.secretReference` can hold `source` (1 environment variable, 2 Windows Credential Manager) and `name`. Use at most one authentication object. Credential values stay out of the protocol.
+
+For `http.send`, connect to the pipe announced in the `upload` event, stream the body, and close the pipe to mark EOF. The `headers` event carries the HTTP `status`, response headers, and the download pipe name when there is a body. Read that pipe until EOF, then check the terminal event to distinguish success from a truncated transfer. Hosts can have multiple requests in flight. Connect to local byte-mode pipes in the direction indicated by the event. The server uses current-user-only pipes and keeps bearer tokens in the backend. A transport completion preserves HTTP error status codes for the caller. Before opening the upload pipe or sending HTTP, the backend can return `signInRequired` or `missingCredential`. The latter includes the profile name in `environment` and the missing source and name in `credentialReference`. Visual Studio only starts sign-in for explicit actions. Completion requests skip suggestions that require an unavailable connection.
+
+Send a Dataverse batch as a `POST` to `/api/data/v9.2/$batch` with a multipart body and matching `Content-Type` header. `DataverseBatchContent` writes operations and change sets incrementally from .NET. The backend streams the multipart response unchanged, including the status of each operation. Clients should inspect the individual responses. The backend does not automatically replay writes or batches.
+
+The catalog is written to `profiles/catalog.json`. Older CLI profile files are read until the first successful catalog write and remain on disk as a recovery copy. Visual Studio uses the packaged backend and requires the .NET 11 runtime. It imports existing environment options once per Visual Studio settings instance. Successful imports are silent, and a notification reports naming conflicts or profiles that could not be converted. Environment-variable and Windows Credential Manager references are preserved, and migrated literal app secrets are stored in the Windows credential store. Prefer one profile per Dataverse URL for project or solution settings that store only the URL. If there are several profiles at that URL, resolution uses the first match in catalog order.
+
+### Backend benchmarks
+
+From `src/XrmTools.Cli`, run the dedicated BenchmarkDotNet project:
+
+```powershell
+dotnet run --project Benchmarks/XrmTools.Cli.Benchmarks.csproj -c Release -- --inProcess --filter '*RelayBenchmarks*' --job Short --artifacts out/benchmarkdotnet
+```
+
+The suite compares the direct client and the backend relay for a small GET, an 8 MiB download, an 8 MiB upload, and a multipart batch. Both paths use the same in-process HTTP stub and drain response bodies. The relay uses the production control-message format, in-memory control channels and real named pipes for the bodies. The report includes mean latency, managed allocations, and the relay ratio for each scenario. Use `--job Dry` to check setup and execution or omit `--job Short` for a longer baseline.
+
+`--inProcess` uses the running .NET 11 runtime for BenchmarkDotNet's benchmark execution. For comparisons, run both builds on the same machine with the same job and pipe configuration. The harness prints whether the pipes use production current-user restrictions. On Windows, when the session denies access to that configuration, the harness uses default pipe permissions for the stub cases. Use a normal Windows session to measure production pipes.
+
+The benchmark isolates steady-state relay cost. A live VSIX test is still needed to measure per-request tail latency, time to first byte, and peak memory across the two processes.
+
+## Release performance baseline
+
+Measured with .NET 11.0.0 on Windows ARM64. Each startup sample launched the Release apphost and captured stdout and stderr. The list had one on-disk profile. Three warm-up processes per command primed filesystem caches. WhoAmI ran inside a warmed test process with the real dispatcher, profile lookup, HTTP request construction and JSON output, an in-memory token double, and a stub HTTP handler.
+
+| Operation | Samples | Median | P95 |
+| --- | ---: | ---: | ---: |
+| `--help` startup | 25 | 55.845 ms | 107.422 ms |
+| `environment list` startup | 25 | 95.768 ms | 99.016 ms |
+| Warm `whoami --output json` local overhead | 200 | 0.149 ms | 0.216 ms |
+
+The startup measurements include launching the process and initializing the runtime. Listing one profile also opens and reads local profile data. The WhoAmI result excludes process startup, secure cache access, Entra token acquisition and refresh, and network latency. Windows browser sign-in was verified live. Windows WAM, macOS Keychain, and Linux Secret Service sign-in still need live verification.
+
+Reproduce the benchmark after a Release build by setting `XRMTOOLS_MEASURE=1` and running:
+
+```sh
+dotnet Tests/bin/Release/net11.0/XrmTools.Cli.Tests.dll -trait Category=Performance -showLiveOutput
+```

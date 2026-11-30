@@ -4,22 +4,28 @@ using System;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using XrmTools.Http;
 
 internal static class AuthenticationParameterResolver
 {
-    public static async Task<AuthenticationParameters> EnsureTenantAsync(
-        AuthenticationParameters authParams,
-        IXrmHttpClientFactory httpClientFactory,
-        CancellationToken cancellationToken = default)
+    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+    {
+        Timeout = TimeSpan.FromSeconds(15)
+    };
+
+    public static Task<AuthenticationParameters> EnsureTenantAsync(AuthenticationParameters authParams,
+        CancellationToken cancellationToken = default) => EnsureTenantAsync(authParams, Client, cancellationToken);
+
+    internal static async Task<AuthenticationParameters> EnsureTenantAsync(AuthenticationParameters authParams,
+        HttpClient httpClient, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(authParams.Tenant))
         {
             var url = authParams.Resource;
-            using var httpClient = await httpClientFactory.CreateClientAsync(DataverseEnvironment.Empty).ConfigureAwait(false);
-            using var response = await httpClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, url), cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             var authUrl = response.Headers.Location;
-            if (authUrl != null)
+            if (authUrl?.IsAbsoluteUri == true)
             {
                 var tenantSeparator = authUrl.AbsolutePath.IndexOf('/', 1);
                 if (tenantSeparator > 1)

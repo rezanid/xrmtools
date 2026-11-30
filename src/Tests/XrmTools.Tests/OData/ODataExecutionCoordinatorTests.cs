@@ -8,15 +8,14 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Identity.Client;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Utilities;
 using Moq;
 using XrmTools;
 using XrmTools.Environments;
-using XrmTools.Http;
 using XrmTools.OData;
 using Xunit;
+using static XrmTools.Tests.OData.DataverseResponseFixture;
 
 public class ODataExecutionCoordinatorTests
 {
@@ -185,7 +184,7 @@ public class ODataExecutionCoordinatorTests
         buffer.SetupGet(b => b.Properties).Returns(new PropertyCollection());
         var first = ODataBufferSession.Attach(buffer.Object);
         var second = ODataBufferSession.Attach(buffer.Object);
-        var execution = new ODataExecutionService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IXrmHttpClientFactory>(), Mock.Of<IODataTransport>());
+        var execution = new ODataExecutionService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IDataverseConnection>());
         var coordinator = first.GetCoordinator(execution);
         Assert.Same(coordinator, second.GetCoordinator(execution));
         first.Dispose();
@@ -331,34 +330,37 @@ public class ODataExecutionCoordinatorTests
     [Fact]
     public async Task ClosingLastBufferViewReleasesCompletedResponse()
     {
-        string path = Path.Combine(System.Environment.CurrentDirectory, "coordinator-" + Guid.NewGuid().ToString("N") + ".body");
-        File.WriteAllText(path, "body");
+        var snapshot = new Mock<ITextSnapshot>(); snapshot.Setup(s => s.GetText()).Returns("GET /WhoAmI");
+        var buffer = new Mock<ITextBuffer>(); buffer.SetupGet(b => b.CurrentSnapshot).Returns(snapshot.Object);
+        buffer.SetupGet(b => b.Properties).Returns(new PropertyCollection());
+        var first = ODataBufferSession.Attach(buffer.Object);
+        var second = ODataBufferSession.Attach(buffer.Object);
         try
         {
-            var snapshot = new Mock<ITextSnapshot>(); snapshot.Setup(s => s.GetText()).Returns("GET /WhoAmI");
-            var buffer = new Mock<ITextBuffer>(); buffer.SetupGet(b => b.CurrentSnapshot).Returns(snapshot.Object);
-            buffer.SetupGet(b => b.Properties).Returns(new PropertyCollection());
-            var first = ODataBufferSession.Attach(buffer.Object);
-            var second = ODataBufferSession.Attach(buffer.Object);
             var selection = new Mock<IEnvironmentSelection>();
             selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(Environment);
-            var authentication = new Mock<IXrmHttpClientFactory>();
-            authentication.Setup(a => a.PreAuthenticateAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserToken("alice"));
-            var transport = new Mock<IODataTransport>();
-            transport.Setup(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new ODataResponse { StatusCode = 200, StoredBody = new ODataStoredBody(path, Encoding.UTF8), ContentByteLength = 4 });
-            var coordinator = first.GetCoordinator(new ODataExecutionService(selection.Object, authentication.Object, transport.Object));
+            var connection = new Mock<IDataverseConnection>();
+            connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
+            connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
+                .ReturnsAsync(() => HttpResponse(200, new string('x', ODataTransport.PreviewLimit + 1)));
+            var coordinator = first.GetCoordinator(new ODataExecutionService(selection.Object, connection.Object));
             var document = ODataDocument.Parse("GET /WhoAmI");
             Assert.True(coordinator.TryStartManual(document, document.Requests[0], Environment));
             await Finished(coordinator);
-            Assert.True(File.Exists(path));
+            var body = Assert.Single(coordinator.Result.Rows).Response.StoredBody;
+            Assert.NotNull(body);
             first.Dispose();
-            Assert.True(File.Exists(path));
+            using (var stream = body.Open())
+                Assert.Equal(ODataTransport.PreviewLimit + 1, stream.Length);
             second.Dispose();
             Assert.Null(coordinator.Result);
-            Assert.False(File.Exists(path));
+            Assert.Throws<FormatException>(() => body.Open());
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            first.Dispose();
+            second.Dispose();
+        }
     }
 
     [Theory]
@@ -368,18 +370,17 @@ public class ODataExecutionCoordinatorTests
     {
         var selection = new Mock<IEnvironmentSelection>();
         selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(Environment);
-        var authentication = new Mock<IXrmHttpClientFactory>();
-        authentication.SetupSequence(a => a.PreAuthenticateAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(UserToken("alice")).ReturnsAsync(UserToken(matching ? "alice" : "bob"));
-        var transport = new Mock<IODataTransport>();
+        var connection = new Mock<IDataverseConnection>();
+        connection.SetupSequence(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(UserPrincipal("alice")).ReturnsAsync(UserPrincipal(matching ? "alice" : "bob"));
         var targets = new List<string>();
-        transport.Setup(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()))
-            .Returns((HttpRequestMessage request, CancellationToken token) =>
+        connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
+            .Returns((DataverseEnvironment _, HttpRequestMessage request, bool _, CancellationToken _, string _) =>
             {
                 targets.Add(request.RequestUri.AbsolutePath);
-                return Task.FromResult(Ok("{\"id\":\"123\"}"));
+                return Task.FromResult(HttpResponse(200, "{\"id\":\"123\"}"));
             });
-        var execution = new ODataExecutionService(selection.Object, authentication.Object, transport.Object);
+        var execution = new ODataExecutionService(selection.Object, connection.Object);
         using var coordinator = new ODataExecutionCoordinator(execution, new ODataCaptureSession());
         var document = ODataDocument.Parse("# @name a\nGET /accounts\n###\nGET /accounts({{a.response.body.$.id}})");
         Assert.True(coordinator.TryStartDocument(document, Environment));
@@ -441,10 +442,5 @@ public class ODataExecutionCoordinatorTests
         }
     }
 
-    private static AuthenticationResult UserToken(string name)
-    {
-        var account = new Mock<IAccount>();
-        account.SetupGet(a => a.HomeAccountId).Returns(new AccountId(name, name, "tenant"));
-        return new AuthenticationResult("token", false, "id", DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow.AddMinutes(10), "tenant", account.Object, null, [], Guid.Empty);
-    }
+    private static string UserPrincipal(string name) => "user:tenant:" + name;
 }

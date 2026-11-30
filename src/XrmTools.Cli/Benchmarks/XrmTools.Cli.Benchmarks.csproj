@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+    <ProjectReference Include="../Cli/XrmTools.Cli.csproj" />
+    <Compile Include="../Tests/Support/BackendHarness.cs" Link="Support/BackendHarness.cs" />
+  </ItemGroup>
+</Project>

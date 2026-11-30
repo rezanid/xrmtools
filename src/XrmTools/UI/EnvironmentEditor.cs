@@ -4,9 +4,8 @@ namespace XrmTools.UI;
 using System;
 using System.ComponentModel.Composition;
 using System.Threading.Tasks;
-using XrmTools.Authentication;
+using System.Windows.Interop;
 using XrmTools.Environments;
-using XrmTools.Http;
 
 internal interface IEnvironmentEditor
 {
@@ -26,14 +25,11 @@ internal class EnvironmentEditor : IEnvironmentEditor
     public IEnvironmentProvider EnvironmentProvider { get; set; } = null!;
 
     [Import]
-    public IXrmHttpClientFactory HttpClientFactory { get; set; } = null!;
-
-    [Import]
-    public IAuthenticationCacheService AuthenticationCacheService { get; set; } = null!;
+    public IEnvironmentProfileEditor Profiles { get; set; } = null!;
 
     public async Task<bool> EditEnvironmentsAsync(DataverseEnvironment? newEnvironment = null)
     {
-        var viewModel = new EnvironmentEditorViewModel(EnvironmentProvider, HttpClientFactory, AuthenticationCacheService);
+        var viewModel = new EnvironmentEditorViewModel(EnvironmentProvider, Profiles);
         await viewModel.InitializeAsync(newEnvironment);
 
         await Microsoft.VisualStudio.Shell.ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -42,6 +38,7 @@ internal class EnvironmentEditor : IEnvironmentEditor
         {
             DataContext = viewModel
         };
+        viewModel.GetConnectionTestOwner = () => new WindowInteropHelper(dialog).Handle;
         var result = dialog.ShowModal();
         if (result == true)
         {

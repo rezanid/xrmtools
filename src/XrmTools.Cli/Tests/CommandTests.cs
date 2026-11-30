@@ -1,0 +1,322 @@
+using System.Text.Json;
+using XrmTools.Connections;
+
+namespace XrmTools.Cli.Tests;
+
+public sealed class CommandTests
+{
+    [Theory]
+    [InlineData("--help", "Xrm Tools CLI")]
+    [InlineData("environment --help", "whoami")]
+    [InlineData("env --help", "whoami")]
+    [InlineData("environment add --help", "--url")]
+    [InlineData("environment whoami -h", "--output <text|json>")]
+    [InlineData("--version", "1.0.0")]
+    public async Task HelpAndVersionUseStdout(string command, string expected)
+    {
+        using var composition = new CliComposition();
+        var result = await RunAsync(composition.CreateApplication(), command);
+        Assert.Equal(0, result.Code);
+        Assert.Contains(expected, result.Output);
+        Assert.Empty(result.Error);
+    }
+
+    [Theory]
+    [InlineData("other", "Unknown command")]
+    [InlineData("environment remove", "Provide <name>")]
+    [InlineData("environment add --url https://contoso.crm.dynamics.com", "Provide <name>")]
+    [InlineData("environment add dev", "Specify --url")]
+    [InlineData("environment add dev --url", "Provide a value")]
+    [InlineData("environment add dev --url http://example.com", "HTTPS")]
+    [InlineData("environment add ../dev --url https://contoso.crm.dynamics.com", "environment name")]
+    [InlineData("environment list --environment dev", "Unknown option")]
+    [InlineData("environment list dev", "Unexpected positional")]
+    [InlineData("environment login", "No current environment")]
+    [InlineData("environment whoami", "No current environment")]
+    [InlineData("environment whoami --environment dev --environment test", "once")]
+    [InlineData("environment whoami --environment dev --output xml", "--output json")]
+    [InlineData("env whoami --auth federated", "Unknown option")]
+    [InlineData("env login --auth federated", "Unknown option")]
+    public async Task InvalidArgumentsFailBeforeNetwork(string command, string expected)
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse);
+        var result = await RunAsync(app, command);
+        Assert.Equal(2, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains(expected, result.Error);
+        Assert.Empty(await store.ListAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task LocalCommandsPersistProfilesWithoutCreatingNetworkServices()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse);
+        var added = await RunAsync(app, "environment add dev --url https://contoso.crm.dynamics.com --no-login");
+        var list = await RunAsync(app, "environment list");
+        var duplicate = await RunAsync(app, "environment add DEV --url https://other.crm.dynamics.com");
+        var missing = await RunAsync(app, "environment login --environment other");
+
+        Assert.Equal(0, added.Code);
+        Assert.Equal(0, list.Code);
+        Assert.Equal("dev\thttps://contoso.crm.dynamics.com/", list.Output.TrimEnd());
+        Assert.Empty(list.Error);
+        Assert.Equal(2, duplicate.Code);
+        Assert.Contains("already exists", duplicate.Error);
+        Assert.Equal(2, missing.Code);
+        Assert.Contains("does not exist", missing.Error);
+    }
+
+    [Theory]
+    [InlineData("env login --environment dev", InteractiveSignInMethod.Automatic, "")]
+    [InlineData("env login --environment dev --method browser", InteractiveSignInMethod.Browser, "")]
+    [InlineData("env login --environment dev --method device-code", InteractiveSignInMethod.DeviceCode, "Interactive sign-in instructions")]
+    public async Task LoginSelectsMethodAndRoutesInstructions(string command, InteractiveSignInMethod method, string instructions)
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication();
+        var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
+        var result = await RunAsync(app, command);
+        Assert.Equal(0, result.Code);
+        Assert.Equal("Signed in to Dev.", result.Output.TrimEnd());
+        Assert.Equal(instructions, result.Error.TrimEnd());
+        Assert.Equal(method, auth.LastSignInMethod);
+        Assert.Equal(1, auth.InteractiveCalls);
+        Assert.Equal(0, auth.SilentCalls);
+        Assert.Single(Directory.GetFiles(temp.Path, "catalog.json"));
+    }
+
+    [Fact]
+    public async Task WamSelectionChecksWindowsBeforeAuthentication()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication();
+        var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
+        var result = await RunAsync(app, "env login --environment dev --method wam");
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        {
+            Assert.Equal(0, result.Code);
+            Assert.Equal(InteractiveSignInMethod.Wam, auth.LastSignInMethod);
+        }
+        else
+        {
+            Assert.Equal(2, result.Code);
+            Assert.Contains("--method browser", result.Error);
+            Assert.Equal(0, auth.InteractiveCalls);
+        }
+    }
+
+    [Fact]
+    public async Task LoginFailureUsesStderrAndRequestFailureExitCode()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication { Failure = new ConnectionException("Entra sign-in failed.") };
+        var result = await RunAsync(Fakes.CreateApplication(store, () => auth, UnexpectedDataverse),
+            "env login --environment dev");
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains("Entra sign-in failed", result.Error);
+    }
+
+    [Fact]
+    public async Task WhoAmIAutomationGetsOneJsonResultWithAllIds()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication();
+        using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(Fakes.SuccessResponse())));
+        var app = Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth));
+        var result = await RunAsync(app, "env whoami --output json --environment dev");
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Error);
+        Assert.Single(result.Output.TrimEnd().Split('\n'));
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.Equal(Fakes.Identity.UserId, json.RootElement.GetProperty("userId").GetGuid());
+        Assert.Equal(Fakes.Identity.BusinessUnitId, json.RootElement.GetProperty("businessUnitId").GetGuid());
+        Assert.Equal(Fakes.Identity.OrganizationId, json.RootElement.GetProperty("organizationId").GetGuid());
+        Assert.Equal(3, json.RootElement.EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task WhoAmISilentFailureSuggestsLoginWithoutJsonNoise()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication { Failure = new SignInRequiredException() };
+        using var http = new HttpClient(new StubHttpHandler((_, _) => throw new InvalidOperationException("Unexpected HTTP call.")));
+        var app = Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth));
+        var result = await RunAsync(app, "environment whoami --environment dev --output json");
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains("xrmtools env login --environment Dev", result.Error);
+        Assert.Equal(0, auth.InteractiveCalls);
+    }
+
+    [Fact]
+    public async Task CancellationReturns130AndLeavesStdoutEmpty()
+    {
+        using var composition = new CliComposition();
+        var result = await RunAsync(composition.CreateApplication(), "environment list", new CancellationToken(true));
+        Assert.Equal(130, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains("Cancelled", result.Error);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AddSelectsOnlyAfterSuccessfulLogin(bool fail)
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var token = TestContext.Current.CancellationToken;
+        await store.AddAsync(Fakes.Profile, token);
+        await store.SetCurrentAsync(Fakes.Profile, token);
+        var auth = new FakeAuthentication { Failure = fail ? new ConnectionException("Sign-in failed.") : null };
+        var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
+        var result = await RunAsync(app, "env add test --url https://test.crm.dynamics.com");
+
+        Assert.Equal(fail ? 1 : 0, result.Code);
+        Assert.Equal(1, auth.InteractiveCalls);
+        Assert.NotNull(await store.FindAsync("test", token));
+        Assert.Equal(fail ? "Dev" : "test", await store.GetCurrentNameAsync(token));
+
+        Assert.Equal(0, (await RunAsync(app, "env add local --url https://local.crm.dynamics.com --no-login")).Code);
+        Assert.Equal(1, auth.InteractiveCalls);
+        Assert.Equal(fail ? "Dev" : "test", await store.GetCurrentNameAsync(token));
+    }
+
+    [Fact]
+    public async Task RemoveClearsSelectionOnlyForCurrentProfile()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse);
+        Assert.Equal(0, (await RunAsync(app, "env add dev --url https://contoso.crm.dynamics.com --no-login")).Code);
+        Assert.Equal(0, (await RunAsync(app, "env add other --url https://other.crm.dynamics.com --no-login")).Code);
+        Assert.Equal(0, (await RunAsync(app, "env use dev")).Code);
+        Assert.Equal(0, (await RunAsync(app, "env remove other")).Code);
+        Assert.StartsWith("* dev", (await RunAsync(app, "env list")).Output);
+        Assert.Equal(0, (await RunAsync(app, "environment remove DEV")).Code);
+        Assert.Empty((await RunAsync(app, "env list")).Output);
+        Assert.Null(await store.GetCurrentNameAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(2, (await RunAsync(app, "env remove missing")).Code);
+    }
+
+    [Fact]
+    public async Task LogoutUsesCurrentProfileAndKeepsSelection()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var token = TestContext.Current.CancellationToken;
+        await store.AddAsync(Fakes.Profile, token);
+        await store.SetCurrentAsync(Fakes.Profile, token);
+        var auth = new FakeAuthentication();
+        var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
+        Assert.Equal(0, (await RunAsync(app, "env logout")).Code);
+        Assert.Equal(1, auth.SignOutCalls);
+        Assert.Equal(Fakes.Profile.Name, await store.GetCurrentNameAsync(token));
+    }
+
+    [Fact]
+    public async Task RemovedProfileCannotBeSelectedAgainAndCorruptSelectionCanBeReplaced()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var token = TestContext.Current.CancellationToken;
+        await store.AddAsync(Fakes.Profile, token);
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "current"), "bad selection", token);
+        Assert.Null(await store.GetCurrentNameAsync(token));
+        await store.SetCurrentAsync(Fakes.Profile, token);
+        await store.RemoveAsync(Fakes.Profile, token);
+        await Assert.ThrowsAsync<ConnectionConfigurationException>(() => store.SetCurrentAsync(Fakes.Profile, token));
+        Assert.Null(await store.GetCurrentNameAsync(token));
+    }
+
+    [Fact]
+    public async Task RemovingCurrentProfileCannotClearAnotherProcessSelection()
+    {
+        using var temp = new TemporaryDirectory();
+        var remover = new FileEnvironmentProfileStore(temp.Path);
+        var selector = new FileEnvironmentProfileStore(temp.Path);
+        var token = TestContext.Current.CancellationToken;
+        var replacement = new EnvironmentProfile("other", Fakes.Profile.OrganizationUrl);
+        await selector.AddAsync(replacement, token);
+
+        for (var iteration = 0; iteration < 10; iteration++)
+        {
+            await remover.AddAsync(Fakes.Profile, token);
+            await remover.SetCurrentAsync(Fakes.Profile, token);
+            await Task.WhenAll(remover.RemoveAsync(Fakes.Profile, token), selector.SetCurrentAsync(replacement, token));
+            Assert.Equal(replacement.Name, await remover.GetCurrentNameAsync(token));
+        }
+    }
+
+    [Theory]
+    [InlineData(AppCredentialKind.Federated)]
+    [InlineData(AppCredentialKind.Certificate)]
+    [InlineData(AppCredentialKind.ClientSecret)]
+    public async Task WhoAmIRoutesSavedAppCredentialWithoutUserSignIn(AppCredentialKind kind)
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var expected = new AppAuthenticationProfile(kind, Guid.NewGuid(), Guid.NewGuid(), "DEV");
+        await store.AddAsync(new EnvironmentProfile(Fakes.Profile.Name, Fakes.Profile.OrganizationUrl, expected),
+            TestContext.Current.CancellationToken);
+        using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(Fakes.SuccessResponse())));
+        var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse, profile =>
+        {
+            Assert.Equal(expected, profile);
+            return new DataverseClient(http, new FakeAuthentication());
+        });
+
+        var result = await RunAsync(app, "env whoami --environment dev --output json");
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Error);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.Equal(Fakes.Identity.UserId, json.RootElement.GetProperty("userId").GetGuid());
+    }
+
+    [Fact]
+    public async Task AppOnlyUnauthorizedResponseSuggestsCheckingApplicationUser()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var authentication = new AppAuthenticationProfile(AppCredentialKind.Federated, Guid.NewGuid(), Guid.NewGuid(), "DEV");
+        await store.AddAsync(new EnvironmentProfile(Fakes.Profile.Name, Fakes.Profile.OrganizationUrl, authentication),
+            TestContext.Current.CancellationToken);
+        using var http = new HttpClient(new StubHttpHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized))));
+        var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse,
+            _ => new DataverseClient(http, new FakeAuthentication()));
+
+        var result = await RunAsync(app, "env whoami --environment dev --output json");
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains("Dataverse user", result.Error);
+        Assert.DoesNotContain("env login", result.Error);
+    }
+
+    private static async Task<(int Code, string Output, string Error)> RunAsync(CliApplication app, string command,
+        CancellationToken? cancellationToken = null)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await app.RunAsync(command.Split(' '), output, error, cancellationToken ?? TestContext.Current.CancellationToken);
+        return (code, output.ToString(), error.ToString());
+    }
+
+    private static IEnvironmentAuthentication UnexpectedAuthentication() => throw new InvalidOperationException("Unexpected authentication initialization.");
+    private static IDataverseConnection UnexpectedDataverse() => throw new InvalidOperationException("Unexpected Dataverse initialization.");
+}

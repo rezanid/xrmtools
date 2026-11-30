@@ -1,0 +1,254 @@
+using System.Net;
+using XrmTools.Cli.TestSupport;
+using XrmTools.Connections;
+
+namespace XrmTools.Cli.Tests;
+
+public sealed class BackendTests
+{
+    private const string Accounts = DataverseWebApi.ApiRoot + "accounts";
+
+    [Fact]
+    public async Task MissingCredentialIsIdentifiedBeforeOpeningTheUploadPipe()
+    {
+        var reference = new AppSecretReference(AppSecretSource.EnvironmentVariable, "XRMTOOLS_TEST_" + Guid.NewGuid().ToString("N"));
+        var profile = new EnvironmentProfile(Fakes.Profile.Name, Fakes.Profile.OrganizationUrl,
+            new(AppCredentialKind.ClientSecret, Guid.NewGuid(), Guid.NewGuid(), "DEV", reference));
+        await using var backend = await BackendHarness.CreateAsync(profile, (_, _) => throw new InvalidOperationException("Unexpected HTTP request."),
+            TestContext.Current.CancellationToken, timeout: TimeSpan.FromSeconds(10));
+        var result = await backend.CallAsync(new()
+        {
+            Operation = "http.send", Environment = profile.Name, Method = "POST", Path = Accounts, Upload = true
+        });
+        Assert.Equal("error", result.Kind);
+        Assert.Equal("missingCredential", result.Code);
+        Assert.Equal(profile.Name, result.Environment);
+        Assert.Equal(reference, result.CredentialReference);
+    }
+
+    [Fact]
+    public async Task VsixImportPreservesConflictAndDoesNotReimportDeletedProfiles()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
+        var original = new EnvironmentProfile(Fakes.Profile.Name, new Uri("https://legacy.crm.dynamics.com"));
+        var source = Guid.NewGuid().ToString("N");
+        var request = new BackendRequest { Operation = "profiles.importVsix", ImportSource = source, Profiles = [original], Current = original.Name };
+        var imported = await backend.CallAsync(request);
+        Assert.Equal("complete", imported.Kind);
+        var catalog = imported.Catalog!;
+        Assert.Contains(source, catalog.VsixImports!);
+        Assert.Equal("Dev VS", catalog.Current);
+        Assert.Equal("Dev → Dev VS", Assert.Single(imported.RenamedProfiles!));
+        Assert.Equal([Fakes.Profile.OrganizationUrl, original.OrganizationUrl], catalog.Profiles.Select(p => p.OrganizationUrl));
+        await backend.CallAsync(new() { Operation = "profiles.save", Revision = catalog.Revision, Profiles = [Fakes.Profile] });
+        var retried = await backend.CallAsync(request);
+        Assert.Contains(source, retried.Catalog!.VsixImports!);
+        Assert.Empty(retried.RenamedProfiles!);
+        Assert.Equal(Fakes.Profile, Assert.Single(retried.Catalog.Profiles));
+    }
+
+    [Fact]
+    public async Task ReportsIdentityWithoutATokenAndRejectsRequestsBoundToADifferentIdentity()
+    {
+        var sends = 0;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            sends++;
+            Assert.Equal("Bearer offline-token", request.Headers.Authorization?.ToString());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        });
+        var identity = await backend.CallAsync(new() { Operation = "auth.identity", Environment = "Dev" });
+        Assert.Equal("complete", identity.Kind);
+        Assert.Equal("user:offline", identity.Principal);
+        Assert.DoesNotContain("offline-token", System.Text.Json.JsonSerializer.Serialize(identity, BackendJson.Default.BackendEvent));
+
+        var rejected = await backend.CallAsync(new()
+        {
+            Operation = "http.send", Environment = "Dev", Method = "PATCH", Path = Accounts, ExpectedPrincipal = "other"
+        });
+        Assert.Equal("connection", rejected.Code);
+        Assert.Contains("identity changed", rejected.Message);
+        Assert.Equal(0, sends);
+
+        await backend.SendAsync(new()
+        {
+            Id = Guid.NewGuid(), Operation = "http.send", Environment = "Dev", Method = "PATCH", Path = Accounts,
+            ExpectedPrincipal = identity.Principal
+        });
+        Assert.Equal(204, (await backend.ReceiveAsync()).Status);
+        Assert.Equal("complete", (await backend.ReceiveAsync()).Kind);
+        Assert.Equal(1, sends);
+        Assert.Equal(1, backend.Authentication.Acquisitions);
+    }
+
+    [Fact]
+    public async Task StaleOrganizationUrlIsRejectedBeforeAuthentication()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Unexpected Web API request."));
+        var rejected = await backend.CallAsync(new()
+        {
+            Operation = "http.send", Environment = "Dev", Method = "PATCH", Path = Accounts,
+            OrganizationUrl = "https://other.crm.dynamics.com", Upload = true
+        });
+        Assert.Equal("configuration", rejected.Code);
+        Assert.Contains("URL changed", rejected.Message);
+        Assert.Equal(0, backend.Authentication.Acquisitions);
+    }
+
+    [Fact]
+    public async Task CatalogUsesFirstUrlMatchAndRenameUpdatesCurrentWithoutAlias()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
+        var later = new EnvironmentProfile("Alpha", Fakes.Profile.OrganizationUrl);
+        var result = await backend.CallAsync(new() { Operation = "profiles.import", Profiles = [Fakes.Profile, later], Current = "dev" });
+        Assert.Equal("complete", result.Kind);
+        var lookup = await backend.CallAsync(new() { Operation = "profiles.resolveUrl", OrganizationUrl = later.OrganizationUrl.AbsoluteUri });
+        Assert.Equal(Fakes.Profile, lookup.Profile);
+        var before = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        Assert.Equal("complete", (await backend.CallAsync(new()
+        {
+            Operation = "profiles.import", Profiles = [Fakes.Profile, later], Current = "dev"
+        })).Kind);
+        Assert.Equal(before.Revision, (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog?.Revision);
+        Assert.Equal("Dev", before.Current);
+
+        Assert.Equal("complete", (await backend.CallAsync(new()
+        {
+            Operation = "profiles.rename", Environment = "DEV", NewName = "Renamed profile"
+        })).Kind);
+        lookup = await backend.CallAsync(new() { Operation = "profiles.resolveUrl", OrganizationUrl = later.OrganizationUrl.AbsoluteUri });
+        Assert.Equal("Renamed profile", lookup.Profile?.Name);
+        var after = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        Assert.Equal("Renamed profile", after.Current);
+        Assert.DoesNotContain(after.Profiles, item => item.Name == "Dev");
+
+        var stale = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [later], Revision = before.Revision });
+        Assert.Equal("configuration", stale.Code);
+        Assert.Equal(2, (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog?.Profiles.Length);
+        var saved = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [later], Current = "Alpha", Revision = after.Revision });
+        Assert.Equal("complete", saved.Kind);
+        Assert.Equal(later, Assert.Single((await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!.Profiles));
+    }
+
+    [Fact]
+    public async Task DraftTestDoesNotPersistAndOwnerIsForwardedForSignIn()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
+        var draft = new EnvironmentProfile("Unsaved", Fakes.Profile.OrganizationUrl);
+        var tested = await backend.CallAsync(new() { Operation = "profiles.test", Profile = draft, SignInMethod = "wam", OwnerWindow = 42 });
+        Assert.Equal(Fakes.Identity, tested.Identity);
+        Assert.Equal((draft, InteractiveSignInMethod.Wam, (nint)42), backend.LastDraft);
+        Assert.Null(await backend.Profiles.FindAsync(draft.Name, TestContext.Current.CancellationToken));
+
+        var signedIn = await backend.CallAsync(new() { Operation = "auth.signIn", Environment = "Dev", SignInMethod = "wam", OwnerWindow = 43 });
+        Assert.Equal("complete", signedIn.Kind);
+        Assert.Equal((InteractiveSignInMethod.Wam, (nint)43), backend.Authentication.LastSignIn);
+    }
+
+    [Fact]
+    public async Task DismissedSignInReturnsCancellationWithoutACallerCancellation()
+    {
+        await using var backend = await BackendHarness.CreateAsync(Fakes.Profile, (_, _) => throw new InvalidOperationException(),
+            TestContext.Current.CancellationToken, () => throw new SignInCancelledException(), TimeSpan.FromSeconds(45));
+        var reply = await backend.CallAsync(new() { Operation = "profiles.test", Profile = Fakes.Profile, SignInMethod = "wam" });
+        Assert.Equal("error", reply.Kind);
+        Assert.Equal("cancelled", reply.Code);
+    }
+
+    [Fact]
+    public async Task StreamsBinaryUploadAndDownloadAndReusesWarmToken()
+    {
+        var payload = new byte[3 * 1024 * 1024];
+        new Random(923).NextBytes(payload);
+        var calls = 0;
+        await using var backend = await CreateHarnessAsync(async (request, token) =>
+        {
+            Assert.Equal("Bearer offline-token", request.Headers.Authorization?.ToString());
+            Assert.Equal("https://contoso.crm.dynamics.com" + Accounts, request.RequestUri!.AbsoluteUri);
+            if (request.Method == HttpMethod.Post)
+            {
+                Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType?.MediaType);
+                Assert.Equal(payload, await request.Content.ReadAsByteArrayAsync(token));
+            }
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new MemoryStream(payload, writable: false)) };
+        });
+
+        using var input = new MemoryStream(payload, writable: false);
+        using var downloaded = new MemoryStream();
+        var post = await backend.TransferAsync(HttpMethod.Post, Accounts, input, downloaded, "application/octet-stream");
+        Assert.Equal(200, post);
+        Assert.Equal(payload, downloaded.ToArray());
+        Assert.Equal(200, await backend.TransferAsync(HttpMethod.Get, Accounts, null, Stream.Null));
+        Assert.Equal(2, calls);
+        Assert.Equal(1, backend.Authentication.Acquisitions);
+    }
+
+    [Fact]
+    public async Task BatchRelaysMultipartAndKeepsIndividualStatusLines()
+    {
+        using var get = new HttpRequestMessage(HttpMethod.Get, Accounts);
+        using var write = new HttpRequestMessage(HttpMethod.Patch, Accounts + "(abc)") { Content = new StringContent("{\"name\":\"example\"}") };
+        using var batch = new DataverseBatchContent(Fakes.Profile,
+            [new DataverseBatchOperation(get), new DataverseChangeSet([new(write, "1")])]);
+        using var upload = new MemoryStream();
+        await batch.CopyToAsync(upload, TestContext.Current.CancellationToken);
+        upload.Position = 0;
+        const string response = "--result\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 400 Bad Request\r\n\r\n--result--\r\n";
+        await using var backend = await CreateHarnessAsync(async (request, token) =>
+        {
+            Assert.EndsWith("/$batch", request.RequestUri!.AbsolutePath);
+            var mime = request.Content!.Headers.ContentType;
+            Assert.Equal(batch.Headers.ContentType?.ToString(), mime?.ToString());
+            var text = await request.Content.ReadAsStringAsync(token);
+            Assert.Contains("GET https://contoso.crm.dynamics.com" + Accounts + " HTTP/1.1\r\n\r\n\r\n--batch_", text);
+            Assert.Contains("Content-ID: 1\r\n", text);
+            Assert.Contains("{\"name\":\"example\"}", text);
+            var content = new StringContent(response);
+            content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("multipart/mixed; boundary=result");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        using var downloaded = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(HttpMethod.Post, DataverseWebApi.ApiRoot + "$batch", upload, downloaded,
+            batch.Headers.ContentType!.ToString()));
+        Assert.Equal(response, System.Text.Encoding.UTF8.GetString(downloaded.ToArray()));
+    }
+
+    [Fact]
+    public async Task CancellingARequestKeepsTheBackendAvailable()
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var backend = await CreateHarnessAsync(async (_, token) =>
+        {
+            reached.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException();
+        });
+        var id = Guid.NewGuid();
+        await backend.SendAsync(new() { Id = id, Operation = "http.send", Environment = "Dev", Method = "GET", Path = Accounts });
+        await reached.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await backend.SendAsync(new() { Id = id, Operation = "cancel" });
+        Assert.Equal("cancelled", (await backend.ReceiveAsync()).Code);
+        Assert.Equal(1, (await backend.CallAsync(new() { Operation = "hello" })).Version);
+    }
+
+    [Theory]
+    [InlineData("https://other.example/api/data/v9.2/accounts", null)]
+    [InlineData("/api/data/v9.2/../../foo", null)]
+    [InlineData(Accounts, "Authorization")]
+    [InlineData(Accounts, "Host")]
+    public async Task RejectsUnscopedRequestsBeforeAuthentication(string path, string? header)
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Network must not be reached."));
+        var result = await backend.CallAsync(new()
+        {
+            Operation = "http.send", Environment = "Dev", Method = "GET", Path = path,
+            Headers = header is null ? null : new() { [header] = ["invalid"] }
+        });
+        Assert.Equal("configuration", result.Code);
+        Assert.Equal(0, backend.Authentication.Acquisitions);
+    }
+
+    private static Task<BackendHarness> CreateHarnessAsync(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) =>
+        BackendHarness.CreateAsync(Fakes.Profile, send, TestContext.Current.CancellationToken, () => Fakes.Identity, TimeSpan.FromSeconds(45));
+}

@@ -7,6 +7,7 @@ using System;
 using System.ComponentModel.Composition;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
 using XrmTools.UI;
@@ -69,7 +70,11 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
         {
             if (selected == ManageItem)
             {
-                await EnvironmentEditor.EditEnvironmentsAsync();
+                try { await EnvironmentEditor.EditEnvironmentsAsync(); }
+                catch (CliBackendException error)
+                {
+                    await VS.MessageBox.ShowErrorAsync("Manage Environments", error.Message);
+                }
                 await RefreshCurrentEnvironmentAsync();
                 return;
             }
@@ -81,8 +86,15 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
     private async Task RefreshCurrentEnvironmentAsync()
     {
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-        var activeEnvironment = await EnvironmentProvider.GetActiveEnvironmentAsync(false);
-        _currentEnvironmentName = activeEnvironment?.Name ?? DefaultItem;
+        try
+        {
+            var activeEnvironment = await EnvironmentProvider.GetActiveEnvironmentAsync(false);
+            _currentEnvironmentName = activeEnvironment?.Name ?? DefaultItem;
+        }
+        catch (CliBackendException)
+        {
+            _currentEnvironmentName = DefaultItem;
+        }
         //Command.Text = _currentEnvironmentName;
     }
 
@@ -99,8 +111,13 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
             await VS.MessageBox.ShowErrorAsync("Manage Environments", $"Environment '{name}' not found.");
             return;
         }
-        await EnvironmentProvider.SetActiveEnvironmentAsync(environment, true);
-        await RefreshCurrentEnvironmentAsync();
+        try { await EnvironmentProvider.SetActiveEnvironmentAsync(environment, true); }
+        catch (OperationCanceledException) { }
+        catch (CliBackendException error)
+        {
+            await VS.MessageBox.ShowErrorAsync("Manage Environments", error.Message);
+        }
+        finally { await RefreshCurrentEnvironmentAsync(); }
     }
 }
 
@@ -108,6 +125,8 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
 internal class ManageEnvironmentsGetListCommand : BaseCommand<ManageEnvironmentsGetListCommand>
 {
     private const string ManageItem = "Manage environments...";
+    private string[] environmentNames = [ManageItem];
+    private int refreshPending;
 
     [Import]
     public IEnvironmentProvider EnvironmentProvider { get; set; }
@@ -116,26 +135,51 @@ internal class ManageEnvironmentsGetListCommand : BaseCommand<ManageEnvironments
     {
         var componentModel = await Package.GetServiceAsync<SComponentModel, IComponentModel>();
         componentModel?.DefaultCompositionService.SatisfyImportsOnce(this);
+        await RefreshNamesAsync();
+        DataverseEnvironmentProvider.EnvironmentChanged += OnEnvironmentChanged;
+        Package.DisposalToken.Register(() => DataverseEnvironmentProvider.EnvironmentChanged -= OnEnvironmentChanged);
     }
 
-    protected override async Task ExecuteAsync(OleMenuCmdEventArgs e)
+    protected override void Execute(object sender, EventArgs e)
     {
         if (e is not OleMenuCmdEventArgs args)
             return;
 
         if (args.InValue is not null)
-        {
             throw new ArgumentException("In parameter may not be specified");
-        }
-        else if (args.OutValue != IntPtr.Zero)
-        {
-            var environments = await EnvironmentProvider.GetAvailableEnvironmentsAsync();
-            string[] envNames = [.. environments.Select(e => e.Name), ManageItem];
-            Marshal.GetNativeVariantForObject(envNames, args.OutValue);
-        }
-        else
-        {
+        if (args.OutValue == IntPtr.Zero)
             throw new ArgumentException("Out parameter must be specified");
+
+        // Visual Studio owns this VARIANT and needs the choices before the command returns.
+        Marshal.GetNativeVariantForObject(Volatile.Read(ref environmentNames), args.OutValue);
+        QueueRefresh();
+    }
+
+    private void OnEnvironmentChanged(DataverseEnvironment _) => QueueRefresh();
+
+    protected virtual void QueueRefresh()
+    {
+        if (Package.DisposalToken.IsCancellationRequested || Interlocked.Exchange(ref refreshPending, 1) != 0)
+            return;
+
+        ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+        {
+            try { await RefreshNamesAsync(); }
+            finally { Volatile.Write(ref refreshPending, 0); }
+        }).FileAndForget("XrmTools/Environments/RefreshToolbarChoices");
+    }
+
+    protected async Task RefreshNamesAsync()
+    {
+        try
+        {
+            var environments = await EnvironmentProvider.GetAvailableEnvironmentsAsync().ConfigureAwait(false);
+            string[] names = [.. environments.Select(environment => environment.Name), ManageItem];
+            Volatile.Write(ref environmentNames, names);
+        }
+        catch (CliBackendException)
+        {
+            // Keep the last known list available while the backend is unavailable.
         }
     }
 }

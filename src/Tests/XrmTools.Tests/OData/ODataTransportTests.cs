@@ -18,7 +18,7 @@ public class ODataTransportTests
         using var handler = new DisposingHandler(HttpStatusCode.OK, body);
         using var client = new HttpClient(handler);
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://example.test/accounts") { Content = new StringContent("{}") };
-        using var response = await ODataTransport.SendCoreAsync(client, request, CancellationToken.None);
+        using var response = await ODataTransport.SendCoreAsync((message, cancellation) => client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellation), request, CancellationToken.None);
         Assert.Equal((long)body.Length, response.ContentByteLength);
         Assert.Equal(ODataTransport.PreviewLimit, response.Body.Length);
         Assert.Contains("truncated", response.Raw);
@@ -43,7 +43,7 @@ public class ODataTransportTests
         { Content = new StringContent("{\"name\":\"Test Account\"}") };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "secret-token");
 
-        var result = await ODataTransport.SendCoreAsync(client, request, CancellationToken.None);
+        var result = await ODataTransport.SendCoreAsync((message, cancellation) => client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellation), request, CancellationToken.None);
 
         Assert.Equal(1, handler.SendCount);
         Assert.Equal("{\"name\":\"Test Account\"}", handler.SentBody);
@@ -61,7 +61,7 @@ public class ODataTransportTests
         using var handler = new ResponseHeadersHandler();
         using var client = new HttpClient(handler);
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.test/api/data/v9.2/accounts");
-        var result = await ODataTransport.SendCoreAsync(client, request, CancellationToken.None);
+        var result = await ODataTransport.SendCoreAsync((message, cancellation) => client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellation), request, CancellationToken.None);
         Assert.Equal("https://example.test/account", result.CapturableHeaders["odata-entityid"]);
         Assert.Equal("application/json", result.CapturableHeaders["content-type"]);
         Assert.False(result.CapturableHeaders.ContainsKey("Set-Cookie"));

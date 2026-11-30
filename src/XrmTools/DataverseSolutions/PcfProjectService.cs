@@ -101,7 +101,7 @@ internal sealed class PcfProjectService(IPacCli pac, IPacAuthBridge auth, IEnvir
             var node = setupState.Environment.Installation!;
             IReadOnlyDictionary<string, string>? pacEnvironment = setupState.Environment.AvailableToBuilds ? null
                 : new Dictionary<string, string> { ["PATH"] = node.PathWith(Environment.GetEnvironmentVariable("PATH")) };
-            var environment = await environments.GetActiveEnvironmentAsync(true).ConfigureAwait(false);
+        var environment = await environments.GetActiveEnvironmentAsync(false).ConfigureAwait(false);
             if (environment is null || !environment.IsValid || !DataverseEnvironmentUrl.TryNormalize(environment.Url, out var activeUrl)
                 || !string.Equals(activeUrl, DataverseEnvironmentUrl.Normalize(request.EnvironmentUrl), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The active environment changed. Select the intended environment and reopen Push to Environment.");

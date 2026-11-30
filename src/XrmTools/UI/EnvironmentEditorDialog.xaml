@@ -43,7 +43,7 @@
             <StackPanel Grid.Column="1" Orientation="Horizontal">
                 <ctrls:Button Content="_Save" Kind="Accent" MinWidth="96" IsDefault="True" Command="{Binding SaveCommand}"
                               CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=ctrls:DialogWindow}}"/>
-                <ctrls:Button Content="_Cancel" MinWidth="96" Margin="8,0,0,0" IsCancel="True" Command="{Binding CancelCommand}"
+                <ctrls:Button Content="{Binding CancelButtonLabel}" MinWidth="96" Margin="8,0,0,0" IsCancel="{Binding IsIdle}" Command="{Binding CancelCommand}"
                               CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=ctrls:DialogWindow}}"/>
             </StackPanel>
         </Grid>

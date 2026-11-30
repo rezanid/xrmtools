@@ -1,0 +1,76 @@
+diff --git a/.github/workflows/ci-cli.yml b/.github/workflows/ci-cli.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/ci-cli.yml
+@@ -0,0 +1,41 @@
++name: CI - CLI payload
++
++on:
++  pull_request:
++    paths:
++      - 'src/XrmTools.Cli/**'
++      - 'src/XrmTools/IncludeCliInVsix.targets'
++      - 'src/XrmTools/XrmTools.csproj'
++      - '.github/workflows/ci-cli.yml'
++  push:
++    branches: [main]
++    paths:
++      - 'src/XrmTools.Cli/**'
++      - 'src/XrmTools/IncludeCliInVsix.targets'
++      - 'src/XrmTools/XrmTools.csproj'
++      - '.github/workflows/ci-cli.yml'
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++jobs:
++  verify:
++    strategy:
++      fail-fast: false
++      matrix:
++        os: [windows-latest, macos-latest, ubuntu-latest]
++    runs-on: ${{ matrix.os }}
++    defaults:
++      run:
++        working-directory: src/XrmTools.Cli
++        shell: pwsh
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++      - uses: actions/setup-dotnet@v5
++        with:
++          global-json-file: src/XrmTools.Cli/global.json
++      - run: dotnet build XrmTools.Cli.slnx -c Release
++      - run: dotnet Tests/bin/Release/net11.0/XrmTools.Cli.Tests.dll
++      - run: dotnet publish Cli/XrmTools.Cli.csproj -c Release --no-self-contained -p:UseAppHost=false -o out/payload
++      - run: ./Test-Payload.ps1 -CliPath ./out/payload/xrmtools.dll
+diff --git a/.github/workflows/ci-vsix.yml b/.github/workflows/ci-vsix.yml
+--- a/.github/workflows/ci-vsix.yml
++++ b/.github/workflows/ci-vsix.yml
+@@ -168,5 +168,11 @@
+           nuget: "false"
+ 
++      - name: Install CLI SDK
++        uses: actions/setup-dotnet@v5
++        with:
++          global-json-file: src/XrmTools.Cli/global.json
++
++
+       - name: Stamp VSIX version (exact)
+         uses: timheuer/vsix-version-stamp@9d38292e99e54046455bb68c6a2b5113d269a7d0 # v2
+         with:
+diff --git a/.github/workflows/release-vsix.yml b/.github/workflows/release-vsix.yml
+--- a/.github/workflows/release-vsix.yml
++++ b/.github/workflows/release-vsix.yml
+@@ -128,5 +128,11 @@
+           version-number: ${{ steps.derive.outputs.version }}
+ 
++      - name: Install CLI SDK
++        uses: actions/setup-dotnet@v5
++        with:
++          global-json-file: src/XrmTools.Cli/global.json
++
++
+       - name: Materialize key, build, verify, and remove key
+         shell: pwsh
+         env:
