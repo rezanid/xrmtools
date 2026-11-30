@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Authentication;
 using XrmTools.Environments;
-using XrmTools.Http;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Tokens;
 
@@ -32,21 +31,19 @@ internal interface IPacAuthUserInteraction
 internal sealed class PacAuthBridge(
     IEnvironmentProvider environmentProvider,
     ITokenExpanderService tokenExpanderService,
-    IXrmHttpClientFactory httpClientFactory,
     IPacCli pacCli,
     IPacAuthUserInteraction pacAuthUserInteraction,
     ILogger<PacAuthBridge> logger) : IPacAuthBridge
 {
     private readonly IEnvironmentProvider _environmentProvider = environmentProvider;
     private readonly ITokenExpanderService _tokenExpanderService = tokenExpanderService;
-    private readonly IXrmHttpClientFactory _httpClientFactory = httpClientFactory;
     private readonly IPacCli _pacCli = pacCli;
     private readonly IPacAuthUserInteraction _pacAuthUserInteraction = pacAuthUserInteraction;
     private readonly ILogger<PacAuthBridge> _logger = logger;
 
     public async Task EnsurePacProfileForCurrentEnvironmentAsync(CancellationToken cancellationToken)
     {
-        var environment = await _environmentProvider.GetActiveEnvironmentAsync(true).ConfigureAwait(false)
+        var environment = await _environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false)
             ?? throw new InvalidOperationException("No active environment selected. Select a Dataverse environment and try again.");
 
         if (string.IsNullOrWhiteSpace(environment.Url))
@@ -94,7 +91,7 @@ internal sealed class PacAuthBridge(
 
     public async Task ReauthenticatePacProfileForCurrentEnvironmentAsync(CancellationToken cancellationToken)
     {
-        var environment = await _environmentProvider.GetActiveEnvironmentAsync(true).ConfigureAwait(false)
+        var environment = await _environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false)
             ?? throw new InvalidOperationException("No active environment selected. Select a Dataverse environment and try again.");
 
         if (string.IsNullOrWhiteSpace(environment.Url))
@@ -158,7 +155,7 @@ internal sealed class PacAuthBridge(
 
         var expandedConnectionString = _tokenExpanderService.ExpandTokens(environment.ConnectionString);
         var authParameters = AuthenticationParameters.Parse(expandedConnectionString);
-        return await AuthenticationParameterResolver.EnsureTenantAsync(authParameters, _httpClientFactory, cancellationToken).ConfigureAwait(false);
+        return await AuthenticationParameterResolver.EnsureTenantAsync(authParameters, cancellationToken).ConfigureAwait(false);
     }
 
     private static PacAuthCreateRequest CreateProfileRequest(DataverseEnvironment environment, AuthenticationParameters authParameters)

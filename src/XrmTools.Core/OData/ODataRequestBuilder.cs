@@ -8,7 +8,7 @@ using System.Text;
 
 internal static class ODataRequestBuilder
 {
-    public static HttpRequestMessage Build(ODataRequest request, Uri serviceRoot, string token)
+    public static HttpRequestMessage Build(ODataRequest request, Uri serviceRoot, string? token = null)
     {
         if (serviceRoot.Scheme != Uri.UriSchemeHttps) throw new InvalidOperationException("The environment must use HTTPS.");
         // A leading slash is relative to the Dataverse Web API root, not the host root.
@@ -44,7 +44,8 @@ internal static class ODataRequestBuilder
                 }
                 else message.Headers.Add(header.Key, header.Value);
             }
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            if (token is not null)
+                message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (message.Headers.Accept.Count == 0) message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             if (!message.Headers.Contains("OData-Version")) message.Headers.Add("OData-Version", "4.0");
             if (!message.Headers.Contains("OData-MaxVersion")) message.Headers.Add("OData-MaxVersion", "4.0");

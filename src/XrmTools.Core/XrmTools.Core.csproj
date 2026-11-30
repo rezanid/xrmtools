@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<TargetFramework>net48</TargetFramework>
 		<OutputType>Library</OutputType>
@@ -28,9 +28,6 @@
 		<PackageReference Include="CredentialManagement" Version="1.0.2" />
 		<PackageReference Include="Microsoft.Bcl.TimeProvider" Version="8.0.0" />
 		<PackageReference Include="Microsoft.Extensions.Http" Version="8.0.1" />
-		<PackageReference Include="Microsoft.Identity.Client" Version="4.89.0" />
-		<PackageReference Include="Microsoft.Identity.Client.Broker" Version="4.89.0" />
-		<PackageReference Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.89.0" />
 		<PackageReference Include="Microsoft.VisualStudio.CoreUtility" Version="17.14.275" />
 		<PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" />
 		<PackageReference Include="Microsoft.VisualStudio.Shell.Framework" Version="17.14.40264" />
@@ -41,7 +38,6 @@
 			<PrivateAssets>all</PrivateAssets>
 		</PackageReference>
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-		<PackageReference Include="Polly" Version="8.6.5" />
 		<PackageReference Include="PolySharp">
 			<Version>1.16.0</Version>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -63,6 +59,5 @@
 		<Compile Remove="Serialization\Newtonsoft\IgnoreEntityPropertiesResolver.cs" />
 		<Compile Remove="Serialization\Newtonsoft\IgnoreEntityPropertiesConverter.cs" />
 		<Compile Remove="Serialization\Newtonsoft\EntityResolverForFile.cs" />
-		<Compile Remove="Authentication\AuthenticationHelper.cs" />
 	</ItemGroup>
 </Project>

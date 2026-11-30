@@ -1,0 +1,21 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="IncludeXrmToolsCliInVsix"
+          BeforeTargets="GetVsixSourceItems"
+          Condition="'$(CreateVsixContainer)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_XrmToolsCliSource>$(MSBuildProjectDirectory)\..\XrmTools.Cli</_XrmToolsCliSource>
+      <_XrmToolsCliPublishDir>$(MSBuildProjectDirectory)\$(IntermediateOutputPath)VsixCli</_XrmToolsCliPublishDir>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_XrmToolsCliPublishDir)" />
+    <Exec WorkingDirectory="$(_XrmToolsCliSource)"
+          Command="set &quot;MSBuildSDKsPath=&quot; &amp; set &quot;MSBUILD_EXE_PATH=&quot; &amp; dotnet publish Cli/XrmTools.Cli.csproj --configuration $(Configuration) --no-self-contained -p:UseAppHost=false --output &quot;$(_XrmToolsCliPublishDir)&quot;" />
+    <Error Condition="!Exists('$(_XrmToolsCliPublishDir)\xrmtools.dll')" Text="The CLI publish did not produce xrmtools.dll." />
+    <ItemGroup>
+      <_XrmToolsCliFile Include="$(_XrmToolsCliPublishDir)\**\*" Exclude="$(_XrmToolsCliPublishDir)\**\*.pdb" />
+      <Content Include="@(_XrmToolsCliFile)">
+        <IncludeInVSIX>true</IncludeInVSIX>
+        <VSIXSubPath>cli\%(_XrmToolsCliFile.RecursiveDir)</VSIXSubPath>
+      </Content>
+    </ItemGroup>
+  </Target>
+</Project>

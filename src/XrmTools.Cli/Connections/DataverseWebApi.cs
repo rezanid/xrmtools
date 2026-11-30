@@ -1,0 +1,42 @@
+using System.Net.Http.Headers;
+
+namespace XrmTools.Connections;
+
+/// <summary>Authenticated, streaming HTTP requests to an explicitly selected Dataverse organization.</summary>
+public sealed class DataverseWebApi(HttpClient http, IEnvironmentAccessTokenProvider authentication)
+{
+    public const string ApiRoot = "/api/data/v9.2/";
+
+    public async Task<HttpResponseMessage> SendAsync(EnvironmentProfile profile, HttpRequestMessage request,
+        CancellationToken cancellationToken, string? expectedPrincipal = null, Func<Task>? readyToSend = null)
+    {
+        if (request.RequestUri is not { IsAbsoluteUri: false } target)
+            throw new ConnectionConfigurationException("Use a relative Dataverse Web API request path.");
+        request.RequestUri = ResolveTarget(profile, target.OriginalString);
+        request.Headers.Host = null;
+        var token = await authentication.GetTokenLeaseAsync(profile, cancellationToken).ConfigureAwait(false);
+        if (expectedPrincipal is not null && !string.Equals(token.Principal, expectedPrincipal, StringComparison.Ordinal))
+            throw new ConnectionException("The authenticated identity changed. Run the referenced request again.");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Value);
+        if (request.Headers.Accept.Count == 0)
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (!request.Headers.Contains("OData-Version"))
+            request.Headers.Add("OData-Version", "4.0");
+        if (!request.Headers.Contains("OData-MaxVersion"))
+            request.Headers.Add("OData-MaxVersion", "4.0");
+
+        if (readyToSend is not null)
+            await readyToSend().ConfigureAwait(false);
+        return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static Uri ResolveTarget(EnvironmentProfile profile, string path)
+    {
+        if (!path.StartsWith(ApiRoot, StringComparison.Ordinal) || path.Contains('#') || path.Contains('\\') ||
+            path.Any(char.IsControl) || !Uri.TryCreate(profile.OrganizationUrl, path, out var target) ||
+            target.GetLeftPart(UriPartial.Authority) != profile.OrganizationUrl.GetLeftPart(UriPartial.Authority) ||
+            !target.AbsolutePath.StartsWith(ApiRoot, StringComparison.Ordinal))
+            throw new ConnectionConfigurationException($"Use an organization-relative path under {ApiRoot}.");
+        return target;
+    }
+}

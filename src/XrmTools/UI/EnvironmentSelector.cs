@@ -6,10 +6,10 @@ using System;
 using System.ComponentModel.Composition;
 using System.Threading.Tasks;
 using XrmTools.Helpers;
+using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Options;
 using XrmTools.Settings;
-using XrmTools.Xrm.Repositories;
 
 internal interface IEnvironmentSelector
 {
@@ -28,7 +28,10 @@ internal class EnvironmentSelector : IEnvironmentSelector
     ILogger<EnvironmentSelector>? Logger { get; set; }
 
     [Import]
-    IRepositoryFactory? RepositoryFactory { get; set; }
+    IEnvironmentProvider EnvironmentProvider { get; set; } = null!;
+
+    [Import]
+    CliDataverseConnection Connection { get; set; } = null!;
 
     public async Task<DataverseEnvironment?> ChooseEnvironmentAsync(SettingsStorageTypes settingLevel)
     {
@@ -42,7 +45,7 @@ internal class EnvironmentSelector : IEnvironmentSelector
         }
 
         var environment = await EnvironmentSelectorDialog.ShowDialogAsync(
-            settingLevel, SettingsProvider, solutionItem, RepositoryFactory, Logger);
+            settingLevel, SettingsProvider, solutionItem, Logger, EnvironmentProvider, Connection);
         if (environment != null)
         {
             Logger.LogInformation("Environment selected");

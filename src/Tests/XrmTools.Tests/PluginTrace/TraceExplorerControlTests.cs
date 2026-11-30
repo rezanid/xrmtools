@@ -12,7 +12,6 @@ using System.Windows.Threading;
 using XrmTools.Shell.Styles;
 using Moq;
 using XrmTools.Environments;
-using XrmTools.Http;
 using XrmTools.OData;
 using XrmTools.PluginTrace;
 using Xunit;
@@ -54,7 +53,7 @@ public class TraceExplorerControlTests
     [Fact]
     public Task FilterBindingsUpdateTheDraftAndDerivedPresentation() => OnStaThread(() =>
     {
-        var service = new TraceExplorerService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IXrmHttpClientFactory>(), Mock.Of<IODataTransport>());
+        var service = new TraceExplorerService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IDataverseConnection>());
         using var control = new TraceExplorerControl(service);
         var model = (TraceExplorerViewModel)control.DataContext;
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -81,7 +80,7 @@ public class TraceExplorerControlTests
     [Fact]
     public Task ConfirmedRestorationUpdatesTheDropdownOnTheDispatcher() => OnStaThread(() =>
     {
-        var service = new TraceExplorerService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IXrmHttpClientFactory>(), Mock.Of<IODataTransport>());
+        var service = new TraceExplorerService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IDataverseConnection>());
         using var control = new TraceExplorerControl(service);
         var environment = new DataverseEnvironment { ConnectionString = "Url=https://contoso.crm.dynamics.com" };
         var viewModel = (TraceExplorerViewModel)control.DataContext;
@@ -128,7 +127,7 @@ public class TraceExplorerControlTests
     [Fact]
     public Task DetailsStartClosedAndCanCloseAndReopenTheSameRow() => OnStaThread(() =>
     {
-        var service = new TraceExplorerService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IXrmHttpClientFactory>(), Mock.Of<IODataTransport>());
+        var service = new TraceExplorerService(Mock.Of<IEnvironmentSelection>(), Mock.Of<IDataverseConnection>());
         using var control = new TraceExplorerControl(service);
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Equal(Visibility.Collapsed, control.Details.Visibility);

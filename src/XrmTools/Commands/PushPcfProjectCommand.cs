@@ -41,7 +41,7 @@ internal sealed class PushPcfProjectCommand : BaseCommand<PushPcfProjectCommand>
         try
         {
             var path = await SelectedProjectAsync().ConfigureAwait(false) ?? throw new InvalidOperationException("Select a PCF project.");
-            var environment = await EnvironmentProvider.GetActiveEnvironmentAsync(true).ConfigureAwait(false);
+            var environment = await EnvironmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false);
             if (environment is null || !environment.IsValid || string.IsNullOrWhiteSpace(environment.Url)) throw new InvalidOperationException("Select an active Dataverse environment before pushing.");
             var targetUrl = DataverseEnvironmentUrl.Normalize(environment.Url);
             await PcfPushDialog.ShowAsync(path, targetUrl, async (request, token, progress) =>

@@ -2,13 +2,13 @@
 namespace XrmTools.WebApi;
 
 using System;
+using System.Collections.Concurrent;
 using System.ComponentModel.Composition;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
-using XrmTools.Http;
 using XrmTools.Logging.Compatibility;
 
 public interface IWebApiService
@@ -22,12 +22,12 @@ public interface IWebApiService
 
 [Export(typeof(IWebApiService))]
 [method: ImportingConstructor]
-public class WebApiService(
-    IXrmHttpClientFactory httpClientFactory, IEnvironmentProvider environmentProvider, ILogger<WebApiService> logger) : IWebApiService
+internal class WebApiService(
+    CliDataverseConnection connection, IEnvironmentProvider environmentProvider, ILogger<WebApiService> logger) : IWebApiService
 {
-    private string? _sessionToken = null;
+    private readonly ConcurrentDictionary<string, string> sessionTokens = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task<Uri?> GetBaseUrlAsync() => (await environmentProvider.GetActiveEnvironmentAsync(true).ConfigureAwait(false))?.BaseServiceUrl;
+    public async Task<Uri?> GetBaseUrlAsync() => (await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false))?.BaseServiceUrl;
 
     /// <summary>
     /// Processes requests and returns responses. Manages Service Protection Limit errors.
@@ -37,28 +37,29 @@ public class WebApiService(
     /// <exception cref="Exception"></exception>
     public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken = default)
     {
+        var environment = await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("No environment selected.");
+        return await SendAsync(environment, request, false, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<HttpResponseMessage> SendAsync(DataverseEnvironment environment, HttpRequestMessage request, bool allowInteraction,
+        CancellationToken cancellationToken)
+    {
         if (request == null) throw new ArgumentNullException(nameof(request));
+        var sessionKey = $"{environment.Name}\n{environment.Url}";
 
         // Session token used by elastic tables to enable strong consistency
         // See https://learn.microsoft.com/power-apps/developer/data-platform/use-elastic-tables?tabs=webapi#sending-the-session-token
-        if (!string.IsNullOrWhiteSpace(_sessionToken) && request.Method == HttpMethod.Get) {
-            request.Headers.Add("MSCRM.SessionToken", _sessionToken);
+        if (request.Method == HttpMethod.Get && sessionTokens.TryGetValue(sessionKey, out var sessionToken)) {
+            request.Headers.Add("MSCRM.SessionToken", sessionToken);
         }
 
-        using var client = await httpClientFactory.CreateClientAsync().ConfigureAwait(false);
-
-        // without buffering, it proved to be unreliable. The request content would be not readable.
-        //var response =  await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,  cancellationToken).ConfigureAwait(false);
-        //await response.Content.LoadIntoBufferAsync().ConfigureAwait(false);
-
-        var response =  await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var response = await connection.SendAsync(environment, request, allowInteraction, cancellationToken).ConfigureAwait(false);
 
         // Capture the current session token value
         // See https://learn.microsoft.com/power-apps/developer/data-platform/use-elastic-tables?tabs=webapi#getting-the-session-token
-        if (response.Headers.Contains("x-ms-session-token"))
-        {
-            _sessionToken = response.Headers.GetValues("x-ms-session-token")?.FirstOrDefault()?.ToString();
-        }
+        if (response.Headers.TryGetValues("x-ms-session-token", out var tokens) && tokens.FirstOrDefault() is { } currentToken)
+            sessionTokens[sessionKey] = currentToken;
 
         if (RecommendedDegreeOfParallelism <= 0 && 
             response.Headers.TryGetValues("x-ms-dop-hint", out var maxDopValues) &&
@@ -72,7 +73,11 @@ public class WebApiService(
         {
             var exception = await response.AsServiceExceptionAsync();
             logger.LogError(exception, $"Error in Web API call. {exception.Message}");
-            if (exception is not null) throw exception;
+            if (exception is not null)
+            {
+                response.Dispose();
+                throw exception;
+            }
         }
         return response;
     }
@@ -105,7 +110,7 @@ public class WebApiService(
     /// <returns>OData response that include deserialized list of records in <see cref="ODataQueryResponse{T}.Value"/> property.</returns>
     public async Task<ODataQueryResponse<T>> QueryAsync<T>(string odataQuery, CancellationToken cancellationToken = default)
     {
-        var response = await GetAsync(odataQuery, cancellationToken).ConfigureAwait(false);
+        using var response = await GetAsync(odataQuery, cancellationToken).ConfigureAwait(false);
         return await response.CastAsync<ODataQueryResponse<T>>().ConfigureAwait(false);
     }
 

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <EmbeddedResource Include="SignInIcon.png" LogicalName="XrmTools.SignInIcon.png" />
+    <EmbeddedResource Include="SignInComplete.html" LogicalName="XrmTools.SignInComplete.html" />
+    <PackageReference Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.89.0" />
+    <PackageReference Include="Microsoft.Identity.Client.Broker" Version="4.89.0" />
+  </ItemGroup>
+</Project>
