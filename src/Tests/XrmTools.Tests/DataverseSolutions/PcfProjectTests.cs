@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Threading;
 using Xunit;
 using XrmTools.DataverseSolutions;
 using XrmTools.UI;
@@ -210,6 +211,9 @@ public class PcfProjectTests
         var completion = new TaskCompletionSource<bool>();
         var thread = new Thread(() =>
         {
+            var previousContext = SynchronizationContext.Current;
+            // Progress<T> captures the current context when the push starts.
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             try
             {
                 var dialog = (PcfPushDialog)Activator.CreateInstance(typeof(PcfPushDialog), nonPublic: true)!;
@@ -273,10 +277,11 @@ public class PcfProjectTests
                     dialog.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                     solutionPicker.IsVisible.Should().BeFalse();
                     IProgress<string>? lastProgress = null;
+                    const string signInStatus = "Complete sign-in in your browser.";
                     Func<PcfPushRequest, CancellationToken, IProgress<string>?, Task> waitForAuthentication = async (_, token, progress) =>
                     {
                         lastProgress = progress;
-                        progress!.Report("Complete sign-in in your browser.");
+                        progress!.Report(signInStatus);
                         try { await Task.Delay(Timeout.Infinite, token); }
                         finally
                         {
@@ -287,12 +292,12 @@ public class PcfProjectTests
                     var pushField = typeof(PcfPushDialog).GetField("push", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
                     pushField.SetValue(dialog, waitForAuthentication);
                     pushButton.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
-                    dialog.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    ProcessDispatcherUntil(model, dialog.Dispatcher, nameof(model.Status), () => model.Status == signInStatus);
                     model.IsBusy.Should().BeTrue();
                     pushButton.IsEnabled.Should().BeFalse();
                     prefix.IsEnabled.Should().BeFalse();
                     cancelButton.IsEnabled.Should().BeTrue();
-                    model.Status.Should().Contain("sign-in");
+                    model.Status.Should().Be(signInStatus, "sign-in progress should reach the dialog within ten seconds");
                     progressControl.Visibility.Should().Be(System.Windows.Visibility.Visible);
                     progressControl.IsRunning.Should().BeTrue();
                     footerBorder.BorderBrush.Should().BeSameAs(System.Windows.Media.Brushes.Transparent);
@@ -360,22 +365,33 @@ public class PcfProjectTests
             {
                 completion.SetException(ex);
             }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+            }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         return completion.Task;
     }
 
-    private static void WaitForIdle(PcfPushDialogViewModel model, System.Windows.Threading.Dispatcher dispatcher)
+    private static void WaitForIdle(PcfPushDialogViewModel model, Dispatcher dispatcher)
     {
-        var frame = new System.Windows.Threading.DispatcherFrame();
-        var timeout = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Send, dispatcher)
+        ProcessDispatcherUntil(model, dispatcher, nameof(model.IsIdle), () => model.IsIdle);
+        model.IsIdle.Should().BeTrue("cancellation should complete within ten seconds");
+    }
+
+    private static void ProcessDispatcherUntil(
+        PcfPushDialogViewModel model, Dispatcher dispatcher, string propertyName, Func<bool> condition)
+    {
+        var frame = new DispatcherFrame();
+        var timeout = new DispatcherTimer(DispatcherPriority.Send, dispatcher)
         {
             Interval = TimeSpan.FromSeconds(10)
         };
         PropertyChangedEventHandler onChanged = (_, args) =>
         {
-            if (args.PropertyName == nameof(model.IsIdle) && model.IsIdle)
+            if (args.PropertyName == propertyName && condition())
                 frame.Continue = false;
         };
         EventHandler onTimeout = (_, _) => frame.Continue = false;
@@ -384,7 +400,7 @@ public class PcfProjectTests
         try
         {
             timeout.Start();
-            if (!model.IsIdle) System.Windows.Threading.Dispatcher.PushFrame(frame);
+            if (!condition()) Dispatcher.PushFrame(frame);
         }
         finally
         {
@@ -392,8 +408,7 @@ public class PcfProjectTests
             timeout.Tick -= onTimeout;
             model.PropertyChanged -= onChanged;
         }
-        model.IsIdle.Should().BeTrue("cancellation should complete within ten seconds");
-        dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
     }
 
     [Fact]
