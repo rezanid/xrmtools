@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 namespace XrmTools.OData;
 
 using System;
@@ -8,15 +8,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
-using Microsoft.Identity.Client;
-using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
-using XrmTools.Http;
-using XrmTools.Options;
 
 internal sealed class ODataResponse : IDisposable
 {
@@ -43,30 +38,13 @@ internal sealed class ODataResponse : IDisposable
     public long ContentByteLength { get; set; }
 }
 
-internal interface IODataTransport
-{
-    Task<ODataResponse> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken);
-}
-
-[Export(typeof(IODataTransport))]
-internal sealed class ODataTransport : IODataTransport
+internal static class ODataTransport
 {
     internal const int PreviewLimit = 256 * 1024;
     internal const long DownloadLimit = 100L * 1024 * 1024;
-    public async Task<ODataResponse> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        var options = await GeneralOptions.GetLiveInstanceAsync();
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false,
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate };
-        handler.UseProxy = !string.IsNullOrWhiteSpace(options.Proxy);
-        if (handler.UseProxy) handler.Proxy = new WebProxy(options.Proxy);
-        using var client = new HttpClient(handler);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        return await SendCoreAsync(client, request, timeout.Token).ConfigureAwait(false);
-    }
 
-    internal static async Task<ODataResponse> SendCoreAsync(HttpClient client, HttpRequestMessage request, CancellationToken cancellationToken)
+    internal static async Task<ODataResponse> SendCoreAsync(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
+        HttpRequestMessage request, CancellationToken cancellationToken)
     {
         // .NET Framework HttpClient disposes request content after sending.
         // Capture the redacted display before dispatch, so formatting cannot reread disposed content.
@@ -74,7 +52,7 @@ internal sealed class ODataTransport : IODataTransport
         cancellationToken.ThrowIfCancellationRequested();
         var watch = Stopwatch.StartNew();
         // One send only: never retry mutations or forward bearer credentials across redirects.
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        using var response = await send(request, cancellationToken).ConfigureAwait(false);
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var header in response.Headers.Concat(response.Content?.Headers ?? Enumerable.Empty<KeyValuePair<string, IEnumerable<string>>>()))
             if (!ODataCapturedResponse.IsCredentialHeader(header.Key)) headers[header.Key] = string.Join(", ", header.Value);
@@ -161,15 +139,13 @@ internal sealed class ODataTransport : IODataTransport
 internal sealed class ODataExecutionService
 {
     private readonly IEnvironmentSelection environments;
-    private readonly IXrmHttpClientFactory authentication;
-    private readonly IODataTransport transport;
+    private readonly IDataverseConnection connection;
 
     [ImportingConstructor]
-    public ODataExecutionService(IEnvironmentSelection environments, IXrmHttpClientFactory authentication, IODataTransport transport)
+    public ODataExecutionService(IEnvironmentSelection environments, IDataverseConnection connection)
     {
         this.environments = environments;
-        this.authentication = authentication;
-        this.transport = transport;
+        this.connection = connection;
     }
 
     public Task<DataverseEnvironment?> GetEnvironmentAsync() => environments.GetSelectedEnvironmentAsync();
@@ -190,12 +166,9 @@ internal sealed class ODataExecutionService
         await VerifyEnvironmentAsync(captured, cancellationToken);
         if (preparation.Request == null) return new ODataResponse { IsSkipped = true, Status = "Skipped: an @if condition evaluated to false." };
         var resolved = preparation.Request;
-        using var validation = ODataRequestBuilder.Build(resolved, captured.BaseServiceUrl!, "validation");
-        var token = await authentication.PreAuthenticateAsync(captured, true, cancellationToken);
-        if (token == null || string.IsNullOrEmpty(token.AccessToken) || token.ExpiresOn <= DateTimeOffset.UtcNow)
-            throw new InvalidOperationException("No valid access token was acquired. Sign in and try again.");
+        using var message = ODataRequestBuilder.Build(resolved, captured.BaseServiceUrl!);
+        var principal = await connection.GetPrincipalAsync(captured, true, cancellationToken);
         await VerifyEnvironmentAsync(captured, cancellationToken);
-        var principal = Principal(token);
         if (used.Count > 0)
         {
             if (principal == null || used.Any(value => value.Principal == null || !string.Equals(value.Principal, principal, StringComparison.Ordinal)))
@@ -204,8 +177,7 @@ internal sealed class ODataExecutionService
                 throw new InvalidOperationException("A referenced response or environment changed. Manually send the named request again.");
         }
         cancellationToken.ThrowIfCancellationRequested();
-        using var message = ODataRequestBuilder.Build(resolved, captured.BaseServiceUrl!, token.AccessToken);
-        var response = await transport.SendAsync(message, cancellationToken);
+        var response = await ODataTransport.SendCoreAsync((http, token) => connection.SendAsync(captured, http, false, token, principal), message, cancellationToken);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -226,40 +198,6 @@ internal sealed class ODataExecutionService
             return response;
         }
         catch { response.Dispose(); throw; }
-    }
-
-    internal static string? Principal(AuthenticationResult result)
-    {
-        var account = result.Account?.HomeAccountId?.Identifier;
-        if (!string.IsNullOrWhiteSpace(account) && !string.IsNullOrWhiteSpace(result.TenantId))
-            return "user:" + result.TenantId.ToLowerInvariant() + ":" + account.ToLowerInvariant();
-        if (result.Account != null) return null;
-        // Client-credential results have no account; use the tenant, service-principal object ID and client ID from the MSAL-issued token.
-        var parts = result.AccessToken.Split('.');
-        if (parts.Length != 3) return null;
-        try
-        {
-            var payload = parts[1].Replace('-', '+').Replace('_', '/');
-            payload = payload.PadRight((payload.Length + 3) / 4 * 4, '=');
-            using var json = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload)));
-            var root = json.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("scp", out _) ||
-                (root.TryGetProperty("idtyp", out var idtyp) && (idtyp.ValueKind != JsonValueKind.String || idtyp.GetString() != "app")) ||
-                !Claim(root, "tid", out var tenant) || !Claim(root, "oid", out var oid) ||
-                !(Claim(root, "appid", out var app) || Claim(root, "azp", out app))) return null;
-            if (!string.IsNullOrWhiteSpace(result.TenantId) && !string.Equals(result.TenantId, tenant, StringComparison.OrdinalIgnoreCase)) return null;
-            return "app:" + tenant.ToLowerInvariant() + ":" + oid.ToLowerInvariant() + ":" + app.ToLowerInvariant();
-        }
-        catch (FormatException) { return null; }
-        catch (JsonException) { return null; }
-    }
-
-    private static bool Claim(JsonElement root, string name, out string value)
-    {
-        value = "";
-        if (!root.TryGetProperty(name, out var claim) || claim.ValueKind != JsonValueKind.String) return false;
-        value = claim.GetString() ?? "";
-        return !string.IsNullOrWhiteSpace(value);
     }
 
     private static bool SameEnvironment(DataverseEnvironment? current, DataverseEnvironment expected) =>

@@ -14,14 +14,15 @@ using XrmTools.Settings;
 using XrmTools.Xrm;
 using System.Threading;
 using System.Threading.Tasks;
-using XrmTools.Xrm.Repositories;
 using XrmTools.Logging.Compatibility;
 using XrmTools.WebApi.Messages;
+using XrmTools.Environments;
 
 internal class EnvironmentSelectorViewModel : ViewModelBase
 {
-    private readonly IRepositoryFactory? repositoryFactory;
     private readonly ILogger? logger;
+    private readonly IEnvironmentProvider environmentProvider;
+    private readonly CliDataverseConnection connection;
     private DataverseEnvironment? _environment;
     private SolutionItem _solutionItem = null!;
     public DataverseEnvironment? Environment 
@@ -49,12 +50,14 @@ internal class EnvironmentSelectorViewModel : ViewModelBase
         ISettingsProvider settingsProvider, 
         Action onSelect, 
         Action onCancel, 
-        IRepositoryFactory? repositoryFactory,
-        ILogger? logger)
+        ILogger? logger,
+        IEnvironmentProvider environmentProvider,
+        CliDataverseConnection connection)
     {
-        this.repositoryFactory = repositoryFactory;
         this.settingsProvider = settingsProvider;
         this.logger = logger;
+        this.environmentProvider = environmentProvider;
+        this.connection = connection;
         StorageType = storageType;
         SolutionItem = solutionItem;
         Environments = [];
@@ -65,8 +68,7 @@ internal class EnvironmentSelectorViewModel : ViewModelBase
 
     public async Task InitializeAsync()
     {
-        var options = await GeneralOptions.GetLiveInstanceAsync().ConfigureAwait(false);
-        var environments = new ObservableCollection<DataverseEnvironment>(GeneralOptions.Instance.Environments);
+        var environments = await environmentProvider.GetAvailableEnvironmentsAsync();
         Environments.Clear();
         foreach (var env in environments)
         {
@@ -78,32 +80,38 @@ internal class EnvironmentSelectorViewModel : ViewModelBase
             SettingsStorageTypes.SolutionUser => GetSolutionUserEnvironment(),
             SettingsStorageTypes.Project => await GetProjectEnvironmentAsync(),
             SettingsStorageTypes.ProjectUser => await GetProjectUserEnvironmentAsync(),
-            _ => options.CurrentEnvironment
+            _ => await environmentProvider.GetActiveEnvironmentAsync(false)
         };
     }
 
     private DataverseEnvironment GetSolutionEnvironment()
     {
         var url = settingsProvider.SolutionSettings.EnvironmentUrl();
-        return Environments.FirstOrDefault(e => e.Url == url);
+        return MatchUrl(url);
     }
     private DataverseEnvironment GetSolutionUserEnvironment()
     {
         var url = settingsProvider.SolutionUserSettings.EnvironmentUrl();
-        return Environments.FirstOrDefault(e => e.Url == url);
+        return MatchUrl(url);
     }
     private async Task<DataverseEnvironment> GetProjectEnvironmentAsync()
     {
         var url = await settingsProvider.ProjectSettings.EnvironmentUrlAsync()
             .ConfigureAwait(false);
-        return Environments.FirstOrDefault(e => e.Url == url);
+        return MatchUrl(url);
     }
     private async Task<DataverseEnvironment> GetProjectUserEnvironmentAsync()
     {
         var url = await settingsProvider.ProjectUserSettings.EnvironmentUrlAsync()
             .ConfigureAwait(false);
-        return Environments.FirstOrDefault(e => e.Url == url);
+        return MatchUrl(url);
     }
+
+    private DataverseEnvironment? MatchUrl(string? url) =>
+        CliEnvironmentProfiles.TryNormalizeUrl(url, out var normalized)
+            ? Environments.FirstOrDefault(e => CliEnvironmentProfiles.TryNormalizeUrl(e.Url, out var candidate) &&
+                string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase))
+            : null;
 
     private async Task TestEnvironmentAsync(DataverseEnvironment? environment)
     {
@@ -112,12 +120,6 @@ internal class EnvironmentSelectorViewModel : ViewModelBase
             _ = await VS.MessageBox.ShowAsync("No environment selected", "Please select an environment first.", OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK);
             return;
         }
-        if (repositoryFactory is null)
-        {
-            _ = await VS.MessageBox.ShowAsync("Testing connection not available", "Testing connection is not available currently, please try again later.", OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK);
-            return;
-        }
-
         var (success, message) = await TestConnectionAsync(environment);
 
         if (success)
@@ -127,20 +129,21 @@ internal class EnvironmentSelectorViewModel : ViewModelBase
         else
         {
             logger.LogWarning(message);
-            _ = VS.MessageBox.ShowAsync(Strings.EnvironmentConnectionErrorUITitle, string.Format(Strings.EnvironmentConnectionErrorUIDesc, environment), OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK);
+            _ = VS.MessageBox.ShowAsync(Strings.EnvironmentConnectionErrorUITitle, message, OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK);
         }
     }
 
     private async Task<(bool, string)> TestConnectionAsync(DataverseEnvironment environment)
     {
-        if (repositoryFactory == null) return (false, "Testing not available.");
         if (environment is null) return (false, "Environment is not selected. Please select an environment first.");
         if (!environment.IsValid) return (false, string.Format(Strings.EnvironmentConnectionStringError, environment.Name));
         WhoAmIResponse? response = null;
         try
         {
-            using var systemRepository = repositoryFactory.CreateRepository<ISystemRepository>(environment);
-            response = await systemRepository.WhoAmIAsync(CancellationToken.None);
+            using var request = new WhoAmIRequest();
+            using var httpResponse = await connection.SendAsync(environment, request, true, CancellationToken.None);
+            httpResponse.EnsureSuccessStatusCode();
+            response = await XrmTools.WebApi.Extensions.CastAsync<WhoAmIResponse>(httpResponse);
         }
         catch (Exception ex)
         {

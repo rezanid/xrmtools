@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>xrmtools</AssemblyName>
+    <Version>1.0.0</Version>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>xrmtools</ToolCommandName>
+    <PackageId>XrmTools.Cli</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Command-line tools for Microsoft Dataverse.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../Connections/XrmTools.Connections.csproj" />
+    <InternalsVisibleTo Include="XrmTools.Cli.Tests" />
+    <InternalsVisibleTo Include="XrmTools.Cli.Benchmarks" />
+  </ItemGroup>
+</Project>

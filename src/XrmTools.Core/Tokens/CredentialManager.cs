@@ -22,7 +22,8 @@ public class CredentialManager : ICredentialManager
         cred.Password = password;
         cred.Type = CredentialType.Generic;
         cred.PersistanceType = PersistanceType.LocalComputer;
-        cred.Save();
+        if (!cred.Save())
+            throw new System.InvalidOperationException("Could not save the Windows generic credential.");
     }
 
     public void DeleteCredentials(string target)

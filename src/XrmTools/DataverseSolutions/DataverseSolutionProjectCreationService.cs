@@ -137,7 +137,7 @@ internal sealed class DataverseSolutionProjectCreationService(
 
     private async Task<DataverseEnvironment> EnsureEnvironmentAsync()
     {
-        var environment = await _environmentProvider.GetActiveEnvironmentAsync(true).ConfigureAwait(false);
+        var environment = await _environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false);
         if (environment is null || !environment.IsValid || string.IsNullOrWhiteSpace(environment.Url))
         {
             throw new InvalidOperationException("No active Dataverse environment is available.");

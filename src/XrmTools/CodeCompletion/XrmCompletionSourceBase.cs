@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Core.Repositories;
+using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.WebApi.Entities;
 using XrmTools.WebApi.Types;
@@ -38,6 +39,10 @@ internal abstract class XrmCompletionSourceBase(
             var entities = await entityMetadataRepository.GetAsync(cancellationToken).ConfigureAwait(false);
             return new CompletionContext([.. entities.Select(ToCompletionItem)]);
         }
+        catch (CliBackendException ex) when (IsUnavailable(ex))
+        {
+            return CompletionContext.Empty;
+        }
         catch (Exception ex)
         {
             logger.LogError("An error occurred while retrieving entity metadata. " + ex.ToString());
@@ -54,10 +59,16 @@ internal abstract class XrmCompletionSourceBase(
     {
         using var entityMetadataRepository = repositoryFactory.CreateRepository<IEntityMetadataRepository>();
         if (entityMetadataRepository == null) return CompletionContext.Empty;
-        var entityNames = await entityMetadataRepository.GetEntityNamesAsync(messageName, cancellationToken).ConfigureAwait(false);
-        var entities = await entityMetadataRepository.GetAsync(cancellationToken).ConfigureAwait(false);
-
-        return new CompletionContext([.. entities.Where(e => entityNames.Contains(e.LogicalName)).Select(ToCompletionItem)]);
+        try
+        {
+            var entityNames = await entityMetadataRepository.GetEntityNamesAsync(messageName, cancellationToken).ConfigureAwait(false);
+            var entities = await entityMetadataRepository.GetAsync(cancellationToken).ConfigureAwait(false);
+            return new CompletionContext([.. entities.Where(e => entityNames.Contains(e.LogicalName)).Select(ToCompletionItem)]);
+        }
+        catch (CliBackendException ex) when (IsUnavailable(ex))
+        {
+            return CompletionContext.Empty;
+        }
     }
 
     /// <summary>
@@ -100,16 +111,24 @@ internal abstract class XrmCompletionSourceBase(
     {
         using var entityMetadataRepository = repositoryFactory.CreateRepository<ISdkMessageRepository>();
         if (entityMetadataRepository == null) return CompletionContext.Empty;
-        var messages = await entityMetadataRepository.GetCustomProcessingStepAllowedAsync(cancellationToken).ConfigureAwait(false);
-        return new CompletionContext([.. messages.Select(message => new CompletionItem(message.Name, this))]);
+        try
+        {
+            var messages = await entityMetadataRepository.GetCustomProcessingStepAllowedAsync(cancellationToken).ConfigureAwait(false);
+            return new CompletionContext([.. messages.Select(message => new CompletionItem(message.Name, this))]);
+        }
+        catch (CliBackendException ex) when (IsUnavailable(ex)) { return CompletionContext.Empty; }
     }
 
     protected async Task<CompletionContext> GetMessageCompletionsWhenVisibleAsync(CancellationToken cancellationToken)
     {
         using var entityMetadataRepository = repositoryFactory.CreateRepository<ISdkMessageRepository>();
         if (entityMetadataRepository == null) return CompletionContext.Empty;
-        var messages = await entityMetadataRepository.GetVisibleWithoutDescendantsAsync(cancellationToken).ConfigureAwait(false);
-        return new CompletionContext([.. messages.Select(message => new CompletionItem(message.Name, this))]);
+        try
+        {
+            var messages = await entityMetadataRepository.GetVisibleWithoutDescendantsAsync(cancellationToken).ConfigureAwait(false);
+            return new CompletionContext([.. messages.Select(message => new CompletionItem(message.Name, this))]);
+        }
+        catch (CliBackendException ex) when (IsUnavailable(ex)) { return CompletionContext.Empty; }
     }
 
     /// <summary>
@@ -124,12 +143,19 @@ internal abstract class XrmCompletionSourceBase(
             var solutions = await solutionRepository.GetUnmanagedAsync(cancellationToken).ConfigureAwait(false);
             return new CompletionContext([.. solutions.Select(ToCompletionItem)]);
         }
+        catch (CliBackendException ex) when (IsUnavailable(ex))
+        {
+            return CompletionContext.Empty;
+        }
         catch (Exception ex)
         {
             logger.LogError("An error occurred while retrieving solution metadata. " + ex.ToString());
             return CompletionContext.Empty;
         }
     }
+
+    private static bool IsUnavailable(CliBackendException error) =>
+        error.Code is "missingCredential" or "signInRequired" or "configuration" or "backendUnavailable";
 
     private CompletionItem ToCompletionItem(EntityMetadata entity)
     {

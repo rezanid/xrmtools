@@ -3,7 +3,6 @@ namespace XrmTools.Options;
 using Community.VisualStudio.Toolkit;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Drawing.Design;
 using System.Runtime.InteropServices;
 using XrmTools.ComponentModel;
 using XrmTools.Logging.Compatibility;
@@ -54,6 +53,7 @@ internal class GeneralOptions : BaseOptionModel<GeneralOptions>
     [TypeConverter(typeof(EnumConverter))]
     public LogLevel LogLevel { get; set; } = LogLevel.Information;
 
+    [Browsable(false)]
     [Category("Power Platform Environments")]
     [DisplayName("Environments")]
     [Description("List of Power Platform environments.")]
@@ -67,11 +67,11 @@ internal class GeneralOptions : BaseOptionModel<GeneralOptions>
     [TypeConverter(typeof(EnumDescriptionConverter))]
     public SettingsStorageTypes CurrentEnvironmentStorage { get; set; } = SettingsStorageTypes.Options;
 
+    [Browsable(false)]
     [Category("Power Platform Environments")]
     [DisplayName("Current Environment")]
     [Description("The current environment. only applicable when Current environment level is set to Visual Studio Options.")]
     [TypeConverter(typeof(CurrentEnvironmentConverter))]
-    [Editor(typeof(CurrentEnvironmentEditor), typeof(UITypeEditor))]
     public DataverseEnvironment CurrentEnvironment { get; set; } = DataverseEnvironment.Empty;
 
     [Category("Authentication")]

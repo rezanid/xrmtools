@@ -80,7 +80,12 @@ internal sealed class SelectEnvironmentCommand : BaseCommand<SelectEnvironmentCo
             return;
         }
 
-        await EnvironmentProvider.SetActiveEnvironmentAsync(environment, true);
+        try { await EnvironmentProvider.SetActiveEnvironmentAsync(environment, true); }
+        catch (OperationCanceledException) { }
+        catch (CliBackendException error)
+        {
+            await VS.MessageBox.ShowErrorAsync("Select Environment", error.Message);
+        }
     }
 
     private async Task<DataverseEnvironment> ChooseEnvironmentAsync(GeneralOptions options)

@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 namespace XrmTools.UI;
 using Community.VisualStudio.Toolkit;
 using CommunityToolkit.Mvvm.Input;
@@ -7,27 +7,25 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
-using XrmTools.Authentication;
 using XrmTools.Environments;
 using XrmTools.Options;
 using XrmTools.Resources;
-using XrmTools.Http;
-using XrmTools.WebApi.Messages;
-using XrmTools.WebApi;
 
 internal class EnvironmentEditorViewModel : ViewModelBase
 {
     readonly IEnvironmentProvider _environmentProvider;
-    readonly IXrmHttpClientFactory _httpClientFactory;
-    readonly IAuthenticationCacheService _authenticationCacheService;
-    readonly Dictionary<EnvironmentModel, DataverseEnvironment> _originalEnvironments = [];
-    readonly List<DataverseEnvironment> _removedEnvironments = [];
+    readonly IEnvironmentProfileEditor? _profiles;
+    readonly Dictionary<EnvironmentModel, CliEnvironmentProfile> _originalProfiles = [];
+    CliProfileCatalog? _catalog;
+    private bool _useWam;
 
     public Action? RequestFocusOnName { get; set; }
     public Action? RequestFocusOnUrl { get; set; }
+    internal Func<IntPtr>? GetConnectionTestOwner { get; set; }
 
     public ObservableCollection<EnvironmentModel> Environments { get; }
 
@@ -56,6 +54,9 @@ internal class EnvironmentEditorViewModel : ViewModelBase
     }
 
     public string? ActiveEnvironmentScopeName { get; set; }
+
+    private CancellationTokenSource? _connectionTestCancellation;
+    public string CancelButtonLabel => _connectionTestCancellation is null ? "_Cancel" : "_Cancel test";
 
     private bool _isBusy;
     public bool IsIdle => !_isBusy;
@@ -104,7 +105,7 @@ internal class EnvironmentEditorViewModel : ViewModelBase
     public ICommand CancelCommand { get; }
     public ICommand SetActiveEnvironmentCommand { get; }
 
-    public EnvironmentEditorViewModel() : this(null!, null!, null!) 
+    public EnvironmentEditorViewModel() : this(null!, null!) 
     {
         Environments = [
             new EnvironmentModel { Name = "Default Environment", ConnectionString = "https://default.crm.dynamics.com" }
@@ -114,53 +115,48 @@ internal class EnvironmentEditorViewModel : ViewModelBase
 
     public EnvironmentEditorViewModel(
         IEnvironmentProvider environmentProvider,
-        IXrmHttpClientFactory httpClientFactory,
-        IAuthenticationCacheService authenticationCacheService)
+        IEnvironmentProfileEditor profiles)
     {
         _environmentProvider = environmentProvider;
-        _httpClientFactory = httpClientFactory;
-        _authenticationCacheService = authenticationCacheService;
+        _profiles = profiles;
         Environments = [];
         AddEnvironmentCommand = new RelayCommand(AddEnvironment, () => IsIdle);
         RemoveEnvironmentCommand = new RelayCommand(RemoveEnvironment, () => IsIdle && SelectedEnvironment != null);
-        TestConnectionCommand = new AsyncRelayCommand(() => RunOperationAsync(TestConnectionAsync, "Testing connection…"), () => IsIdle && SelectedEnvironment != null);
+        TestConnectionCommand = new AsyncRelayCommand(RunConnectionTestAsync, () => IsIdle && SelectedEnvironment != null);
         ResetSignInCommand = new AsyncRelayCommand(() => RunOperationAsync(ResetSignInAsync, "Resetting sign-in…"), () => IsIdle && SelectedEnvironment != null);
         SetActiveEnvironmentCommand = new RelayCommand<EnvironmentModel>(SetActiveEnvironment, environment => IsIdle && IsValidEnvironment(environment));
         SaveCommand = new AsyncRelayCommand<Window>(window => RunOperationAsync(() => SaveAsync(window), "Saving environments…"), _ => IsIdle);
-        CancelCommand = new RelayCommand<Window>(Cancel, _ => IsIdle);
+        CancelCommand = new RelayCommand<Window>(Cancel, _ => IsIdle || _connectionTestCancellation is { IsCancellationRequested: false });
     }
 
     public async Task InitializeAsync(DataverseEnvironment? newEnvironment = null)
     {
         var options = await GeneralOptions.GetLiveInstanceAsync();
+        _useWam = options.UseWindowsAccountManager;
         ActiveEnvironmentScopeName = options.CurrentEnvironmentStorage switch
         {
             SettingsStorageTypes.Solution => "Solution (.sln) file",
             SettingsStorageTypes.Project => "Project (.csproj) file",
             SettingsStorageTypes.SolutionUser => "Solution User Options (.suo) file",
             SettingsStorageTypes.ProjectUser => "Project (User)",
-            _ => "Global (Visual Studio options)",
+            _ => "Global",
         };
 
-        var environments = await _environmentProvider.GetAvailableEnvironmentsAsync();
-        var activeEnvironment = await _environmentProvider.GetActiveEnvironmentAsync(true);
+        _catalog = await _profiles!.ReadAsync();
+        var activeEnvironment = await _environmentProvider.GetActiveEnvironmentAsync(false);
         Environments.Clear();
-        _originalEnvironments.Clear();
-        _removedEnvironments.Clear();
-        foreach (var environment in environments)
+        _originalProfiles.Clear();
+        foreach (var profile in _catalog.Profiles)
         {
+            var environment = profile.ToEnvironment();
             var model = new EnvironmentModel
             {
                 Name = environment.Name,
                 ConnectionString = environment.ConnectionString,
-                IsChecked = environment.Url == activeEnvironment?.Url
+                IsChecked = string.Equals(environment.Name, activeEnvironment?.Name, StringComparison.OrdinalIgnoreCase)
             };
             Environments.Add(model);
-            _originalEnvironments[model] = new DataverseEnvironment
-            {
-                Name = environment.Name,
-                ConnectionString = environment.ConnectionString
-            };
+            _originalProfiles[model] = profile;
         }
 
         if (newEnvironment is not null)
@@ -196,87 +192,74 @@ internal class EnvironmentEditorViewModel : ViewModelBase
         if (SelectedEnvironment != null)
         {
             var toRemove = SelectedEnvironment;
-            if (_originalEnvironments.TryGetValue(toRemove, out var originalEnvironment))
-            {
-                _originalEnvironments.Remove(toRemove);
-                _removedEnvironments.Add(originalEnvironment);
-            }
+            _originalProfiles.Remove(toRemove);
             Environments.Remove(toRemove);
             SelectedEnvironment = Environments.Count > 0 ? Environments[0] : null;
         }
     }
 
-    private async Task TestConnectionAsync()
+    private async Task RunConnectionTestAsync()
     {
-        if (SelectedEnvironment == null)
+        using var cancellation = new CancellationTokenSource();
+        _connectionTestCancellation = cancellation;
+        OnPropertyChanged(nameof(CancelButtonLabel));
+        try
         {
-            TestResult = "No environment selected.";
-            return;
+            await RunOperationAsync(() => TestConnectionAsync(cancellation.Token), "Testing connection…");
         }
+        finally
+        {
+            _connectionTestCancellation = null;
+            OnPropertyChanged(nameof(CancelButtonLabel));
+        }
+    }
 
-        if (_httpClientFactory == null) {
+    private async Task TestConnectionAsync(CancellationToken cancellationToken)
+    {
+        var selected = SelectedEnvironment;
+        if (_profiles is null || selected is null)
+        {
             TestResult = "Testing not available.";
             return;
         }
-        if (!IsValidEnvironment(SelectedEnvironment))
-        {
-            TestResult = string.Format(Strings.EnvironmentConnectionStringError, SelectedEnvironment.Name);
-            return;
-        }
-        WhoAmIResponse? response = null;
+
         try
         {
-            var environment = new DataverseEnvironment
-            {
-                Name = SelectedEnvironment.Name,
-                ConnectionString = SelectedEnvironment.ConnectionString
-            };
-            using var client = await _httpClientFactory.CreateClientAsync(environment);
-            var httpResponse = await client.SendAsync(new WhoAmIRequest());
-            if (httpResponse == null)
-            {
-                TestResult = string.Format(Strings.EnvironmentConnectionError, SelectedEnvironment.Name);
-                return;
-            }
-            response = await httpResponse!.CastAsync<WhoAmIResponse>();
+            _originalProfiles.TryGetValue(selected, out var original);
+            var owner = GetConnectionTestOwner?.Invoke() ?? IntPtr.Zero;
+            await _profiles.TestAsync(selected.Name, selected.ConnectionString, original, owner,
+                _useWam && owner != IntPtr.Zero, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            TestResult = string.Format(Strings.EnvironmentConnectionSuccess, selected.Name);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            TestResult = "Connection failed. Check the environment's connection settings.";
-            await VS.MessageBox.ShowWarningAsync("Test Environment", string.Format(Strings.EnvironmentConnectionError, SelectedEnvironment.Name, ex));
-            return;
+            TestResult = "Connection test cancelled.";
         }
-        TestResult = response is not null ?
-            string.Format(Strings.EnvironmentConnectionSuccess, SelectedEnvironment.Name) :
-            string.Format("WhoAmI request failed.", SelectedEnvironment.Name);
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            TestResult = ex.Message;
+        }
     }
 
     private async Task ResetSignInAsync()
     {
-        if (SelectedEnvironment == null || !IsValidEnvironment(SelectedEnvironment))
+        if (_profiles is null || SelectedEnvironment is not { } selected || !IsValidEnvironment(selected))
         {
             TestResult = "Select a valid environment before resetting its sign-in.";
             return;
         }
 
-        var environment = new DataverseEnvironment
-        {
-            Name = SelectedEnvironment.Name,
-            ConnectionString = SelectedEnvironment.ConnectionString
-        };
-
         try
         {
-            _httpClientFactory.InvalidateAuthenticationCache(environment);
-            await _authenticationCacheService.ClearEnvironmentTokenCacheAsync(environment);
-            TestResult = $"Sign-in reset for {environment.Name}.";
+            _originalProfiles.TryGetValue(selected, out var saved);
+            var name = saved?.Name ?? selected.Name;
+            await _profiles.SignOutAsync(name);
+            TestResult = $"Sign-in reset for {name}.";
         }
-        catch (Exception ex)
+        catch (InvalidOperationException ex)
         {
-            TestResult = "Could not reset the cached sign-in.";
-            await VS.MessageBox.ShowErrorAsync(
-                "Reset sign-in",
-                $"Failed to reset the cached sign-in for environment \"{environment.Name}\". {ex.Message}");
+            TestResult = ex.Message;
         }
     }
 
@@ -298,135 +281,54 @@ internal class EnvironmentEditorViewModel : ViewModelBase
 
     private async Task SaveAsync(Window? window)
     {
-        var visitedNames = new HashSet<string>(Environments.Count);
-        var options = await GeneralOptions.GetLiveInstanceAsync();
-        if (options == null)
+        try
         {
-            await VS.MessageBox.ShowErrorAsync("Saving environments", "Failed to retrieve existing environment from Visual Studio Options.");
-            return;
-        }
-        foreach(var env in Environments)
-        {
-            if (!IsValidEnvironment(env))
+            var catalog = _catalog ?? throw new InvalidOperationException("Reload the environments before saving.");
+            var options = await GeneralOptions.GetLiveInstanceAsync();
+            var validated = new List<CliEnvironmentProfile>();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string? current = null;
+            CliEnvironmentProfile? active = null;
+            foreach (var env in Environments)
             {
-                SelectedEnvironment = env;
-                var errorMessage = string.IsNullOrWhiteSpace(env?.Name) ? "Environment doesn't have a name" : $"The environment \"{env?.Name}\" is not valid or doesn't have a valid URL.";
-                await VS.MessageBox.ShowErrorAsync("Saving environments", errorMessage);
-                RequestFocusOnUrl?.Invoke();
-                return;
+                _originalProfiles.TryGetValue(env, out var original);
+                if (!names.Add(env.Name))
+                    throw new ArgumentException($"The environment name '{env.Name}' is already in use.");
+                var profile = _profiles!.CreateDraft(env.Name, env.ConnectionString, original);
+                validated.Add(profile);
+                if (catalog.Current is not null && string.Equals(original?.Name, catalog.Current, StringComparison.OrdinalIgnoreCase))
+                    current = profile.Name;
+                if (env.IsChecked)
+                    active = profile;
             }
-            if (!visitedNames.Add(env.Name))
+            var global = options.CurrentEnvironmentStorage == SettingsStorageTypes.Options;
+            await _profiles!.SaveAsync(catalog.Revision, validated.ToArray(), global ? active?.Name ?? current : current);
+            if (!global && active is not null)
+                await _environmentProvider.SetActiveEnvironmentAsync(active.ToEnvironment(), false);
+            else
+                DataverseEnvironmentProvider.NotifyChanged(await _environmentProvider.GetActiveEnvironmentAsync(false));
+            TestResult = "Environment saved.";
+            if (window is not null)
             {
-                SelectedEnvironment = env;
-                await VS.MessageBox.ShowErrorAsync("Saving environments", $"The environment \"{env?.Name}\" is not unique. All environments should have unique names.");
-                RequestFocusOnName?.Invoke();
-                return;
-            }
-        }
-
-        if (!await ClearAuthenticationCacheAsync())
-        {
-            return;
-        }
-
-        options.Environments.Clear();
-        foreach (var env in Environments)
-        {
-            options.Environments.Add(new DataverseEnvironment
-            {
-                Name = env.Name,
-                ConnectionString = env.ConnectionString
-            });
-            if (env.IsChecked)
-            {
-                await _environmentProvider.SetActiveEnvironmentAsync(options.Environments[^1], true);
+                SetBusy(false);
+                window.DialogResult = true;
             }
         }
-        if (SelectedEnvironment != null)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            options.CurrentEnvironment = options.Environments.FirstOrDefault(e => e.Name == SelectedEnvironment.Name) ?? DataverseEnvironment.Empty;
+            TestResult = ex.Message;
         }
-        await options.SaveAsync();
-
-        TestResult = "Environment saved.";
-
-        if (window != null)
-        {
-            // Allow the successful save to close the window before the operation wrapper unwinds.
-            SetBusy(false);
-            window.DialogResult = true;
-        }
-    }
-
-    private async Task<bool> ClearAuthenticationCacheAsync()
-    {
-        if (_authenticationCacheService == null && _httpClientFactory == null)
-        {
-            return true;
-        }
-
-        foreach (var environment in GetAuthenticationCacheResetTargets())
-        {
-            try
-            {
-                _httpClientFactory?.InvalidateAuthenticationCache(environment);
-
-                if (_authenticationCacheService != null)
-                {
-                    await _authenticationCacheService.ClearEnvironmentTokenCacheAsync(environment);
-                }
-            }
-            catch (Exception ex)
-            {
-                await VS.MessageBox.ShowErrorAsync(
-                    "Saving environments",
-                    $"Failed to reset the cached sign-in for environment \"{environment.Name}\". {ex.Message}");
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private IEnumerable<DataverseEnvironment> GetAuthenticationCacheResetTargets()
-    {
-        var seenConnectionStrings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var removedEnvironment in _removedEnvironments)
-        {
-            if (TryMarkConnectionString(removedEnvironment.ConnectionString, seenConnectionStrings))
-            {
-                yield return removedEnvironment;
-            }
-        }
-
-        foreach (var entry in _originalEnvironments)
-        {
-            var originalEnvironment = entry.Value;
-            if (string.Equals(entry.Key.ConnectionString?.Trim(), originalEnvironment.ConnectionString?.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (TryMarkConnectionString(originalEnvironment.ConnectionString, seenConnectionStrings))
-            {
-                yield return originalEnvironment;
-            }
-        }
-    }
-
-    private static bool TryMarkConnectionString(string? connectionString, ISet<string> seenConnectionStrings)
-    {
-        if (string.IsNullOrWhiteSpace(connectionString))
-        {
-            return false;
-        }
-
-        return seenConnectionStrings.Add(connectionString.Trim());
     }
 
     private void Cancel(Window? window)
     {
+        if (_connectionTestCancellation is { } cancellation)
+        {
+            cancellation.Cancel();
+            ((IRelayCommand)CancelCommand).NotifyCanExecuteChanged();
+            return;
+        }
+
         TestResult = "Operation cancelled.";
 
         if (window != null)

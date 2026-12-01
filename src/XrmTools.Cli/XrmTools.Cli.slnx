@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Connections/XrmTools.Connections.csproj" />
+  <Project Path="Cli/XrmTools.Cli.csproj" />
+  <Project Path="Tests/XrmTools.Cli.Tests.csproj" />
+</Solution>

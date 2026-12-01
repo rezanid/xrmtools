@@ -43,17 +43,21 @@ public record DataverseEnvironment
             var segments = value?.Split([';'], StringSplitOptions.RemoveEmptyEntries);
             if (segments is null)
             {
+                _url = null;
                 isValidConnectionString = false;
                 return;
             }
-            if (segments.Length == 1)
+            if (segments.Length == 1 && segments[0].IndexOf('=') < 0)
             {
                 _url = segments[0];
                 if (!_url.StartsWith("https://")) { _url = "https://" + _url; }
             }
             else
             {
-                _url = segments.FirstOrDefault(s => s.StartsWith("Url=", StringComparison.OrdinalIgnoreCase))?[4..];
+                _url = segments.Select(s => s.Split(new[] { '=' }, 2))
+                    .FirstOrDefault(s => s.Length == 2 && (s[0].Trim().Equals("Url", StringComparison.OrdinalIgnoreCase) ||
+                        s[0].Trim().Equals("Uri", StringComparison.OrdinalIgnoreCase) ||
+                        s[0].Trim().Equals("Resource", StringComparison.OrdinalIgnoreCase)))?[1].Trim();
             }
             isValidConnectionString = !string.IsNullOrWhiteSpace(value) && !string.IsNullOrWhiteSpace(_url) && Uri.TryCreate(_url, UriKind.Absolute, out _);
         }

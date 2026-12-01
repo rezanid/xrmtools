@@ -109,7 +109,6 @@
     <Compile Include="Analyzers\PluginAssemblyInfo.cs" />
     <Compile Include="Analyzers\CSharpXrmMetaDataService.cs" />
     <Compile Include="Analyzers\CSharpXrmMetaParser.cs" />
-    <Compile Include="AuthenticationCacheService.cs" />
     <Compile Include="OData\ODataEditor.cs" />
     <Compile Include="Commands\ShowPluginTraceExplorerCommand.cs" />
     <Compile Include="PluginTrace\TraceExplorerService.cs" />
@@ -477,12 +476,6 @@
     <Compile Include="Helpers\NugetParser.cs" />
     <Compile Include="Helpers\PhysicalFileHelper.cs" />
     <Compile Include="Helpers\ReflectionHelper.cs" />
-    <Compile Include="AuthenticationService.cs" />
-    <Compile Include="Authenticators\ClientAppAuthenticator.cs" />
-    <Compile Include="Authenticators\DelegatingAuthenticator.cs" />
-    <Compile Include="Authenticators\DeviceCodeAuthenticator.cs" />
-    <Compile Include="Authenticators\IntegratedAuthenticator.cs" />
-    <Compile Include="Authenticators\WamAuthenticator.cs" />
     <Compile Include="Classifiers\XrmStringClassifierProvider.cs" />
     <Compile Include="CodeCompletion\XrmCSharpCompletionProvider.cs" />
     <Compile Include="CodeCompletion\XrmCSharpCompletionSource.cs" />
@@ -509,10 +502,6 @@
     <Compile Include="Helpers\ProjectExtensions.cs" />
     <Compile Include="Helpers\ProvideSolutionProperties.cs" />
     <Compile Include="NuGet\NuGetAuditor.cs" />
-    <Compile Include="Resiliency\HttpCircuitBreakerStrategyOptions.cs" />
-    <Compile Include="Resiliency\HttpClientResiliencePredicates.cs" />
-    <Compile Include="Resiliency\HttpRetryStrategyOptions.cs" />
-    <Compile Include="Resiliency\RetryAfterHelper.cs" />
     <Compile Include="UI\InfoBars\NugetUpdateInfoBar.cs" />
     <Compile Include="UI\InfoBars\FoundNewEnvironmentInfoBar.cs" />
     <Compile Include="Services\PluginRegistrationService.cs" />
@@ -521,7 +510,6 @@
     <Compile Include="Logging\LoggerFactory.cs" />
     <Compile Include="Logging\OutputLoggerService.cs" />
     <Compile Include="ComponentModel\CurrentEnvironmentConverter.cs" />
-    <Compile Include="ComponentModel\CurrentEnvironmentEditor.cs" />
     <Compile Include="ComponentModel\DataverseEnvironmentConverter.cs" />
     <Compile Include="ComponentModel\EnumDescriptionConverter.cs" />
     <Compile Include="UI\IPluginRegistrationUI.cs" />
@@ -538,6 +526,10 @@
       <DesignTime>True</DesignTime>
       <DependentUpon>source.extension.vsixmanifest</DependentUpon>
     </Compile>
+    <Compile Include="Environments\CliBackendClient.cs" />
+    <Compile Include="Environments\CliDataverseConnection.cs" />
+    <Compile Include="Environments\CliEnvironmentProfiles.cs" />
+    <Compile Include="WebApi\CliWebApiTransport.cs" />
     <Compile Include="UI\EnvironmentEditor.cs" />
     <Compile Include="UI\EnvironmentEditorDialog.xaml.cs">
       <DependentUpon>EnvironmentEditorDialog.xaml</DependentUpon>
@@ -567,7 +559,6 @@
     <Compile Include="WebApi\Methods\Update.cs" />
     <Compile Include="WebApi\Methods\Upsert.cs" />
     <Compile Include="WebApi\WebApiService.cs" />
-    <Compile Include="XrmHttpClientFactory.cs" />
     <Compile Include="XrmToolsPackage.NuGet.cs" />
     <Compile Include="XrmToolsPackage.SolutionProperties.cs" />
     <Compile Include="Xrm\IXrmSchemaProvider.cs" />
@@ -644,18 +635,6 @@
     </Content>
     <Content Include="Microsoft.Extensions.Caching.Abstractions\Microsoft.Extensions.Caching.Abstractions.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <IncludeInVSIX>true</IncludeInVSIX>
-    </Content>
-    <Content Include="$(NuGetPackageRoot)microsoft.identity.client.nativeinterop\0.20.6\runtimes\win-x64\native\msalruntime.dll">
-      <Link>runtimes\win-x64\native\msalruntime.dll</Link>
-      <IncludeInVSIX>true</IncludeInVSIX>
-    </Content>
-    <Content Include="$(NuGetPackageRoot)microsoft.identity.client.nativeinterop\0.20.6\runtimes\win-arm64\native\msalruntime_arm64.dll">
-      <Link>runtimes\win-arm64\native\msalruntime_arm64.dll</Link>
-      <IncludeInVSIX>true</IncludeInVSIX>
-    </Content>
-    <Content Include="$(NuGetPackageRoot)microsoft.identity.client.nativeinterop\0.20.6\runtimes\win-x86\native\msalruntime_x86.dll">
-      <Link>runtimes\win-x86\native\msalruntime_x86.dll</Link>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
     <Content Include="CustomMonikers.imagemanifest">
@@ -801,6 +780,7 @@
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
     <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
     <Reference Include="UIAutomationClient" />
     <Reference Include="UIAutomationProvider" />
     <Reference Include="UIAutomationTypes" />
@@ -833,7 +813,6 @@
     <PackageReference Include="Nito.AsyncEx" Version="5.1.2" />
     <PackageReference Include="NuGet.VisualStudio" Version="17.14.0" />
     <PackageReference Include="NuGet.VisualStudio.Contracts" Version="17.14.0" />
-    <PackageReference Include="Polly.Extensions.Http" Version="3.0.0" />
     <PackageReference Include="PolySharp">
       <Version>1.16.0</Version>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -980,6 +959,7 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\Templates\XrmTools.WebResourceProjectTemplate\bin\$(Configuration)\XrmTools.WebResourceProjectTemplate.dll" DestinationFolder="$(TargetDir)ProjectTemplates" SkipUnchangedFiles="true" />
   </Target>
   <Import Project="PrepareImageManifest.targets" />
+  <Import Project="IncludeCliInVsix.targets" />
   <ProjectExtensions />
   <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
        Other similar extension points exist, see Microsoft.Common.targets.

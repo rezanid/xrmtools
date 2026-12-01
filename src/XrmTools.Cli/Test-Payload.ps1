@@ -1,0 +1,40 @@
+param([Parameter(Mandatory)][string]$CliPath)
+
+$ErrorActionPreference = 'Stop'
+$cli = (Resolve-Path -LiteralPath $CliPath).Path
+$savedHome = $env:XRMTOOLS_HOME
+$savedClient = $env:XRMTOOLS_CLIENT_ID
+$savedTenant = $env:XRMTOOLS_TENANT_ID
+$testHome = [IO.Directory]::CreateTempSubdirectory('xrmtools-payload-').FullName
+$env:XRMTOOLS_HOME = $testHome
+$env:XRMTOOLS_CLIENT_ID = $null
+$env:XRMTOOLS_TENANT_ID = $null
+
+function Invoke-Cli {
+    $result = & dotnet $cli @args
+    if ($LASTEXITCODE -ne 0) { throw "CLI failed ($LASTEXITCODE): $args" }
+    return $result
+}
+
+try {
+    if ((Invoke-Cli --version) -notmatch '^\d+\.\d+\.\d+') { throw 'Missing CLI version' }
+    Invoke-Cli env add smoke --url https://contoso.crm.dynamics.com --no-login | Out-Null
+    Invoke-Cli env use smoke | Out-Null
+    if ((Invoke-Cli env list) -notmatch '^\* smoke\s+https://contoso\.crm\.dynamics\.com/') {
+        throw 'Selected profile is missing from CLI output'
+    }
+    Invoke-Cli env logout | Out-Null
+    Invoke-Cli env remove smoke | Out-Null
+    if (Invoke-Cli env list) { throw 'Removed profile still appears in CLI output' }
+}
+finally {
+    $env:XRMTOOLS_HOME = $savedHome
+    $env:XRMTOOLS_CLIENT_ID = $savedClient
+    $env:XRMTOOLS_TENANT_ID = $savedTenant
+    $resolvedHome = [IO.Path]::GetFullPath($testHome)
+    $expectedParent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))
+    if ([IO.Path]::GetDirectoryName($resolvedHome) -eq $expectedParent -and
+        [IO.Path]::GetFileName($resolvedHome).StartsWith('xrmtools-payload-', [StringComparison]::Ordinal)) {
+        [IO.Directory]::Delete($resolvedHome, $true)
+    }
+}

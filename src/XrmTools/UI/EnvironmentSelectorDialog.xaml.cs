@@ -8,9 +8,9 @@ using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using XrmTools.Logging.Compatibility;
+using XrmTools.Environments;
 using XrmTools.Options;
 using XrmTools.Settings;
-using XrmTools.Xrm.Repositories;
 
 /// <summary>
 /// Interaction logic for EnvironmentSelectorDialog.xaml
@@ -24,11 +24,13 @@ internal partial class EnvironmentSelectorDialog : DialogWindow
     }
 
     internal static async Task<DataverseEnvironment?> ShowDialogAsync(
-        SettingsStorageTypes storageType, ISettingsProvider settingsProvider, SolutionItem solutionItem, IRepositoryFactory? repositoryFactory, ILogger? logger)
+        SettingsStorageTypes storageType, ISettingsProvider settingsProvider, SolutionItem solutionItem, ILogger? logger,
+        IEnvironmentProvider environments, CliDataverseConnection connection)
     {
         var dialog = new EnvironmentSelectorDialog();
 
-        var viewModel =  new EnvironmentSelectorViewModel(storageType, solutionItem, settingsProvider, dialog.OnSelect, dialog.OnCancel, repositoryFactory, logger);
+        var viewModel = new EnvironmentSelectorViewModel(storageType, solutionItem, settingsProvider, dialog.OnSelect, dialog.OnCancel,
+            logger, environments, connection);
         await viewModel.InitializeAsync();
 
         dialog.DataContext = viewModel;

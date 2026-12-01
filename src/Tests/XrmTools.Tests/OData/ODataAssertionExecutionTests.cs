@@ -5,33 +5,28 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Identity.Client;
 using Moq;
 using XrmTools.Environments;
-using XrmTools.Http;
 using XrmTools.OData;
 using Xunit;
+using static XrmTools.Tests.OData.DataverseResponseFixture;
 
 public class ODataAssertionExecutionTests
 {
     private readonly DataverseEnvironment environment = new() { Name = "Dev", ConnectionString = "Url=https://contoso.crm.dynamics.com;TenantId=tenant" };
     private readonly Mock<IEnvironmentSelection> selection = new();
-    private readonly Mock<IXrmHttpClientFactory> authentication = new();
-    private readonly Mock<IODataTransport> transport = new();
-    private readonly AuthenticationResult token;
+    private readonly Mock<IDataverseConnection> connection = new();
+    private const string Principal = "user:tenant:alice";
 
     public ODataAssertionExecutionTests()
     {
-        var account = new Mock<IAccount>();
-        account.SetupGet(a => a.HomeAccountId).Returns(new AccountId("alice", "alice", "tenant"));
-        token = new AuthenticationResult("token", false, "id", DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow.AddMinutes(10), "tenant", account.Object, null, [], Guid.Empty);
         selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(environment);
-        authentication.Setup(a => a.PreAuthenticateAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(token);
-        transport.Setup(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => new ODataResponse { StatusCode = 200, Status = "200 OK", Body = "{\"owner\":null}", Headers = "X-Test: value", Raw = "raw response" });
+        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(Principal);
+        connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
+            .ReturnsAsync(() => HttpResponse(200, "{\"owner\":null}", includeTestHeader: true));
     }
 
-    private ODataExecutionService Service() => new(selection.Object, authentication.Object, transport.Object);
+    private ODataExecutionService Service() => new(selection.Object, connection.Object);
     private static async Task Finished(ODataExecutionCoordinator coordinator)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
@@ -51,7 +46,7 @@ public class ODataAssertionExecutionTests
         await Finished(coordinator);
         Assert.Equal("Failed", coordinator.Result.Rows[0].State);
         Assert.Contains("@assert", coordinator.Result.Rows[0].Message);
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -66,8 +61,8 @@ public class ODataAssertionExecutionTests
         Assert.NotNull(response);
         Assert.Equal(200, response.StatusCode);
         Assert.Equal("{\"owner\":null}", response.Body);
-        Assert.Equal("X-Test: value", response.Headers);
-        Assert.Equal("raw response", response.Raw);
+        Assert.Contains("X-Test: value", response.Headers);
+        Assert.Contains("{\"owner\":null}", response.Raw);
         Assert.False(response.CanCapture);
         Assert.Equal(2, response.Assertions.Count);
         Assert.True(response.Assertions[0].Passed);
@@ -77,7 +72,7 @@ public class ODataAssertionExecutionTests
         Assert.Contains("Line 3: Failed", details);
         Assert.Contains("Expected body.$.owner != null", details);
         Assert.Contains("Actual: null", details);
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Once);
     }
 
     [Theory]
@@ -108,14 +103,14 @@ public class ODataAssertionExecutionTests
         Assert.False(result.Passed);
         Assert.NotNull(result.Error);
         Assert.Contains("Could not evaluate", ODataResponseFormatter.AssertionDetails(coordinator.Result.Rows[0].Response));
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Once);
     }
 
     [Fact]
     public async Task PassingAssertionOnNonSuccessStillFailsStepAndPreservesResponse()
     {
-        transport.Setup(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => new ODataResponse { StatusCode = 404, Status = "404 Not Found", Body = "{}" });
+        connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
+            .ReturnsAsync(() => HttpResponse(404, "{}"));
         var document = ODataDocument.Parse("# @assert status == 404\nGET /first\n###\nGET /second");
         using var coordinator = new ODataExecutionCoordinator(Service(), new ODataCaptureSession());
         Assert.True(coordinator.TryStartDocument(document, environment));
@@ -124,7 +119,7 @@ public class ODataAssertionExecutionTests
         Assert.Equal(404, coordinator.Result.Rows[0].Response.StatusCode);
         Assert.True(Assert.Single(coordinator.Result.Rows[0].Response.Assertions).Passed);
         Assert.Equal("Assertions: 1/1 passed", ODataResponseFormatter.AssertionSummary(coordinator.Result.Rows[0].Response));
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Once);
     }
 
     [Fact]
@@ -136,7 +131,7 @@ public class ODataAssertionExecutionTests
         await Finished(coordinator);
         Assert.Equal(new[] { "Skipped", "Succeeded" }, coordinator.Result.Rows.Select(r => r.State));
         Assert.Null(coordinator.Result.Rows[0].Response);
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Once);
     }
 
     [Fact]
@@ -146,11 +141,11 @@ public class ODataAssertionExecutionTests
         var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int count = 0;
-        transport.Setup(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()))
+        connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
             .Returns(async () =>
             {
                 if (Interlocked.Increment(ref count) == 1) { entered.SetResult(true); await release.Task; }
-                return new ODataResponse { StatusCode = 200, Status = "200 OK", Body = "{\"owner\":\"before\"}" };
+                return HttpResponse(200, "{\"owner\":\"before\"}");
             });
         using var coordinator = new ODataExecutionCoordinator(Service(), new ODataCaptureSession());
         Assert.True(coordinator.TryStartDocument(document, environment));
@@ -169,14 +164,14 @@ public class ODataAssertionExecutionTests
         var document = ODataDocument.Parse("# @name first\nGET /first\n###\n# @assert body.$.owner == {{first.response.body.$.owner}}\nGET /second");
         var manual = new ODataCaptureSession();
         var old = manual.Begin(document, document.Requests[0], environment);
-        var previous = new ODataCapturedResponse { Body = "{\"owner\":\"different\"}", Principal = ODataExecutionService.Principal(token) };
+        var previous = new ODataCapturedResponse { Body = "{\"owner\":\"different\"}", Principal = Principal };
         manual.Complete(old, previous, CancellationToken.None);
         using var coordinator = new ODataExecutionCoordinator(Service(), manual);
         Assert.True(coordinator.TryStartDocument(document, environment));
         await Finished(coordinator);
         Assert.Equal(new[] { "Succeeded", "Succeeded" }, coordinator.Result.Rows.Select(r => r.State));
         Assert.Same(previous, manual.Get("first"));
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Exactly(2));
         manual.Close();
     }
 
@@ -186,7 +181,7 @@ public class ODataAssertionExecutionTests
         var producer = ODataDocument.Parse("# @name first\nGET /first");
         var captures = new ODataCaptureSession();
         var old = captures.Begin(producer, producer.Requests[0], environment);
-        var previous = new ODataCapturedResponse { Body = "{\"code\":200}", Principal = ODataExecutionService.Principal(token) };
+        var previous = new ODataCapturedResponse { Body = "{\"code\":200}", Principal = Principal };
         captures.Complete(old, previous, CancellationToken.None);
         var document = ODataDocument.Parse("# @assert status == {{first.response.body.$.code}}\nGET /second\n###\nGET /last");
         using var coordinator = new ODataExecutionCoordinator(Service(), captures);
@@ -196,7 +191,7 @@ public class ODataAssertionExecutionTests
         var assertion = Assert.Single(coordinator.Result.Rows[0].Response.Assertions);
         Assert.Equal(ODataExpectedErrorKind.MissingCapture, assertion.ExpectedErrorKind);
         Assert.Same(previous, captures.Get("first"));
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Once);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Once);
         captures.Close();
     }
 
@@ -209,7 +204,7 @@ public class ODataAssertionExecutionTests
         captures.Complete(first, new ODataCapturedResponse { Body = "{}", Principal = "other" }, CancellationToken.None);
         var run = captures.Begin(document, document.Requests[1], environment);
         await Assert.ThrowsAsync<InvalidOperationException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, captures, run));
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
         captures.Close();
     }
 
@@ -221,13 +216,13 @@ public class ODataAssertionExecutionTests
         var document = ODataDocument.Parse("# @name first\nGET /first\n###\n# @assert status == {{first.response.body.$.code}}\nGET /second");
         var captures = new ODataCaptureSession();
         var first = captures.Begin(document, document.Requests[0], environment);
-        captures.Complete(first, new ODataCapturedResponse { Body = "{\"code\":200}", Principal = invalidate ? ODataExecutionService.Principal(token) : "other" }, CancellationToken.None);
+        captures.Complete(first, new ODataCapturedResponse { Body = "{\"code\":200}", Principal = invalidate ? Principal : "other" }, CancellationToken.None);
         var run = captures.Begin(document, document.Requests[1], environment);
         if (invalidate)
-            authentication.Setup(a => a.PreAuthenticateAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
-                .Returns(() => { captures.Begin(document, document.Requests[0], environment); return Task.FromResult(token); });
+            connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+                .Returns(() => { captures.Begin(document, document.Requests[0], environment); return Task.FromResult(Principal); });
         await Assert.ThrowsAsync<InvalidOperationException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, captures, run));
-        transport.Verify(t => t.SendAsync(It.IsAny<HttpRequestMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
         captures.Close();
     }
 }

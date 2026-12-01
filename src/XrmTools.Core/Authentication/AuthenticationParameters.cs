@@ -64,6 +64,8 @@ internal record AuthenticationParameters
                 ? url 
                 : dictionary.TryGetValue("url", out url) 
                 ? url 
+                : dictionary.TryGetValue("uri", out url)
+                ? url
                 : throw new ArgumentException("Connection string should contain either Url or Resource. Both are missing.");
         }
         if (string.IsNullOrEmpty(resource))
