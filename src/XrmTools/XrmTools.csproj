@@ -205,6 +205,7 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Compile Include="DataverseExplorer\Services\CustomApiCommandProvider.cs" />
+    <Compile Include="DataverseExplorer\Services\TableODataCommandProvider.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiClientGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiOpenApiGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiSourceReader.cs" />

@@ -14,6 +14,7 @@ using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.ViewModels;
 using XrmTools.Logging.Compatibility;
 using XrmTools.CodeGen.CustomApi;
+using XrmTools.OData;
 using XrmTools.WebApi;
 using XrmTools.WebApi.Entities;
 using XrmTools.Services;
@@ -135,6 +136,50 @@ public sealed class ExplorerTests
         Assert.Empty(provider.GetCommands(new AssemblyNode()));
         Assert.Empty(provider.GetCommands(new CustomApiParameterNode()));
     });
+
+    [Fact]
+    public void TableMenuOffersODataGenerationWhenTheEntitySetIsKnown() => OnSta(() =>
+    {
+        using var session = new CancellationTokenSource();
+        var table = new TableNode { LogicalName = "account", EntitySetName = "accounts", SessionToken = session.Token };
+        var provider = new TableODataCommandProvider(Mock.Of<ILogger<TableODataCommandProvider>>());
+        var menu = Assert.Single(provider.GetCommands(table));
+        Assert.Equal("Generate OData request", menu.Header);
+        Assert.Equal(new[] { "GET", "PATCH", "POST", "DELETE" }, menu.Children.Select(item => item.Header));
+        Assert.All(menu.Children, item => Assert.True(item.Command!.CanExecute(item.CommandParameter)));
+        session.Cancel();
+        Assert.All(menu.Children, item => Assert.False(item.Command!.CanExecute(item.CommandParameter)));
+        Assert.Empty(provider.GetCommands(new TableNode { LogicalName = "account" }));
+        Assert.Empty(provider.GetCommands(new TableColumnNode()));
+    });
+
+    [Theory]
+    [InlineData("GET", "/accounts?$top=10", "status == 200", false, false)]
+    [InlineData("PATCH", "/accounts({{rowId}})", "status == 204", true, true)]
+    [InlineData("POST", "/accounts", "status == 204", true, false)]
+    [InlineData("DELETE", "/accounts({{rowId}})", "status == 204", false, true)]
+    public void GeneratedTableDocumentParsesAsOneRequest(string method, string target, string assertion, bool hasJson, bool needsRowId)
+    {
+        var template = TableODataCommandProvider.CreateTemplate("accounts", method);
+        Assert.Equal($"accounts-{method.ToLowerInvariant()}.odata", template.FileName);
+        var document = ODataDocument.Parse(template.Content);
+        var request = Assert.Single(document.Requests);
+        Assert.Null(request.Error);
+        Assert.Equal(method, request.Method);
+        Assert.Equal(target, request.Target);
+        Assert.Equal(assertion, Assert.Single(request.Assertions).Expression);
+        Assert.Equal(hasJson ? "{}" : "", request.Body.Trim());
+        Assert.Equal(hasJson, request.Headers.Any(header => header is { Key: "Content-Type", Value: "application/json" }));
+        Assert.Equal(method == "PATCH", request.Headers.Any(header => header is { Key: "If-Match", Value: "*" }));
+        if (needsRowId)
+        {
+            var error = Assert.Throws<FormatException>(() => document.Resolve(request));
+            Assert.Contains("Undefined variable 'rowId'", error.Message);
+            const string rowId = "00000000-0000-0000-0000-000000000001";
+            document.Variables["rowId"] = rowId;
+            Assert.Equal($"/accounts({rowId})", document.Resolve(request).Target);
+        }
+    }
 
     [Fact]
     public void BuiltInRootsSeparatePackagesAndStandaloneAssemblies() => OnSta(() =>

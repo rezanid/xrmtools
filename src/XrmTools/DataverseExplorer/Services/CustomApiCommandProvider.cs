@@ -56,7 +56,7 @@ internal sealed class CustomApiCommandProvider : IExplorerCommandProvider
         try
         {
             var result = await _generator.GenerateAsync(target.ApiId, target.Language, target.CancellationToken);
-            await GeneratedCustomApiDocument.OpenAsync(result, "client", target.CancellationToken);
+            await GeneratedExplorerDocument.OpenAsync(result, "client", target.CancellationToken);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
