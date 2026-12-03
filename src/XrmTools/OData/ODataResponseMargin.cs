@@ -2,6 +2,9 @@
 namespace XrmTools.OData;
 
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Utilities;
 using Microsoft.VisualStudio.Imaging;
@@ -19,7 +22,9 @@ using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Data;
@@ -45,9 +50,10 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private readonly Border statusBadge = new() { CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 12, 0), Visibility = Visibility.Collapsed };
     private readonly TextBlock time = new() { Text = "--", FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock size = new() { Text = "--", FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Button cancel = new() { Content = "Cancel", IsEnabled = false, Margin = new Thickness(4) };
-    private readonly Button send = new() { Content = "Send at caret", Margin = new Thickness(4) };
-    private readonly Button runDocument = new() { Content = "Run Document", Margin = new Thickness(4) };
+    private readonly Button executeRequest = IconButton();
+    private readonly Button runDocument = IconButton();
+    private Guid? toolbarExecutionId;
+    private bool keyboardScopeAttached;
     private readonly DataGrid results = ResultTable();
     private readonly RowDefinition resultRow = new() { Height = new GridLength(0) };
     private readonly RowDefinition splitterRow = new() { Height = new GridLength(0) };
@@ -65,11 +71,15 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private Guid? trackedRequestId;
     private readonly TextBox body = ResponseText();
     private readonly DockPanel bodyPage = new();
-    private readonly Button saveBody = new() { Content = "Save full body", Visibility = Visibility.Collapsed };
+    private readonly Button saveTab = ExportButton(KnownMonikers.Save, "Save response tab");
+    private readonly Button saveAllBodies = ExportButton(KnownMonikers.SaveAll, "Save all available response bodies as ZIP");
+    private readonly TextBlock previewNotice = new() { Text = "Preview truncated. Use Save Body for the full response.",
+        Margin = new Thickness(6), Visibility = Visibility.Collapsed };
+    private bool saving;
     private IWpfTextViewHost? jsonHost;
-    private ODataStoredBody? displayedBody;
     private readonly DataGrid headers = ResponseHeaders();
     private readonly TextBox requestInfo = ResponseText();
+    private ScrollViewer rawScroll = null!;
     private readonly TextBox assertionInfo = ResponseText();
     private readonly TextBlock assertionSummary = new() { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly RadioButton[] responseTabs = new RadioButton[4];
@@ -140,11 +150,12 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         };
         Children.Add(resize);
         var toolbar = new DockPanel();
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        var refresh = new Button { Content = "Refresh environment", Margin = new Thickness(4) };
-        actions.Children.Add(send);
+        var actions = new WrapPanel { Orientation = Orientation.Horizontal };
+        var refresh = IconButton();
+        SetIconButtonAction(refresh, KnownMonikers.Refresh, "Refresh environment");
+        UpdateRunButtons();
+        actions.Children.Add(executeRequest);
         actions.Children.Add(runDocument);
-        actions.Children.Add(cancel);
         actions.Children.Add(refresh);
         DockPanel.SetDock(actions, Dock.Right);
         toolbar.Children.Add(actions);
@@ -158,8 +169,13 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         metrics.Children.Add(Metric("Time: ", time));
         metrics.Children.Add(Metric("Size: ", size));
         metrics.Children.Add(assertionSummary);
+        var summaryRow = new DockPanel();
+        saveAllBodies.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(saveAllBodies, Dock.Right);
+        summaryRow.Children.Add(saveAllBodies);
+        summaryRow.Children.Add(metrics);
         var metricsBorder = new Border { Padding = new Thickness(10, 6, 10, 6),
-            BorderThickness = new Thickness(0, 0, 0, 1), Child = metrics };
+            BorderThickness = new Thickness(0, 0, 0, 1), Child = summaryRow };
         metricsBorder.SetResourceReference(BackgroundProperty, EnvironmentColors.CommandBarGradientBrushKey);
         metricsBorder.SetResourceReference(Border.BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
         summary.Children.Add(metricsBorder);
@@ -204,15 +220,22 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         var tabBar = new StackPanel { Orientation = Orientation.Horizontal };
         KeyboardNavigation.SetTabNavigation(tabBar, KeyboardNavigationMode.Once);
         KeyboardNavigation.SetDirectionalNavigation(tabBar, KeyboardNavigationMode.Contained);
-        var tabBorder = new Border { Padding = new Thickness(10, 8, 10, 0), Child = tabBar };
+        var tabRow = new DockPanel();
+        saveTab.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(saveTab, Dock.Right);
+        tabRow.Children.Add(saveTab);
+        tabRow.Children.Add(tabBar);
+        var tabBorder = new Border { Padding = new Thickness(10, 8, 10, 0), Child = tabRow };
         tabBorder.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         response.Children.Add(tabBorder);
         var content = new Grid { Margin = new Thickness(1) };
-        DockPanel.SetDock(saveBody, Dock.Top);
-        saveBody.Click += SaveBody;
-        bodyPage.Children.Add(saveBody);
+        DockPanel.SetDock(previewNotice, Dock.Top);
+        saveTab.Click += async (_, _) => await ExportAsync(archive: false);
+        saveAllBodies.Click += async (_, _) => await ExportAsync(archive: true);
+        bodyPage.Children.Add(previewNotice);
         bodyPage.Children.Add(ResponseScroll(body));
-        var pages = new FrameworkElement[] { bodyPage, headers, ResponseScroll(requestInfo), ResponseScroll(assertionInfo) };
+        rawScroll = ResponseScroll(requestInfo);
+        var pages = new FrameworkElement[] { bodyPage, headers, rawScroll, ResponseScroll(assertionInfo) };
         var names = new[] { "Body", "Headers", "Raw", "Assertions" };
         for (int i = 0; i < names.Length; i++)
         {
@@ -223,6 +246,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             {
                 for (int page = 0; page < pages.Length; page++)
                     pages[page].Visibility = page == index ? Visibility.Visible : Visibility.Collapsed;
+                UpdateExportButtons();
             };
             tab.KeyDown += (_, e) =>
             {
@@ -284,25 +308,36 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             DockPanel.SetDock(actions, right ? Dock.Top : Dock.Right);
         });
         ContextMenu = LayoutMenu(() => Placement.IsRight, () => Placement.CanSwitch, Placement.Toggle);
-        cancel.Click += (_, _) => Cancel(ActiveRequestId);
-        runDocument.Click += (_, _) => RunDocument();
+        runDocument.Click += (_, _) => RunOrCancel(document: true);
         refresh.Click += (_, _) => RefreshEnvironment();
-        send.Click += (_, _) =>
-        {
-            ThreadHelper.ThrowIfNotOnUIThread();
-            var document = ODataDocument.Parse(view.TextSnapshot.GetText());
-            int line = view.Caret.Position.BufferPosition.GetContainingLine().LineNumber;
-            var request = document.FindRequestAtLine(line);
-            if (request != null) Send(document, request);
-            else ShowError("Error", "No request found. Start with GET /WhoAmI.");
-        };
+        executeRequest.Click += (_, _) => RunOrCancel(document: false);
         view.GotAggregateFocus += OnViewFocus;
+        AttachKeyboardScope();
         view.Closed += Closed;
         session.VariablesChanged += VariablesChanged;
         DataverseEnvironmentProvider.EnvironmentChanged += EnvironmentChanged;
         GeneralOptions.Saved += OptionsSaved;
         if (coordinator.Result != null) UpdateExecution();
         RefreshEnvironment();
+    }
+
+    private void RunOrCancel(bool document)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (toolbarExecutionId is Guid id) Cancel(id);
+        else if (document) RunDocument();
+        else ExecuteRequestAtCaret();
+    }
+
+    internal void ExecuteRequestAtCaret()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (disposed || coordinator.IsExecuting) return;
+        var document = ODataDocument.Parse(view.TextSnapshot.GetText());
+        int line = view.Caret.Position.BufferPosition.GetContainingLine().LineNumber;
+        var request = document.FindRequestAtLine(line);
+        if (request != null) Send(document, request);
+        else ShowError("Error", "No request found. Start with GET /WhoAmI.");
     }
 
     public void Send(ODataDocument document, ODataRequest request)
@@ -338,7 +373,10 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         var dialog = new ODataRunConfirmation(captured, document.Requests.Count, writeList);
         if (dialog.ShowModal() != true) return;
         if (coordinator.TryStartDocument(document, captured) && coordinator.Result is ODataExecutionResult result)
+        {
             session.SetRunNavigation(result, sourceSnapshot);
+            UpdateRunButtons();
+        }
     }
 
     private bool TrySnapshot(out DataverseEnvironment environment, out ODataDocument document)
@@ -416,10 +454,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
                 ? view.TextSnapshot.CreateTrackingPoint(view.TextSnapshot.GetLineFromLineNumber(line).Start.Position, PointTrackingMode.Positive) : null;
         }
         if (!coordinator.IsExecuting) { activeRequestPosition = null; trackedRequestId = null; }
-        send.IsEnabled = !coordinator.IsExecuting;
-        runDocument.IsEnabled = !coordinator.IsExecuting;
-        cancel.IsEnabled = coordinator.IsExecuting;
-        cancel.Content = result.IsDocument ? "Cancel Run" : "Cancel";
+        UpdateRunButtons();
         bool showingTable = results.Visibility == Visibility.Visible;
         if (result.IsDocument != showingTable)
         {
@@ -448,6 +483,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             updatingResults = false;
         }
         ShowSelectedResult();
+        UpdateExportButtons();
         ExecutionStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -465,6 +501,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         renderedBodyAvailable = row.BodyAvailable;
         renderedState = row.State;
         renderedMessage = row.Message;
+        UpdateExportButtons();
         bool hasAssertions = response != null && (response.Assertions.Count != 0 || response.AssertionResultsEvicted);
         responseTabs[3].Visibility = hasAssertions ? Visibility.Visible : Visibility.Collapsed;
         if (!hasAssertions && responseTabs[3].IsChecked == true) responseTabs[0].IsChecked = true;
@@ -488,6 +525,8 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
                 ? new KeyValuePair<string, string>(line.Substring(0, colon), line.Substring(colon + 1).Trim())
                 : new KeyValuePair<string, string>(line, "")).ToArray();
         requestInfo.Text = row.BodyAvailable ? response.Raw : "The raw response is no longer available (retention limit reached).";
+        SetPreviewWrapping(requestInfo, rawScroll, row.BodyAvailable &&
+            (response.StoredBody != null || response.Raw.Length > ODataTransport.PreviewLimit));
         if (!row.BodyAvailable) { SetBody("The response body is no longer available (retention limit reached).", false, null); return; }
         string preview = response.IsJson && response.StoredBody == null ? PrettyPrint(response.Body) : response.Body;
         SetBody(preview.Length <= ODataTransport.PreviewLimit ? preview : response.Body, response.IsJson, response.StoredBody);
@@ -658,7 +697,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         menu.Items.Add(move);
         menu.Opened += (_, _) =>
         {
-            move.Header = isRight() ? "Move response below document" : "Move response to side";
+            move.Header = isRight() ? "Move to bottom" : "Move to right";
             move.IsEnabled = canSwitch();
         };
         move.Click += (_, _) => toggle();
@@ -679,6 +718,12 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
+
+    private static void SetPreviewWrapping(TextBox text, ScrollViewer scroll, bool wrap)
+    {
+        text.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        scroll.HorizontalScrollBarVisibility = wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+    }
 
     internal static DataGrid ResponseHeaders()
     {
@@ -718,6 +763,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private void ShowError(string label, string message)
     {
         renderedRow = null;
+        UpdateExportButtons();
         assertionSummary.Text = "";
         assertionInfo.Text = "";
         responseTabs[3].Visibility = Visibility.Collapsed;
@@ -729,9 +775,28 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         status.Visibility = Visibility.Visible;
         headers.ItemsSource = null;
         SetBody(message, false, null);
+        SetPreviewWrapping(requestInfo, rawScroll, false);
         requestInfo.Text = "=== " + label.ToUpperInvariant() + " ===" + Environment.NewLine + message;
     }
-    private void OnViewFocus(object sender, EventArgs e) => RefreshEnvironment();
+    private void OnViewFocus(object sender, EventArgs e)
+    {
+        AttachKeyboardScope();
+        RefreshEnvironment();
+    }
+
+    private void AttachKeyboardScope()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (keyboardScopeAttached ||
+            !view.Properties.TryGetProperty(typeof(IVsTextView), out IVsTextView adapter) ||
+            adapter is not IVsTextViewEx textView || ErrorHandler.Failed(textView.GetWindowFrame(out var frameObject)) ||
+            frameObject is not IVsWindowFrame frame)
+            return;
+
+        // Add an editor-local table to the standard document frame.
+        var scope = PackageGuids.ODataKeyboardScope;
+        keyboardScopeAttached = ErrorHandler.Succeeded(frame.SetGuidProperty((int)__VSFPROPID.VSFPROPID_InheritKeyBindings, ref scope));
+    }
     private void VariablesChanged(object? sender, EventArgs e)
     {
         tasks.RunAsync(async () =>
@@ -751,10 +816,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private void SetBody(string text, bool json, ODataStoredBody? stored)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        displayedBody?.Release();
-        displayedBody = stored?.Retain();
-        saveBody.Visibility = stored != null ? Visibility.Visible : Visibility.Collapsed;
-        saveBody.Content = "Preview truncated · Save full body";
+        previewNotice.Visibility = stored != null ? Visibility.Visible : Visibility.Collapsed;
         if (bodyPage.Children.Count > 1) bodyPage.Children.RemoveAt(1);
         jsonHost?.Close();
         jsonHost = null;
@@ -768,13 +830,17 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             var factory = services.GetService<ITextEditorFactoryService>();
             var roles = factory.CreateTextViewRoleSet(PredefinedTextViewRoles.Analyzable, PredefinedTextViewRoles.Interactive);
             jsonHost = factory.CreateTextViewHost(factory.CreateTextView(buffer, roles), setFocus: false);
+            if (stored != null)
+                jsonHost.TextView.Options.SetOptionValue(DefaultTextViewOptions.WordWrapStyleId, WordWrapStyles.WordWrap);
             EnableJsonCopy(jsonHost.TextView, services.GetService<IEditorOperationsFactoryService>());
             bodyPage.Children.Add(jsonHost.HostControl);
         }
         else
         {
             body.Text = text;
-            bodyPage.Children.Add(ResponseScroll(body));
+            var scroll = ResponseScroll(body);
+            SetPreviewWrapping(body, scroll, stored != null);
+            bodyPage.Children.Add(scroll);
         }
     }
 
@@ -815,23 +881,99 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         };
     }
 
-    private async void SaveBody(object sender, RoutedEventArgs args)
+    private void UpdateRunButtons()
     {
-        var dialog = new SaveFileDialog { FileName = "response", Filter = "All files (*.*)|*.*" };
-        if (displayedBody == null || dialog.ShowDialog() != true || displayedBody == null) return;
-        await SaveBodyAsync(displayedBody, dialog.FileName, message => disposed ? System.Threading.Tasks.Task.CompletedTask :
-            Community.VisualStudio.Toolkit.VS.MessageBox.ShowErrorAsync("Save response body", message));
+        // A Stop click targets the execution shown on the toolbar, even if it just finished.
+        toolbarExecutionId = coordinator.ActiveId;
+        bool executing = toolbarExecutionId.HasValue;
+        bool runningDocument = executing && coordinator.Result?.IsDocument == true;
+        bool executingRequest = executing && !runningDocument;
+
+        if (executingRequest) SetIconButtonAction(executeRequest, KnownMonikers.Stop, "Cancel request");
+        else SetIconButtonAction(executeRequest, KnownMonikers.Play, "Execute request", "Ctrl+Shift+E");
+        executeRequest.IsEnabled = !runningDocument;
+
+        if (runningDocument) SetIconButtonAction(runDocument, KnownMonikers.Stop, "Cancel document run");
+        else SetIconButtonAction(runDocument, KnownMonikers.RunAll, "Run document");
+        runDocument.IsEnabled = !executingRequest;
     }
 
-    internal static async System.Threading.Tasks.Task SaveBodyAsync(ODataStoredBody storedBody, string fileName, Func<string, System.Threading.Tasks.Task> reportError)
+    private static Button IconButton()
     {
+        var image = new CrispImage { Width = 16, Height = 16 };
+        var button = new Button
+        {
+            Content = image,
+            Kind = ButtonKind.Subtle,
+            Width = 28, MinWidth = 0, Padding = new Thickness(4), Margin = new Thickness(2, 0, 0, 0)
+        };
+        button.IsEnabledChanged += (_, e) => image.Grayscale = !(bool)e.NewValue;
+        return button;
+    }
+
+    private static void SetIconButtonAction(Button button, ImageMoniker moniker, string label, string? shortcut = null)
+    {
+        ((CrispImage)button.Content).Moniker = moniker;
+        button.ToolTip = shortcut == null ? label : $"{label} ({shortcut})";
+        AutomationProperties.SetName(button, label);
+    }
+
+    private static Button ExportButton(ImageMoniker moniker, string label)
+    {
+        var button = IconButton();
+        SetIconButtonAction(button, moniker, label);
+        button.IsEnabled = false;
+        return button;
+    }
+
+    private void UpdateExportButtons()
+    {
+        int tab = Array.FindIndex(responseTabs, item => item?.IsChecked == true);
+        string label = tab >= 0 ? $"Save {responseTabs[tab].Content}" : "Save response tab";
+        saveTab.ToolTip = label;
+        AutomationProperties.SetName(saveTab, label);
+        saveTab.IsEnabled = !saving && tab >= 0 && renderedRow is { BodyAvailable: true, Response: not null };
+        int executed = displayedResult?.Rows.Count(row => row.Response != null) ?? 0;
+        saveAllBodies.Visibility = executed > 1 ? Visibility.Visible : Visibility.Collapsed;
+        saveAllBodies.IsEnabled = !saving && !coordinator.IsExecuting && executed > 1 &&
+            displayedResult!.Rows.Any(row => row.BodyAvailable);
+    }
+
+    private async Task ExportAsync(bool archive)
+    {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        var result = displayedResult;
+        int tab = Array.FindIndex(responseTabs, item => item?.IsChecked == true);
+        if (saving || disposed || result == null || (archive ? !saveAllBodies.IsEnabled : tab < 0 || !saveTab.IsEnabled)) return;
+        string documentName = view.TextBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument doc)
+            ? Path.GetFileNameWithoutExtension(doc.FilePath) ?? "" : "";
+        var files = coordinator.CaptureExports(result, archive ? null : renderedRow, archive ? ODataExportTab.Body : (ODataExportTab)tab);
+        if (files.Length == 0) return;
+        int unavailable = archive ? result.Rows.Count(row => row.Response != null) - files.Length : 0;
+        saving = true;
+        UpdateExportButtons();
         try
         {
-            using var input = storedBody.Open();
-            using var output = new FileStream(fileName, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
-            await input.CopyToAsync(output);
+            string name = archive ? ODataResponseExport.SafeName(documentName, "odata", 0) + "-responses.zip" : files[0].FileName;
+            string extension = Path.GetExtension(name);
+            var dialog = new SaveFileDialog { FileName = name, DefaultExt = extension, AddExtension = true,
+                Filter = $"*{extension}|*{extension}|All files (*.*)|*.*" };
+            if (dialog.ShowDialog() != true) return;
+            await ODataResponseExport.SaveAsync(dialog.FileName, files, archive);
+            if (!disposed && unavailable > 0)
+                await Community.VisualStudio.Toolkit.VS.MessageBox.ShowWarningAsync("Save response bodies",
+                    $"{unavailable} response bodies were no longer available and were omitted from the ZIP.");
         }
-        catch (Exception ex) { await reportError("Could not save the response: " + ex.Message); }
+        catch (Exception ex)
+        {
+            if (!disposed) await Community.VisualStudio.Toolkit.VS.MessageBox.ShowErrorAsync("Save response", ex.Message);
+        }
+        finally
+        {
+            foreach (var file in files) file.Dispose();
+            saving = false;
+            if (!disposed) UpdateExportButtons();
+        }
     }
     public FrameworkElement VisualElement => this;
     public double MarginSize => Visibility == Visibility.Collapsed ? 0 : IsRightLayout ? ActualWidth : ActualHeight;
@@ -842,7 +984,6 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         if (disposed) return;
         disposed = true;
         jsonHost?.Close();
-        displayedBody?.Release();
         coordinator.Changed -= CoordinatorChanged;
         session.VariablesChanged -= VariablesChanged;
         configurationNoticeRevision++;

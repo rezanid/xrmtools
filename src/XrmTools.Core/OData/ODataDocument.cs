@@ -11,11 +11,21 @@ using System.Threading;
 
 internal sealed class ODataUndefinedVariableException(string message) : FormatException(message);
 
+internal readonly struct ODataTargetPart(int line, int column, int offset, int length, int trailingWhitespace = 0)
+{
+    public int Line { get; } = line;
+    public int Column { get; } = column;
+    public int Offset { get; } = offset;
+    public int Length { get; } = length;
+    public int TrailingWhitespace { get; } = trailingWhitespace;
+}
+
 internal sealed class ODataRequest
 {
     public int Line { get; set; }
     public int StartLine { get; set; }
     public int EndLine { get; set; }
+    public int? BodyStartLine { get; set; }
     public string Name { get; set; } = "";
     public string RequestName { get; set; } = "";
     public string Method { get; set; } = "GET";
@@ -54,12 +64,15 @@ internal sealed class ODataDocument
 
     public static ODataDocument Parse(string text, Action<int, int, string>? scanReferences = null,
         Action<int, int, string>? duplicateName = null, Action<int, int, string, bool>? declaration = null,
-        Action<int, int, int, string>? guardError = null, Action<int, int, int, string>? assertionError = null)
+        Action<int, int, int, string>? guardError = null, Action<int, int, int, string>? assertionError = null,
+        Action<int, int, int, string>? syntaxError = null,
+        Action<int, string, string, ODataTargetPart[]>? requestTarget = null)
     {
         var document = new ODataDocument();
         var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         ODataRequest? request = null;
         bool body = false;
+        bool allowsBodyComments = true;
         var bodyLines = new List<string>();
         var executableLines = new List<string>();
         var guards = new List<ODataGuard>();
@@ -79,6 +92,7 @@ internal sealed class ODataDocument
             }
             request = null;
             body = false;
+            allowsBodyComments = true;
             bodyLines.Clear();
             executableLines.Clear();
         }
@@ -123,8 +137,12 @@ internal sealed class ODataDocument
         {
             var line = lines[i];
             var trimmed = line.Trim();
-            int indentation = scanReferences == null && duplicateName == null && declaration == null && guardError == null && assertionError == null
-                ? 0 : line.IndexOf(trimmed, StringComparison.Ordinal);
+            int indentation = line.Length - line.AsSpan().TrimStart().Length;
+            string ReportSyntaxError(string message)
+            {
+                syntaxError?.Invoke(i, indentation, trimmed.Length, message);
+                return $"Line {i + 1}: {message}";
+            }
             if (ODataSyntax.IsHeading(trimmed))
             {
                 Finish(i);
@@ -154,7 +172,7 @@ internal sealed class ODataDocument
                     else if (ODataSyntax.IsNameDirective(comment))
                     {
                         var matchName = Regex.Match(comment, @"^@name\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", RegexOptions.CultureInvariant);
-                        if (!matchName.Success) document.Errors.Add($"Line {i + 1}: expected # @name identifier (letters, digits, underscores; starting with a letter or underscore).");
+                        if (!matchName.Success) document.Errors.Add(ReportSyntaxError("expected # @name identifier (letters, digits, underscores; starting with a letter or underscore)."));
                         else if (requestName.Length != 0)
                         {
                             document.Errors.Add($"Line {i + 1}: only one @name is allowed per request.");
@@ -180,7 +198,7 @@ internal sealed class ODataDocument
                 {
                     var equals = trimmed.IndexOf('=');
                     var key = equals > 1 ? trimmed.Substring(1, equals - 1).Trim() : "";
-                    if (!Regex.IsMatch(key, @"^[A-Za-z_][A-Za-z0-9_]*$")) document.Errors.Add($"Line {i + 1}: expected @name = value.");
+                    if (!Regex.IsMatch(key, @"^[A-Za-z_][A-Za-z0-9_]*$")) document.Errors.Add(ReportSyntaxError("expected @name = value."));
                     else
                     {
                         document.Variables[key] = trimmed.Substring(equals + 1).Trim();
@@ -207,31 +225,93 @@ internal sealed class ODataDocument
                 requestName = "";
                 executableLines.Add(line);
                 document.Requests.Add(request);
-                if (!match.Success) request.Error = $"Line {i + 1}: expected METHOD URL. Supported methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS.";
+                if (!match.Success) request.Error = ReportSyntaxError("expected METHOD URL. Supported methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS.");
                 else
                 {
                     request.Method = match.Groups[1].Value;
                     request.Target = match.Groups[2].Value;
-                    scanReferences?.Invoke(i, indentation + match.Groups[2].Index, request.Target);
+                    int column = indentation + match.Groups[2].Index;
+                    List<ODataTargetPart>? parts = requestTarget is null ? null :
+                        [new(i, column, 0, request.Target.Length,
+                            match.Groups[3].Success ? 0 : line.Length - column - request.Target.Length)];
+                    scanReferences?.Invoke(i, column, request.Target);
                     if (match.Groups[3].Success && match.Groups[3].Value != "1.1")
-                        request.Error = $"Line {i + 1}: only HTTP/1.1 is supported.";
+                        request.Error = ReportSyntaxError("only HTTP/1.1 is supported.");
+                    if (request.Method == "GET")
+                    {
+                        StringBuilder? combined = null;
+                        bool hasQuery = ODataSyntax.HasTargetQuery(request.Target);
+                        int queryIndentation = indentation;
+                        string previous = request.Target;
+                        while (i + 1 < lines.Length)
+                        {
+                            string next = lines[i + 1];
+                            string option = next.Trim();
+                            if (!ODataSyntax.IsHeading(option) && ODataSyntax.IsComment(option))
+                            {
+                                i++;
+                                continue;
+                            }
+                            int nextColumn = next.Length - next.AsSpan().TrimStart().Length;
+                            if (!ODataSyntax.TryContinueTarget(previous, option, nextColumn, queryIndentation,
+                                hasQuery, out bool startsOption, out bool separate)) break;
+                            i++;
+                            combined ??= new StringBuilder(request.Target);
+                            if (separate) combined.Append(' ');
+                            parts?.Add(new(i, nextColumn, combined.Length, option.Length, next.Length - nextColumn - option.Length));
+                            scanReferences?.Invoke(i, nextColumn, option);
+                            combined.Append(option);
+                            executableLines.Add(next);
+                            hasQuery = true;
+                            if (startsOption) queryIndentation = nextColumn;
+                            previous = option;
+                        }
+                        if (combined is not null) request.Target = combined.ToString();
+                    }
+                    if (parts is not null) requestTarget!.Invoke(request.Line, request.Method, request.Target, parts.ToArray());
                 }
                 continue;
             }
-            if (body) { bodyLines.Add(line); executableLines.Add(line); scanReferences?.Invoke(i, 0, line); continue; }
-            if (trimmed.Length == 0) { body = true; executableLines.Add(line); continue; }
+            if (body)
+            {
+                if (allowsBodyComments && ODataSyntax.IsLineComment(trimmed))
+                    bodyLines.Add(""); // Preserve document line positions for body completions and diagnostics.
+                else
+                {
+                    bodyLines.Add(line);
+                    executableLines.Add(line);
+                    scanReferences?.Invoke(i, 0, line);
+                }
+                continue;
+            }
+            if (trimmed.Length == 0)
+            {
+                body = true;
+                request.BodyStartLine = i + 1;
+                executableLines.Add(line);
+                continue;
+            }
             if (ODataSyntax.IsComment(trimmed)) continue;
             executableLines.Add(line);
             int colon = line.IndexOf(':');
-            if (colon <= 0) request.Error = $"Line {i + 1}: expected a header, blank line before a body, or ### before another request.";
+            if (colon <= 0) request.Error = ReportSyntaxError("expected a header, blank line before a body, or ### before another request.");
             else
             {
-                request.Headers.Add(new(line.Substring(0, colon).Trim(), line.Substring(colon + 1).Trim()));
+                string header = line.Substring(0, colon).Trim();
+                string value = line.Substring(colon + 1).Trim();
+                request.Headers.Add(new(header, value));
+                if (header.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                    allowsBodyComments = ODataSyntax.IsJsonMediaType(value);
                 scanReferences?.Invoke(i, colon + 1, line.Substring(colon + 1));
             }
         }
         Finish(lines.Length);
-        if (requestName.Length != 0) document.Errors.Add("@name must precede a request.");
+        if (requestName.Length != 0)
+        {
+            const string message = "@name must precede a request.";
+            document.Errors.Add(message);
+            syntaxError?.Invoke(nameLine, nameColumn, requestName.Length, message);
+        }
         DiscardGuards();
         DiscardAssertions();
         return document;
@@ -398,7 +478,7 @@ internal sealed class ODataDocument
                 {
                     string key = match.Groups[1].Value.Trim();
                     if (!visited.Add(key) || key.Contains(".response") || ODataBuiltInVariables.All.ContainsKey(key)) continue;
-                    if (EffectiveVariables.TryGetValue(key, out string value))
+                    if (EffectiveVariables.TryGetValue(key, out var value))
                     {
                         used[key] = value;
                         pending.Push(value);

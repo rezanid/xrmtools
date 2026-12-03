@@ -2,6 +2,8 @@
 namespace XrmTools.OData;
 
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion;
+using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion.Data;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Tagging;
@@ -10,15 +12,18 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Threading;
 using Hyperlink = XrmTools.Shell.Controls.Hyperlink;
 
 internal static class ODataContentType
 {
     public const string Name = "XrmTools.OData";
-    [Export, Name(Name), BaseDefinition("code++")]
+    [Export, Name(Name),
+     BaseDefinition(Microsoft.VisualStudio.LanguageServer.Client.CodeRemoteContentDefinition.CodeRemoteBaseTypeName)]
     internal static readonly ContentTypeDefinition Definition = null!;
     [Export, FileExtension(".odata"), ContentType(Name)]
     internal static readonly FileExtensionToContentTypeDefinition Extension = null!;
@@ -30,16 +35,12 @@ internal static class ODataContentType
 internal sealed class ODataEditorOptions : IWpfTextViewCreationListener
 {
     [Import] private ITextDocumentFactoryService DocumentFactory { get; set; } = null!;
+    [Import] private IAsyncCompletionBroker CompletionBroker { get; set; } = null!;
 
     public void TextViewCreated(IWpfTextView textView)
     {
         textView.Options.SetOptionValue(DefaultTextViewOptions.ShowErrorSquigglesId, true);
-
-        // This option belongs to Visual Studio's generic word completion provider.
-        // Apply it only to this view and only when the provider is installed.
-        const string wordSuggestions = "WordBasedSuggestions";
-        if (textView.Options.IsOptionDefined(wordSuggestions, localScopeOnly: false))
-            textView.Options.SetOptionValue(wordSuggestions, false);
+        EnableQueryValueCompletion(textView);
 
         string? filePath = DocumentFactory.TryGetTextDocument(textView.TextBuffer, out var document)
             ? document.FilePath : null;
@@ -63,6 +64,67 @@ internal sealed class ODataEditorOptions : IWpfTextViewCreationListener
         {
             waitingForDocument = true;
             DocumentFactory.TextDocumentCreated += DocumentCreated;
+        }
+    }
+
+    private void EnableQueryValueCompletion(IWpfTextView view)
+    {
+        TextContentChangedEventArgs? latestEdit = null;
+        view.TextBuffer.Changed += Changed;
+        CompletionBroker.CompletionTriggered += Triggered;
+        view.Closed += Closed;
+
+        void Changed(object sender, TextContentChangedEventArgs args) => latestEdit = args;
+
+        void Triggered(object sender, CompletionTriggeredEventArgs args)
+        {
+            if (args.TextView != view) return;
+            var completion = args.CompletionSession;
+            completion.ItemCommitted += Committed;
+            completion.Dismissed += Dismissed;
+
+            void Dismissed(object dismissedSender, EventArgs dismissedArgs)
+            {
+                completion.ItemCommitted -= Committed;
+                completion.Dismissed -= Dismissed;
+            }
+        }
+
+        void Committed(object sender, CompletionItemEventArgs args)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            string option = args.Item.DisplayText;
+            if (option is not ("$filter" or "$select" or "$expand") ||
+                latestEdit is not { } edit || edit.After != view.TextSnapshot) return;
+
+            foreach (var change in edit.Changes)
+            {
+                int start = change.NewEnd - option.Length - 1;
+                if (start < 0 || !change.NewText.EndsWith("=", StringComparison.Ordinal) ||
+                    !edit.After.GetText(start, option.Length).Equals(option, StringComparison.Ordinal)) continue;
+                var location = new SnapshotPoint(edit.After, change.NewEnd);
+                var line = location.GetContainingLine();
+                var rest = edit.After.GetText(location.Position, line.End.Position - location.Position).TrimStart();
+                if (rest.Length != 0 && rest[0] is not ('&' or ';' or ')')) continue;
+
+                // The completion commit moves the caret and closes its popup before we open the value list.
+                view.VisualElement.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    if (view.IsClosed || !view.HasAggregateFocus || view.Caret.Position.BufferPosition != location ||
+                        CompletionBroker.IsCompletionActive(view)) return;
+                    var trigger = new CompletionTrigger(CompletionTriggerReason.Insertion, edit.Before, '=');
+                    CompletionBroker.TriggerCompletion(view, trigger, location, CancellationToken.None)?
+                        .OpenOrUpdate(trigger, location, CancellationToken.None);
+                }));
+                return;
+            }
+        }
+
+        void Closed(object sender, EventArgs args)
+        {
+            view.TextBuffer.Changed -= Changed;
+            CompletionBroker.CompletionTriggered -= Triggered;
+            view.Closed -= Closed;
         }
     }
 }

@@ -13,6 +13,8 @@ using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
+internal readonly record struct ODataResponseCompletion(string Text, string Type);
+
 internal sealed class ODataCapturedResponse : IDisposable
 {
     private IReadOnlyDictionary<string, string> headers = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
@@ -21,9 +23,9 @@ internal sealed class ODataCapturedResponse : IDisposable
     public long ContentByteLength { get; set; }
     public TextReader OpenBody() => StoredBody?.OpenText() ?? new StringReader(Body);
     public void Dispose() => StoredBody?.Release();
-    private readonly Dictionary<string, string[]> completion = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ODataResponseCompletion[]> completion = new(StringComparer.Ordinal);
 
-    public string[] GetBodyCompletion(string path, CancellationToken token)
+    public ODataResponseCompletion[] GetBodyCompletion(string path, CancellationToken token)
     {
         lock (completion)
             if (completion.TryGetValue(path, out var cached)) return cached;
@@ -479,9 +481,10 @@ internal static class ODataResponseReferences
         return found;
     }
 
-    internal static string[] DescribePath(ODataCapturedResponse capture, string path, CancellationToken token)
+    internal static ODataResponseCompletion[] DescribePath(ODataCapturedResponse capture, string path, CancellationToken token)
     {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+        var indices = new List<string>(8);
         bool array = false;
         try
         {
@@ -494,13 +497,33 @@ internal static class ODataResponseReferences
                 token.ThrowIfCancellationRequested();
                 if (depth == steps.Count)
                 {
-                    if (reader.TokenType == JsonToken.StartArray) array = true;
+                    if (reader.TokenType == JsonToken.StartArray)
+                    {
+                        array = true;
+                        int arrayIndex = 0;
+                        while (arrayIndex < 8 && reader.Read() && reader.TokenType != JsonToken.EndArray)
+                        {
+                            if (reader.TokenType == JsonToken.Comment) continue;
+                            string type = CompletionType(reader.TokenType);
+                            if (arrayIndex == indices.Count) indices.Add(type);
+                            else if (indices[arrayIndex] != type) indices[arrayIndex] = "Mixed types";
+                            arrayIndex++;
+                            reader.Skip();
+                        }
+                        return;
+                    }
                     if (reader.TokenType != JsonToken.StartObject) return;
                     while (keys.Count < 128 && reader.Read() && reader.TokenType == JsonToken.PropertyName)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (reader.Value is string property && property.Length <= 256 && !property.Any(c => char.IsControl(c) || c is '{' or '}'))
-                            keys.Add(property);
+                        var property = reader.Value as string;
+                        if (!reader.Read()) return;
+                        if (property is { Length: <= 256 } && !property.Any(c => char.IsControl(c) || c is '{' or '}'))
+                        {
+                            string type = CompletionType(reader.TokenType);
+                            if (!keys.TryGetValue(property, out var previous)) keys.Add(property, type);
+                            else if (previous != type) keys[property] = "Mixed types";
+                        }
                         reader.Skip();
                     }
                     return;
@@ -531,11 +554,25 @@ internal static class ODataResponseReferences
         catch (JsonException) { }
         catch (FormatException) { }
         catch (IOException) { }
-        return keys.OrderBy(key => key, StringComparer.Ordinal)
-            .Select(key => Identifier.Match(key) is { Success: true } match && match.Length == key.Length
-                ? "." + key : "['" + key.Replace("\\", "\\\\").Replace("'", "\\'") + "']")
-            .Concat(array ? new[] { "[0]", "[*]" } : Array.Empty<string>()).ToArray();
+        return keys.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new ODataResponseCompletion(
+                Identifier.Match(pair.Key) is { Success: true } match && match.Length == pair.Key.Length
+                    ? "." + pair.Key : "['" + pair.Key.Replace("\\", "\\\\").Replace("'", "\\'") + "']", pair.Value))
+            .Concat(indices.Select((type, index) => new ODataResponseCompletion(
+                "[" + index.ToString(CultureInfo.InvariantCulture) + "]", type)))
+            .Concat(array ? new[] { new ODataResponseCompletion("[*]", "All array items") } : Array.Empty<ODataResponseCompletion>()).ToArray();
     }
+
+    private static string CompletionType(JsonToken token) => token switch
+    {
+        JsonToken.StartObject => "Object",
+        JsonToken.StartArray => "Array",
+        JsonToken.Integer or JsonToken.Float => "Number",
+        JsonToken.Boolean => "Boolean",
+        JsonToken.Null => "Null",
+        JsonToken.String or JsonToken.Date => "String",
+        _ => "Value"
+    };
 
     // Encodes numbers as strings before Json.NET can round them; ordinary strings are tagged separately.
     private sealed class GuardNumberTextReader(TextReader inner, CancellationToken token) : TextReader

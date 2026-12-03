@@ -1,6 +1,6 @@
 # Xrm Tools CLI
 
-`xrmtools` saves named Dataverse environments, signs in with Microsoft Entra, and runs the read-only Web API `WhoAmI` function.
+`xrmtools` manages Dataverse connections and hosts the OData language server.
 
 ## Build and run
 
@@ -12,7 +12,7 @@ dotnet Tests/bin/Release/net11.0/XrmTools.Cli.Tests.dll
 dotnet run --project Cli -c Release --no-build -- --help
 ```
 
-The CLI ships inside the Windows VSIX under `cli/`. This path is intended for the out-of-process editor host. The VSIX still uses its existing editor implementation until the LSP integration is added. It is a framework-dependent payload and requires the .NET 11 runtime on the host. Locate the installed extension directory and run `dotnet <extension-directory>/cli/xrmtools.dll --help`. To verify a local publish payload without installing the VSIX, run:
+The CLI ships inside the Windows VSIX under `cli/`. This framework-dependent payload requires the .NET 11 runtime. Locate the installed extension directory and run `dotnet <extension-directory>/cli/xrmtools.dll --help`. To verify a local publish payload without installing the VSIX, run:
 
 ```powershell
 dotnet publish Cli/XrmTools.Cli.csproj -c Release --no-self-contained -p:UseAppHost=false -o out/payload
@@ -98,14 +98,31 @@ URL-only profiles use user sign-in. To use both a user account and an applicatio
 | `xrmtools env login [--environment <name>] [--method <method>]` | Sign in to the specified or current user profile. Methods are `browser`, `device-code`, and `wam`. Omit the option to use the system browser. |
 | `xrmtools env logout [--environment <name>]` | Clear the local CLI sign-in for the specified or current user profile. The profile remains selected. Windows broker accounts and Entra sessions remain available. |
 | `xrmtools env whoami [--environment <name>] [--output <format>]` | Show identity for the specified or current environment using that profile's authentication settings. Formats are `text` (default) and `json`. |
+| `xrmtools odata lsp --stdio` | Host the OData language server for an editor over standard I/O. |
 
-Run `xrmtools --help`, `xrmtools env --help`, or `xrmtools env <command> --help` for usage. `-h` is an alias for `--help` at each level. Run `xrmtools --version` for the CLI version.
+Run `xrmtools --help`, `xrmtools env --help`, `xrmtools odata --help`, or `xrmtools odata lsp --help` for usage. `-h` is an alias for `--help` at each level. Run `xrmtools --version` for the CLI version.
 
 | Environment variable | Purpose |
 | --- | --- |
 | `XRMTOOLS_CLIENT_ID` | Override the default Entra public client ID with your app registration's GUID. |
 | `XRMTOOLS_TENANT_ID` | Override Dataverse tenant discovery with the Entra tenant GUID or supply the fallback tenant for app-only profiles. |
 | `XRMTOOLS_HOME` | Override the CLI data directory with an absolute path. |
+
+## OData language server
+
+Visual Studio starts the bundled CLI when you open an `.odata` file. The server reports request-line, HTTP-version, header, variable declaration, and request-name syntax errors. It works offline without an environment profile. The existing editor still provides variable and response-reference validation, quick fixes, and request execution.
+
+To check the integration in the experimental instance, open a saved `.odata` file, type `GET` on its first line, and look for the **expected METHOD URL** squiggle. Replace the line with `GET /WhoAmI` and confirm that the diagnostic clears without saving or sending a request. Close the file and verify that the server's diagnostics clear from the Error List.
+
+The server also completes top-level Dataverse query option names such as `$select`, `$filter`, and `$expand`. To try it, type `GET /accounts({{account1_id}})?$se`, then accept `$select` to insert `$select=`. After `$select=name&`, invoke completion again to see the remaining options. Completion works offline and parses only the request URL at the cursor. The URL parser preserves path, key and query spans for future column and relationship completion.
+
+With an environment selected in Visual Studio, the server uses the saved profile and silent authentication to load the unannotated `/api/data/v9.2/$metadata` document in the background. It shares an in-memory index across open documents using that profile. To test it, sign in through the usual Xrm Tools flow, type `GET /acc`, and invoke completion for `accounts`. Then try `GET /accounts({{account1_id}})?$select=name,_own` and check for `_ownerid_value`. Switch profiles and check for a custom table that exists in only one environment. These checks do not execute the edited requests. If sign-in is required, sign in and invoke completion again. The server retries failed loads when the profile is reselected, or on a completion request after the retry interval.
+
+The same metadata index supplies navigation properties for `GET /contacts?$expand=parent`. After choosing `parentcustomerid_account`, type `($se` and accept `$select=`. Then type `na` for Account columns. The `$select` keyword also completes after a semicolon between options. Column completion follows one level of expansion.
+
+The [OData URL parser design](Cli/OData/ParserDesign.md) documents how the editor builds and reuses a syntax tree. Try typing `GET /accounts?$filter=name eq` to see an incomplete-expression diagnostic. Add `'Ada'` to clear it.
+
+To benchmark local XML parsing and warm column completion without Dataverse, run `dotnet run --project Benchmarks -c Release -- --filter '*ODataMetadataBenchmarks*'` from `src/XrmTools.Cli`. The inputs are synthetic schemas with 100 and 1,000 entity sets. Live cold-load measurements should record the selected environment, bytes transferred, time to the first entity-set and column suggestions, and whether authentication was already warm.
 
 ## Run against Dataverse
 Use the actual organization's HTTPS root URL from your environment.

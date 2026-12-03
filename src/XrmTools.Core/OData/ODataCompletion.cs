@@ -22,6 +22,17 @@ internal static class ODataCompletion
     private static readonly Regex Prefix = new(@"\{\{[ \t]*((?:[A-Za-z_][A-Za-z0-9_]*\.){0,3})(\$?[A-Za-z0-9_]*)\z", RegexOptions.Compiled);
     private static readonly Regex CapturedPrefix = new(@"\{\{[ \t]*([A-Za-z_][A-Za-z0-9_]*)\.response\.(?:headers(\.[A-Za-z0-9_-]*)|body\.(\$(?:\.[A-Za-z_][A-Za-z0-9_]*|\[(?:[0-9]+|\*|'(?:[^'\\{}]|\\.)*'|""(?:[^""\\{}]|\\.)*"")\])*)(\.[A-Za-z0-9_]*|\[[0-9*]*))\z", RegexOptions.Compiled);
 
+    public static bool StartsResponseSegment(string line, int column, char character)
+    {
+        if (column <= 0 || column > line.Length || line[column - 1] != character ||
+            character is not ('.' or '[')) return false;
+        if (TryGetCapturedSpan(line, column, out _, out _, out _, out _)) return true;
+        if (character != '.' || !TryGetSpan(line, column, out _, out _, out string qualifier)) return false;
+
+        int dot = qualifier.IndexOf('.');
+        return dot >= 0 && qualifier.Substring(dot) is "." or ".response." or ".response.body.";
+    }
+
     public static bool TryGetCapturedSpan(string line, int column, out int start, out int length, out string name, out string path)
     {
         start = length = 0;
@@ -84,7 +95,7 @@ internal static class ODataCompletion
         switch (qualifier.Substring(dot))
         {
             case ".":
-                yield return new("response", "The named request's captured response.", ODataCompletionKind.ResponseMember);
+                yield return new("response", "Run the named request to capture a response.", ODataCompletionKind.ResponseMember);
                 break;
             case ".response.":
                 yield return new("body", "The response JSON body. Continue with .$ to select values.", ODataCompletionKind.ResponseMember);

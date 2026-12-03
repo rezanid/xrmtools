@@ -80,20 +80,124 @@ public class ODataSyntaxTests
     }
 
     [Fact]
-    public void BodyOnlyHighlightsReferencesUntilDelimiterEvenInBody()
+    public void HighlightsJsonAndKeepsReferencesDistinct()
     {
         const string text = "POST /accounts\n \t\n{\"name\":\"{{name}}\"}\nAccept: body text\n# @name body\n// body\n@body = text\nGET /body\n ### Next\nGET /next\nAccept: json";
         Assert.Equal(new[]
         {
             (ODataSyntaxKind.HttpMethod, "POST"),
             (ODataSyntaxKind.RequestTarget, "/accounts"),
+            (ODataSyntaxKind.JsonPunctuation, "{"),
+            (ODataSyntaxKind.JsonProperty, "\"name\""),
+            (ODataSyntaxKind.JsonPunctuation, ":"),
+            (ODataSyntaxKind.JsonString, "\""),
             (ODataSyntaxKind.VariableReference, "{{name}}"),
+            (ODataSyntaxKind.JsonString, "\""),
+            (ODataSyntaxKind.JsonPunctuation, "}"),
+            (ODataSyntaxKind.Comment, "// body"),
             (ODataSyntaxKind.Heading, "### Next"),
             (ODataSyntaxKind.HttpMethod, "GET"),
             (ODataSyntaxKind.RequestTarget, "/next"),
             (ODataSyntaxKind.HeaderName, "Accept"),
             (ODataSyntaxKind.HeaderValue, "json")
         }, Tokens(text));
+    }
+
+    [Fact]
+    public void HighlightsIndentedQueryOptionsAndKeepsHeadersAndBodiesSeparate()
+    {
+        const string text = "GET /contacts\r\n  ?$select=contactid\r\n\t&$filter=statecode eq 0\r\nAccept: application/json\r\n\r\n{\"id\":12,\"active\":false}";
+        var tokens = Tokens(text);
+        Assert.Equal(new[] { "/contacts", "?$select=contactid", "&$filter=statecode eq 0" },
+            tokens.Where(item => item.Kind == ODataSyntaxKind.RequestTarget).Select(item => item.Text));
+        Assert.Contains((ODataSyntaxKind.HeaderName, "Accept"), tokens);
+        Assert.Contains((ODataSyntaxKind.JsonNumber, "12"), tokens);
+        Assert.Contains((ODataSyntaxKind.JsonKeyword, "false"), tokens);
+        var root = Assert.Single(ODataDocument.Parse(text).Requests);
+        Assert.Null(root.Error);
+        Assert.Equal("/contacts?$select=contactid&$filter=statecode eq 0", root.Target);
+        Assert.Equal("Accept", Assert.Single(root.Headers).Key);
+        Assert.Equal("{\"id\":12,\"active\":false}", root.Body);
+    }
+
+    [Theory]
+    [InlineData("GET /contacts\n&$top=2", "/contacts")]
+    [InlineData("GET /contacts\n  &$top=2", "/contacts")]
+    [InlineData("GET /contacts?$select=name\n  &$top=2", "/contacts?$select=name&$top=2")]
+    [InlineData("GET /contacts(accountnumber='A?B')\n  ?$select=name", "/contacts(accountnumber='A?B')?$select=name")]
+    [InlineData("GET /contacts({{lookup.response.body.$.value[?(@.name)]}})\n  ?$select=name", "/contacts({{lookup.response.body.$.value[?(@.name)]}})?$select=name")]
+    [InlineData("GET /contacts HTTP/1.1\n  ?$top=2", "/contacts?$top=2")]
+    [InlineData("GET /contacts\nAccept: json\n  ?$top=2", "/contacts")]
+    [InlineData("GET /contacts\n\n  ?$top=2", "/contacts")]
+    [InlineData("POST /contacts\n  ?$top=2", "/contacts")]
+    [InlineData("GET /accounts?$filter=contact_customer_accounts/any(\n  c:\n    c/statecode eq 0\n)",
+        "/accounts?$filter=contact_customer_accounts/any(c:c/statecode eq 0)")]
+    public void FoldsOnlyAdjacentIndentedGetOptions(string text, string expected) =>
+        Assert.Equal(expected, Assert.Single(ODataDocument.Parse(text).Requests).Target);
+
+    [Fact]
+    public void FoldsNestedQueryLinesAndKeepsHeadersSeparate()
+    {
+        const string text = """
+            GET /accounts
+              ?$expand=contact_customer_accounts(
+                $select=fullname;
+                $filter=fullname ne null
+                  and contains(
+                    fullname,
+                    'Ada'
+                  )
+              )
+              &$filter=name ne null
+                and not
+                  (name eq 'Test')
+                Accept: application/json
+            """;
+        var request = Assert.Single(ODataDocument.Parse(text).Requests);
+        Assert.Null(request.Error);
+        Assert.Equal("/accounts?$expand=contact_customer_accounts($select=fullname;$filter=fullname ne null and contains(fullname,'Ada'))&$filter=name ne null and not (name eq 'Test')",
+            request.Target);
+        Assert.Equal("Accept", Assert.Single(request.Headers).Key);
+        using var message = ODataRequestBuilder.Build(request, new Uri("https://example.invalid/api/data/v9.2/"));
+        Assert.Equal("?" + request.Target.Split('?')[1], Uri.UnescapeDataString(message.RequestUri!.Query));
+
+        var tokens = ODataSyntax.Scan(text).Select(span => (span.Kind, span.Text(text)));
+        Assert.Contains((ODataSyntaxKind.UrlOperator, "and"), tokens);
+        Assert.Contains((ODataSyntaxKind.UrlFunction, "contains"), tokens);
+        Assert.Contains((ODataSyntaxKind.HeaderName, "Accept"), tokens);
+    }
+
+    [Fact]
+    public void DoesNotJoinAnUnterminatedStringAcrossLines()
+    {
+        const string text = "GET /accounts?$filter=name eq 'Ada\n  Lovelace'";
+        Assert.Equal("Line 2: expected a header, blank line before a body, or ### before another request.",
+            Assert.Single(ODataDocument.Parse(text).Requests).Error);
+    }
+
+    [Fact]
+    public void HighlightsODataUrlTokensOnContinuationLines()
+    {
+        const string text = "GET /contacts\r\n  ?$select=fullname\r\n  &$filter=statecode%20eq%200 and contains(fullname,'Xrm Tools') and parentid eq {{id}}";
+        var tokens = ODataSyntax.Scan(text).Select(span => (span.Kind, span.Text(text)));
+        Assert.Contains((ODataSyntaxKind.UrlPath, "contacts"), tokens);
+        Assert.Contains((ODataSyntaxKind.UrlKeyword, "$filter"), tokens);
+        Assert.Contains((ODataSyntaxKind.UrlOperator, "eq"), tokens);
+        Assert.Contains((ODataSyntaxKind.UrlNumber, "0"), tokens);
+        Assert.Contains((ODataSyntaxKind.UrlFunction, "contains"), tokens);
+        Assert.Contains((ODataSyntaxKind.UrlString, "'Xrm Tools'"), tokens);
+        Assert.Contains((ODataSyntaxKind.VariableReference, "{{id}}"), tokens);
+    }
+
+    [Fact]
+    public void HighlightsJsonEscapesWithoutOverlappingReferences()
+    {
+        const string text = "POST /contacts\n\n{\"name\":\"A\\u0042\\n{{value}}\"}";
+        var tokens = Tokens(text);
+        Assert.Contains((ODataSyntaxKind.JsonProperty, "\"name\""), tokens);
+        Assert.Contains((ODataSyntaxKind.JsonEscape, "\\u0042"), tokens);
+        Assert.Contains((ODataSyntaxKind.JsonEscape, "\\n"), tokens);
+        Assert.Contains((ODataSyntaxKind.VariableReference, "{{value}}"), tokens);
     }
 
     [Fact]
@@ -166,7 +270,7 @@ public class ODataSyntaxTests
 
     private static IReadOnlyList<ODataSyntaxSpan> Scan(string text)
     {
-        var spans = ODataSyntax.Scan(text);
+        var spans = ODataSyntax.Scan(text, classifyUrl: false);
         int previousEnd = 0;
         foreach (var span in spans)
         {

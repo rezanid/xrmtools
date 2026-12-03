@@ -54,6 +54,9 @@ namespace XrmTools
 
         public const string XrmToolsCmdSetIdString = "15d399a7-b2ae-4f1c-9771-3dae966a7134";
         public static Guid XrmToolsCmdSetId = new Guid(XrmToolsCmdSetIdString);
+
+        public const string ODataKeyboardScopeString = "e365cf0e-2731-4a90-b76b-9a4c5211b907";
+        public static readonly Guid ODataKeyboardScope = new Guid(ODataKeyboardScopeString);
     }
 
     /// <summary>
@@ -102,6 +105,8 @@ namespace XrmTools
         public const int SelectMatchingExplorerCollectionCmdId = 0x2024;
         public const int ClearExplorerCollectionSelectionCmdId = 0x2025;
         public const int ToggleExplorerCollectionDocumentationCmdId = 0x2026;
+        public const int ExecuteODataRequestCmdId = 0x2030;
+        public const int ExecuteODataDocumentCmdId = 0x2031;
         public const int DataverseExplorerToolbar = 0x2020;
         public const int DataverseExplorerToolbarGroup = 0x2021;
     }

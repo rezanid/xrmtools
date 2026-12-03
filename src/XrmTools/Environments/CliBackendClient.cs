@@ -91,6 +91,12 @@ internal sealed class CliBackendClient : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        ConfigureHostEnvironment(settings, proxy);
+        return Process.Start(settings) ?? throw new CliBackendException("backendUnavailable", "Could not start the Dataverse CLI backend.");
+    }
+
+    internal static void ConfigureHostEnvironment(ProcessStartInfo settings, string? proxy)
+    {
         settings.EnvironmentVariables.Remove("XRMTOOLS_CLIENT_ID");
         settings.EnvironmentVariables.Remove("XRMTOOLS_TENANT_ID");
         settings.EnvironmentVariables["XRMTOOLS_VS_HOST"] = "1";
@@ -98,7 +104,6 @@ internal sealed class CliBackendClient : IDisposable
             settings.EnvironmentVariables["XRMTOOLS_VS_PROXY"] = proxy;
         else
             settings.EnvironmentVariables.Remove("XRMTOOLS_VS_PROXY");
-        return Process.Start(settings) ?? throw new CliBackendException("backendUnavailable", "Could not start the Dataverse CLI backend.");
     }
 
     public void Dispose()

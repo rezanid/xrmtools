@@ -7,6 +7,36 @@ using Xunit;
 public class ODataDocumentTests
 {
     [Fact]
+    public void IgnoresCommentsBetweenQueryContinuationsAndInJsonBodies()
+    {
+        const string text = """
+            GET /accounts
+              ?$select=name
+              // &$filter=statecode eq 0
+              &$top=1
+            ### Write
+            POST /accounts
+
+            {
+                // "name": "{{ignored}}",
+                "accountnumber": "123"
+            }
+            """;
+        var document = ODataDocument.Parse(text);
+        Assert.Empty(document.Errors);
+        Assert.Equal("/accounts?$select=name&$top=1", document.Requests[0].Target);
+        Assert.Equal("{\n\n    \"accountnumber\": \"123\"\n}", document.Requests[1].Body);
+        Assert.DoesNotContain("{{ignored}}", document.Requests[1].ExecutableText);
+    }
+
+    [Fact]
+    public void PreservesSlashPrefixInAnExplicitNonJsonBody()
+    {
+        var document = ODataDocument.Parse("POST /accounts\nContent-Type: text/plain\n\n// literal");
+        Assert.Equal("// literal", Assert.Single(document.Requests).Body);
+    }
+
+    [Fact]
     public void GeneratesGuidsPerOccurrenceWithoutChangingRequestFingerprint()
     {
         var document = ODataDocument.Parse("@id = {{$guid}}\n# @name create\nPOST /accounts\nX-Request-Id: {{id}}\n\n{\"accountid\":\"{{id}}\"}");

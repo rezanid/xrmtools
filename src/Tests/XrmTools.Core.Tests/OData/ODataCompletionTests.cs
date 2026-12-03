@@ -7,6 +7,19 @@ using Xunit;
 
 public class ODataCompletionTests
 {
+    [Theory]
+    [InlineData("GET /{{accountWithContacts.", '.', true)]
+    [InlineData("GET /{{accountWithContacts.response.", '.', true)]
+    [InlineData("GET /{{accountWithContacts.response.body.", '.', true)]
+    [InlineData("GET /{{accountWithContacts.response.body.$.value[", '[', true)]
+    [InlineData("GET /{{accountWithContacts.response.body.$.value[0].", '.', true)]
+    [InlineData("X-Id: {{accountWithContacts.response.headers.", '.', true)]
+    [InlineData("GET /{{accountWithContacts.response.other.", '.', false)]
+    [InlineData("GET /api/data/v9.", '.', false)]
+    [InlineData("# {{accountWithContacts.response.", '.', false)]
+    public void SeparatorsStartFreshResponseCompletionOnlyInsideReferences(string line, char separator, bool expected)
+        => Assert.Equal(expected, ODataCompletion.StartsResponseSegment(line, line.Length, separator));
+
     [Fact]
     public void FindsCapturedPathAndSuggestsKeysAcrossSampledArrayItems()
     {
@@ -16,8 +29,12 @@ public class ODataCompletionTests
         Assert.Equal("list", name);
         Assert.Equal("$.value[*]", path);
         using var capture = new ODataCapturedResponse { Body = "{\"value\":[{\"accountid\":1,\"nested\":[1,2]},{\"@odata.etag\":\"tag\"}]}" };
-        Assert.Equal(new[] { "['@odata.etag']", ".accountid", ".nested" }, capture.GetBodyCompletion(path, CancellationToken.None));
-        Assert.Equal(new[] { "[0]", "[*]" }, capture.GetBodyCompletion("$.value", CancellationToken.None));
+        Assert.Equal(new ODataResponseCompletion[] { new("['@odata.etag']", "String"), new(".accountid", "Number"), new(".nested", "Array") },
+            capture.GetBodyCompletion(path, TestContext.Current.CancellationToken));
+        Assert.Equal(new ODataResponseCompletion[] { new("[0]", "Object"), new("[1]", "Object"), new("[*]", "All array items") },
+            capture.GetBodyCompletion("$.value", TestContext.Current.CancellationToken));
+        Assert.Equal(new ODataResponseCompletion[] { new("[0]", "Number"), new("[1]", "Number"), new("[*]", "All array items") },
+            capture.GetBodyCompletion("$.value[0].nested", TestContext.Current.CancellationToken));
     }
 
     [Theory]

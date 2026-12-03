@@ -9,7 +9,10 @@ using Microsoft.VisualStudio.Imaging.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
 using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.Text.Editor.Commanding.Commands;
 using Microsoft.VisualStudio.Utilities;
+using Microsoft.VisualStudio.Commanding;
+using System;
 using System.Collections.Immutable;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
@@ -24,6 +27,47 @@ internal sealed class ODataCompletionProvider : IAsyncCompletionSourceProvider
 {
     public IAsyncCompletionSource GetOrCreate(ITextView textView)
         => textView.Properties.GetOrCreateSingletonProperty(() => new ODataCompletionSource(textView));
+}
+
+[Export(typeof(ICommandHandler))]
+[Name(nameof(ODataResponseCompletionCommand))]
+[Order(Before = PredefinedCompletionNames.CompletionCommandHandler)]
+[ContentType(ODataContentType.Name)]
+[TextViewRole(PredefinedTextViewRoles.Document)]
+internal sealed class ODataResponseCompletionCommand : IChainedCommandHandler<TypeCharCommandArgs>
+{
+    [Import] internal IAsyncCompletionBroker Broker { get; set; } = null!;
+
+    public string DisplayName => "Complete OData response references";
+
+    public CommandState GetCommandState(TypeCharCommandArgs args, Func<CommandState> nextCommandHandler)
+        => nextCommandHandler();
+
+    public void ExecuteCommand(TypeCharCommandArgs args, Action nextCommandHandler, CommandExecutionContext executionContext)
+    {
+        if (args.TypedChar is not ('.' or '[') || args.TextView.TextBuffer != args.SubjectBuffer)
+        {
+            nextCommandHandler();
+            return;
+        }
+
+        var view = args.TextView;
+        var before = view.TextSnapshot;
+        var previous = Broker.GetSession(view);
+        nextCommandHandler();
+        if (view.IsClosed || view.TextSnapshot == before) return;
+        var caret = view.Caret.Position.BufferPosition;
+        var line = caret.GetContainingLine();
+        if (!ODataCompletion.StartsResponseSegment(line.GetText(), caret.Position - line.Start.Position, args.TypedChar)) return;
+
+        var active = Broker.GetSession(view);
+        // The previous list filters its own segment. A separator starts a new applicable span.
+        if (active is not null && active != previous && !active.IsDismissed) return;
+        active?.Dismiss();
+        var trigger = new CompletionTrigger(CompletionTriggerReason.Insertion, before, args.TypedChar);
+        var token = executionContext.OperationContext.UserCancellationToken;
+        Broker.TriggerCompletion(view, trigger, caret, token)?.OpenOrUpdate(trigger, caret, token);
+    }
 }
 
 internal sealed class ODataCompletionSource : IAsyncCompletionSource
@@ -54,7 +98,7 @@ internal sealed class ODataCompletionSource : IAsyncCompletionSource
         => new(new ImageId(moniker.Guid, moniker.Id), label);
 
     public CompletionStartData InitializeCompletion(CompletionTrigger trigger, SnapshotPoint triggerLocation, CancellationToken cancellationToken)
-        => !ODataInlineRename.IsActive(textView) && TryGetSpan(triggerLocation, out var span, out _)
+        => TryGetSpan(triggerLocation, out var span, out _)
             ? new CompletionStartData(CompletionParticipation.ExclusivelyProvidesItems, span)
             : CompletionStartData.DoesNotParticipateInCompletion;
 
@@ -70,12 +114,12 @@ internal sealed class ODataCompletionSource : IAsyncCompletionSource
             var captures = ODataBufferSession.GetCaptures(triggerLocation.Snapshot.TextBuffer);
             var capture = captures?.Get(name);
             if (capture == null) return CompletionContext.Empty;
-            string[] entries = await Task.Run(() => path.Length == 0
+            var entries = await Task.Run(() => path.Length == 0
                 ? capture.Headers.Keys.OrderBy(key => key, System.StringComparer.OrdinalIgnoreCase)
-                    .Take(128).Select(key => "." + key).ToArray()
+                    .Take(128).Select(key => new ODataResponseCompletion("." + key, "Response header")).ToArray()
                 : capture.GetBodyCompletion(path, cancellationToken), cancellationToken).ConfigureAwait(false);
             if (!ReferenceEquals(captures?.Get(name), capture)) return CompletionContext.Empty;
-            return MakeContext(entries.Select(entry => new ODataCompletionItem(entry, "From the captured response.", ODataCompletionKind.ResponseMember)));
+            return MakeContext(entries.Select(entry => new ODataCompletionItem(entry.Text, entry.Type, ODataCompletionKind.ResponseMember)));
         }
         if (!TryGetSpan(triggerLocation, out _, out var qualifier)) return CompletionContext.Empty;
 

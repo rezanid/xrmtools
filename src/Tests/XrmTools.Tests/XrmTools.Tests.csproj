@@ -66,6 +66,7 @@
     <Reference Include="PresentationCore" />
     <Reference Include="WindowsBase" />
     <Reference Include="System.Xaml" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="Microsoft.Internal.VisualStudio.Interop" Condition="Exists('$(MSBuildBinPath)\..\..\..\Common7\IDE\PrivateAssemblies\Microsoft.Internal.VisualStudio.Interop.dll')">
       <HintPath>$(MSBuildBinPath)\..\..\..\Common7\IDE\PrivateAssemblies\Microsoft.Internal.VisualStudio.Interop.dll</HintPath>
       <Private>True</Private>

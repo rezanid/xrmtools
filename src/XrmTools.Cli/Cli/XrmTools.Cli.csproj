@@ -12,6 +12,20 @@
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Connections/XrmTools.Connections.csproj" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="StreamJsonRpc" Version="2.22.11" />
+    <!-- Share the parser with the VSIX without referencing the .NET Framework assembly. -->
+    <Compile Include="../../XrmTools.Core/OData/ODataAssertion.cs;
+                      ../../XrmTools.Core/OData/ODataBuiltInVariables.cs;
+                      ../../XrmTools.Core/OData/ODataDocument.cs;
+                      ../../XrmTools.Core/OData/ODataGuardComparison.cs;
+                      ../../XrmTools.Core/OData/ODataInspection.cs;
+                      ../../XrmTools.Core/OData/ODataRename.cs;
+                      ../../XrmTools.Core/OData/ODataResponseReferences.cs;
+                      ../../XrmTools.Core/OData/ODataStoredBody.cs;
+                      ../../XrmTools.Core/OData/ODataSyntax.cs;
+                      ../../XrmTools.Core/OData/ODataUrlLexer.cs"
+             Link="OData/Shared/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="XrmTools.Cli.Tests" />
     <InternalsVisibleTo Include="XrmTools.Cli.Benchmarks" />
   </ItemGroup>
