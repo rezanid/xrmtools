@@ -1,7 +1,7 @@
 using Microsoft.VisualStudio.Threading;
-using Newtonsoft.Json.Linq;
-using Newtonsoft.Json.Serialization;
 using StreamJsonRpc;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using XrmTools.Connections;
 using XrmTools.OData;
 
@@ -33,8 +33,16 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseColumnDetails>>? loadColumnDetails = null)
     {
-        var formatter = new JsonMessageFormatter();
-        formatter.JsonSerializer.ContractResolver = new CamelCasePropertyNamesContractResolver();
+        using var formatter = new LspFormatter
+        {
+            JsonSerializerOptions =
+            {
+                TypeInfoResolver = ProtocolJson.Default,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                PropertyNameCaseInsensitive = true,
+                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+            }
+        };
         var dispatcher = new NonConcurrentSynchronizationContext(sticky: false);
         using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(output, input, formatter)
         {
@@ -73,34 +81,29 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     }
 
     [JsonRpcMethod("initialize", UseSingleObjectParameterDeserialization = true)]
-    public object Initialize(JObject? parameters = null)
+    public InitializeResult Initialize(InitializeRequest? parameters = null)
     {
         if (initialized)
             throw new LocalRpcException("The language server is already initialized.") { ErrorCode = -32600 };
         initialized = true;
-        snippets = (bool?)parameters?["capabilities"]?["textDocument"]?["completion"]?["completionItem"]?["snippetSupport"] == true;
-        completionEditRangeDefaults = parameters?["capabilities"]?["textDocument"]?["completion"]?["completionList"]?["itemDefaults"] is JArray defaults &&
-            defaults.Values<string>().Contains("editRange", StringComparer.Ordinal);
-        hierarchicalSymbols = (bool?)parameters?["capabilities"]?["textDocument"]?["documentSymbol"]?["hierarchicalDocumentSymbolSupport"] == true;
-        bool prepareRename = (bool?)parameters?["capabilities"]?["textDocument"]?["rename"]?["prepareSupport"] == true;
-        versionedWorkspaceEdits = (bool?)parameters?["capabilities"]?["workspace"]?["workspaceEdit"]?["documentChanges"] == true;
-        return new
-        {
-            capabilities = new
-            {
-                positionEncoding = "utf-16",
-                textDocumentSync = new { openClose = true, change = 1 },
-                documentFormattingProvider = true,
-                renameProvider = prepareRename ? (object)new { prepareProvider = true } : true,
-                hoverProvider = true,
-                signatureHelpProvider = new { triggerCharacters = new[] { "(", ",", "=" } },
-                codeActionProvider = new { codeActionKinds = new[] { "quickfix" } },
-                foldingRangeProvider = true,
-                documentSymbolProvider = true,
-                completionProvider = new { triggerCharacters = new[] { "?", "&", "$", "/", "=", ",", "(", ";", ".", "{", "[", "'", "\"", ":" } }
-            },
-            serverInfo = new { name = "Xrm Tools OData" }
-        };
+        var client = parameters?.Capabilities?.TextDocument;
+        snippets = client?.Completion?.CompletionItem?.SnippetSupport == true;
+        completionEditRangeDefaults = client?.Completion?.CompletionList?.ItemDefaults?.Contains("editRange", StringComparer.Ordinal) == true;
+        hierarchicalSymbols = client?.DocumentSymbol?.HierarchicalDocumentSymbolSupport == true;
+        bool prepareRename = client?.Rename?.PrepareSupport == true;
+        versionedWorkspaceEdits = parameters?.Capabilities?.Workspace?.WorkspaceEdit?.DocumentChanges == true;
+        return new(new ServerCapabilities(
+            PositionEncoding: "utf-16",
+            TextDocumentSync: new(OpenClose: true, Change: 1),
+            DocumentFormattingProvider: true,
+            RenameProvider: prepareRename ? new RenameOptions(PrepareProvider: true) : true,
+            HoverProvider: true,
+            SignatureHelpProvider: new(["(", ",", "="]),
+            CodeActionProvider: new(["quickfix"]),
+            FoldingRangeProvider: true,
+            DocumentSymbolProvider: true,
+            CompletionProvider: new(["?", "&", "$", "/", "=", ",", "(", ";", ".", "{", "[", "'", "\"", ":"])),
+            new("Xrm Tools OData"));
     }
 
     [JsonRpcMethod("shutdown")]
@@ -162,11 +165,11 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         string uri = notification.TextDocument.Uri;
         if (!documents.Remove(uri))
             return Task.CompletedTask;
-        return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new { uri, diagnostics = Array.Empty<Diagnostic>() });
+        return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new DiagnosticsNotification(uri, []));
     }
 
     [JsonRpcMethod("textDocument/formatting", UseSingleObjectParameterDeserialization = true)]
-    public object[] FormatDocument(FormattingRequest request, CancellationToken cancellationToken)
+    public TextEdit[] FormatDocument(FormattingRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!initialized || shutdown || !documents.TryGetValue(request.TextDocument.Uri, out var document))
@@ -179,7 +182,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
             ? newlineIndex + 1 < document.Text.Length && document.Text[newlineIndex + 1] == '\n' ? "\r\n" : "\r"
             : "\n";
         var lines = DocumentLines(document.Text);
-        var edits = new List<object>();
+        var edits = new List<TextEdit>();
         foreach (var (line, target) in document.Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -200,11 +203,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
                     string.Concat(lines[(line + 1)..last.Line].Select(part => part + newline)) +
                     lines[last.Line][..(last.Column + last.Length)];
             if (formatted == existing) continue;
-            edits.Add(new
-            {
-                range = new Range(new(first.Line, first.Column), new(last.Line, last.Column + last.Length)),
-                newText = formatted
-            });
+            edits.Add(new(new(new(first.Line, first.Column), new(last.Line, last.Column + last.Length)), formatted));
         }
         return edits.ToArray();
     }
@@ -214,7 +213,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!initialized || shutdown || !documents.TryGetValue(request.TextDocument.Uri, out var document))
-            return Array.Empty<object>();
+            return Array.Empty<CompletionItem>();
         if (!document.Targets.TryGetValue(request.Position.Line, out var target))
             return await CompleteActionBodyAsync(document, request.Position);
 
@@ -222,7 +221,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         var part = target.Part;
         int character = request.Position.Character - part.Column;
         if ((uint)character > (uint)(part.Length + part.TrailingWhitespace))
-            return new { isIncomplete = true, items = Array.Empty<object>() };
+            return new CompletionList(true, []);
         int offset = part.Offset + character;
         var text = target.Text;
         var syntax = target.Source.Syntax;
@@ -236,16 +235,13 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         if (keywords.Length != 0)
         {
             // Typing '=' moves the caret from the option name into its value.
-            return new
-            {
-                isIncomplete = true,
-                items = ToWireItems(keywords, 14, line, part.Column - part.Offset, part, allowCommitCharacters: false)
-            };
+            return new CompletionList(true,
+                ToWireItems(keywords, 14, line, part.Column - part.Offset, part, allowCommitCharacters: false));
         }
         if (environment is not { } selected)
-            return new { isIncomplete = true, items = Array.Empty<object>() };
+            return new CompletionList(true, []);
         if (ODataSemanticCompletion.FindContext(syntax, text, offset, selected.OrganizationUrl, target.Method) is not { } context)
-            return Array.Empty<object>();
+            return Array.Empty<CompletionItem>();
 
         var state = await GetCompletionMetadataAsync(selected);
         var keys = context.Key.HasValue && context.EntitySet is { } set && state.Value?.GetKeyShape(set) is not null
@@ -256,24 +252,20 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
                 ? filterContext.GetItems(schema, text, offset, column => choices.GetOrLoad((selected, column)).Value)
                 : context.GetItems(schema, text, offset, keys.Value, target.Method)
             : emptyFilter ? ODataFilterCompletion.GetStarterFunctions(offset) : [];
-        var items = ToWireItems(suggestions, context.Expand ? 18 : context.EntitySet is null && context.Filter is null ? 7 : 10,
+        var items = ToWireItems(suggestions, context.Expand ? 18 : context is { EntitySet: null, Filter: null, OrderBy: null } ? 7 : 10,
             line, part.Column - part.Offset, part);
+        // Ask again on keystrokes so clients can match short and qualified operation names.
         bool isIncomplete = state.Loading || keys.Loading || context.EntitySet is null ||
             suggestions.Length == 0 || suggestions.Length == ODataCompletionContext.Limit;
-        bool emptyProjection = context is { EntitySet: not null, Key: null, Operation: null, Filter: null } &&
+        bool emptyProjection = (context is { EntitySet: not null, Key: null, Operation: null, Filter: null } || context.OrderBy.HasValue) &&
             context.Replacement == new UrlSpan(offset, offset);
         if ((emptyFilter || emptyProjection) && completionEditRangeDefaults)
         {
             // Both the list's filtering range and each insertion start after '='.
             var position = request.Position;
-            return new { isIncomplete, items, itemDefaults = new { editRange = new Range(position, position) } };
+            return new CompletionList(isIncomplete, items, new(new(position, position)));
         }
-        return new
-        {
-            // Operation names can match either their short or qualified spelling. Ask
-            // again on keystrokes so the client doesn't narrow an earlier spelling.
-            isIncomplete, items
-        };
+        return new CompletionList(isIncomplete, items);
     }
 
     private async Task<object> CompleteActionBodyAsync(OpenSnapshot document, Position position)
@@ -289,10 +281,9 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
 
             var state = await GetCompletionMetadataAsync(selected);
             var items = state.Value is { } schema ? context.GetItems(schema, body.Source.Syntax, body.Source.Text, index) : [];
-            return new { isIncomplete = true,
-                items = ToWireItems(items, 10, position.Line, -start) };
+            return new CompletionList(true, ToWireItems(items, 10, position.Line, -start));
         }
-        return Array.Empty<object>();
+        return Array.Empty<CompletionItem>();
     }
 
     private async ValueTask<ODataMetadataCache<ODataEnvironment, DataverseODataSchema>.Snapshot> GetCompletionMetadataAsync(ODataEnvironment selected)
@@ -302,11 +293,8 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         if (state.SignInRequired && !signInNoticeShown)
         {
             signInNoticeShown = true;
-            await rpc.NotifyWithParameterObjectAsync("window/showMessage", new
-            {
-                type = 2,
-                message = "Sign in to the selected Xrm Tools environment to enable Dataverse completions."
-            });
+            await rpc.NotifyWithParameterObjectAsync("window/showMessage", new MessageNotification(
+                2, "Sign in to the selected Xrm Tools environment to enable Dataverse completions."));
         }
         else if (state.Value is not null)
         {
@@ -315,7 +303,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         return state;
     }
 
-    private object[] ToWireItems(QueryCompletion[] items, int kind, int line, int column,
+    private CompletionItem[] ToWireItems(QueryCompletion[] items, int kind, int line, int column,
         ODataTargetPart? part = null, bool allowCommitCharacters = true) =>
         items.Where(item => part is not { } slice || item.Replacement.Start >= slice.Offset &&
             item.Replacement.End <= slice.Offset + slice.Length).Select(item =>
@@ -323,21 +311,11 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
             string? snippet = snippets ? item.SnippetText : null;
             if (snippets && snippet is null && item.Kind == 3 && item.NewText.EndsWith('('))
                 snippet = item.NewText + "$0)";
-            return new
-            {
-                label = item.Name,
-                detail = item.Detail,
-                kind = item.Kind ?? kind,
-                insertTextFormat = snippet is not null ? 2 : 1,
-                filterText = item.FilterText ?? item.Name,
-                commitCharacters = allowCommitCharacters && item.AllowCommitCharacters ? null : Array.Empty<string>(),
-                data = item.Symbol is { } symbol ? new { xrmtoolsSymbol = symbol } : null,
-                textEdit = new
-                {
-                    range = new Range(new(line, column + item.Replacement.Start), new(line, column + item.Replacement.End)),
-                    newText = snippet ?? item.NewText
-                }
-            };
+            return new CompletionItem(item.Name, item.Detail, item.Kind ?? kind, snippet is not null ? 2 : 1,
+                item.FilterText ?? item.Name, allowCommitCharacters && item.AllowCommitCharacters ? null : [],
+                item.Symbol is { } symbol ? new(symbol) : null,
+                new(new(new(line, column + item.Replacement.Start), new(line, column + item.Replacement.End)),
+                    snippet ?? item.NewText));
         }).ToArray();
 
     private Task PublishDiagnosticsAsync(string uri, int version, string text)
@@ -475,11 +453,9 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     }
 
     private Task SendDiagnosticsAsync(string uri, OpenSnapshot document) =>
-        rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new
-        {
-            uri, version = document.Version, diagnostics = document.SemanticDiagnostics.Length == 0
-                ? document.SyntaxDiagnostics : [.. document.SyntaxDiagnostics, .. document.SemanticDiagnostics]
-        });
+        rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new DiagnosticsNotification(uri,
+            document.SemanticDiagnostics.Length == 0 ? document.SyntaxDiagnostics :
+                [.. document.SyntaxDiagnostics, .. document.SemanticDiagnostics], document.Version));
 
     public sealed record OpenDocument(TextDocumentItem TextDocument);
     public sealed record ChangeDocument(VersionedDocument TextDocument, TextChange[] ContentChanges);
@@ -558,7 +534,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         }
     }
     public readonly record struct Range(Position Start, Position End);
-    private sealed record Diagnostic(Range Range, string Message, int Severity = 1)
+    internal sealed record Diagnostic(Range Range, string Message, int Severity = 1)
     {
         public string Source => "Xrm Tools OData";
     }

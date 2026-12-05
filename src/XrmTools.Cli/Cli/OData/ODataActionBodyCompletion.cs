@@ -157,7 +157,8 @@ internal readonly record struct ODataActionBodyCompletion(UrlSpan Replacement, s
             string shortName = shape.Name[(shape.Name.LastIndexOf('.') + 1)..];
             bool shortMatch = shortName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
             if (!shortMatch && !shape.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            matches.Add(new(shortName, shape.Name, Replacement, JsonSerializer.Serialize((hash ? "#" : "") + shape.Name),
+            matches.Add(new(shortName, shape.Name, Replacement,
+                JsonSerializer.Serialize((hash ? "#" : "") + shape.Name, ODataLanguageServer.ProtocolJson.Default.String),
                 Symbol: "table", Kind: 7, FilterText: filterStart + (shortMatch ? shortName : shape.Name) + filterEnd));
             if (matches.Count == ODataCompletionContext.Limit) break;
         }
@@ -172,7 +173,7 @@ internal readonly record struct ODataActionBodyCompletion(UrlSpan Replacement, s
             .DistinctBy(parameter => parameter.Name, StringComparer.Ordinal).Take(ODataCompletionContext.Limit)
             .Select(parameter =>
             {
-                string property = JsonSerializer.Serialize(parameter.Name);
+                string property = JsonSerializer.Serialize(parameter.Name, ODataLanguageServer.ProtocolJson.Default.String);
                 return new QueryCompletion(parameter.Name, parameter.Type, replacement,
                     hasColon ? property : property + ": ", Kind: 10, FilterText: quoted ? property : parameter.Name);
             }).ToArray();
@@ -230,7 +231,7 @@ internal readonly record struct ODataActionBodyCompletion(UrlSpan Replacement, s
 
     private static string? DecodeString(string text)
     {
-        try { return JsonSerializer.Deserialize<string>(text); }
+        try { return JsonSerializer.Deserialize(text, ODataLanguageServer.ProtocolJson.Default.String); }
         catch (JsonException) { return null; }
     }
 

@@ -1,12 +1,123 @@
 using System.Net;
+using System.Text;
+using System.Text.Json;
 using XrmTools.Cli.TestSupport;
 using XrmTools.Connections;
+using XrmTools.Environments;
 
 namespace XrmTools.Cli.Tests;
 
 public sealed class BackendTests
 {
     private const string Accounts = DataverseWebApi.ApiRoot + "accounts";
+
+    [Fact]
+    public async Task ExplorerStreamsShapedTableMetadataFromOneDataverseRequest()
+    {
+        int requests = 0;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            requests++;
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal(Fakes.Profile.OrganizationUrl.Host, request.RequestUri!.Host);
+            Assert.Equal(DataverseWebApi.ApiRoot + "EntityDefinitions(LogicalName='account')", request.RequestUri.AbsolutePath);
+            Assert.Contains("$expand=Attributes(", request.RequestUri.Query);
+            Assert.Contains("ManyToOneRelationships(", request.RequestUri.Query);
+            Assert.Contains("OneToManyRelationships(", request.RequestUri.Query);
+            Assert.Contains("ManyToManyRelationships(", request.RequestUri.Query);
+            Assert.Contains("Keys(", request.RequestUri.Query);
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "Attributes": [
+                        { "LogicalName": "name", "SchemaName": "Name", "AttributeType": "String", "IsPrimaryName": true },
+                        { "LogicalName": "accountid", "AttributeType": "Uniqueidentifier", "IsPrimaryId": true,
+                          "IsCustomAttribute": false, "ModifiedOn": "2026-01-02T03:04:05Z",
+                          "DisplayName": { "UserLocalizedLabel": { "Label": "Account ID" } },
+                          "Description": { "LocalizedLabels": [{ "Label": " " }, { "Label": "Unique account ID" }] } }
+                      ],
+                      "ManyToOneRelationships": [
+                        { "SchemaName": "z_owner", "ReferencedEntity": "systemuser", "ReferencingAttribute": "ownerid" },
+                        { "SchemaName": "A_parent" }
+                      ],
+                      "OneToManyRelationships": [{ "SchemaName": "z_contacts", "ReferencingEntity": "contact" }],
+                      "ManyToManyRelationships": [{ "SchemaName": "account_tags", "Entity1LogicalName": "account",
+                        "Entity2LogicalName": "tag", "IntersectEntityName": "account_tag" }],
+                      "Keys": [{ "LogicalName": "account_key", "SchemaName": "Account_Key", "KeyAttributes": ["name"] }]
+                    }
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        using var download = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new()
+        {
+            Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name,
+            OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri, Table = "account"
+        }, null, download));
+        var metadata = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.ExplorerTableMetadata)!;
+
+        Assert.Equal(1, requests);
+        Assert.Collection(metadata.Columns, column =>
+        {
+            Assert.Equal("Account ID", column.DisplayName);
+            Assert.Equal("Unique account ID", column.Description);
+            Assert.True(column.IsPrimaryId);
+            Assert.False(column.IsCustom);
+            Assert.Equal(new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), column.ModifiedOn);
+        }, column =>
+        {
+            Assert.Equal("name", column.DisplayName);
+            Assert.Equal("String", column.ColumnType);
+            Assert.True(column.IsPrimaryName);
+        });
+        Assert.Equal(["A_parent", "z_owner", "z_contacts", "account_tags"], metadata.Relations.Select(relation => relation.SchemaName));
+        Assert.Equal("ownerid", metadata.Relations[1].ReferencingAttribute);
+        Assert.Equal(ExplorerRelationKind.ManyToMany, metadata.Relations[3].Kind);
+        Assert.Equal("account_tag", metadata.Relations[3].IntersectEntityName);
+        Assert.Equal("name", Assert.Single(Assert.IsType<string[]>(Assert.Single(metadata.Keys).KeyAttributes)));
+    }
+
+    [Theory]
+    [InlineData(null, "configuration")]
+    [InlineData("account')?$expand=other", "configuration")]
+    [InlineData("account", "connection")]
+    public async Task ExplorerMetadataReportsErrorsBeforeOpeningTheDataPipe(string? table, string code)
+    {
+        int requests = 0;
+        await using var backend = await CreateHarnessAsync((_, _) =>
+        {
+            requests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var error = await backend.CallAsync(new() { Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name, Table = table });
+        Assert.Equal("error", error.Kind);
+        Assert.Equal(code, error.Code);
+        Assert.Null(error.Pipe);
+        Assert.Equal(code == "connection" ? 1 : 0, requests);
+    }
+
+    [Fact]
+    public async Task ExplorerMetadataCancellationReachesDataverseBeforeThePipeOpens()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = TestContext.Current.CancellationToken;
+        await using var backend = await CreateHarnessAsync(async (_, requestToken) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, requestToken);
+            throw new InvalidOperationException("The request should have been cancelled.");
+        });
+        var id = Guid.NewGuid();
+        await backend.SendAsync(new() { Id = id, Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name, Table = "account" });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        await backend.SendAsync(new() { Id = id, Operation = "cancel" });
+        var reply = await backend.ReceiveAsync();
+        Assert.Equal(id, reply.Id);
+        Assert.Equal("cancelled", reply.Code);
+        Assert.Null(reply.Pipe);
+    }
 
     [Fact]
     public async Task MissingCredentialIsIdentifiedBeforeOpeningTheUploadPipe()

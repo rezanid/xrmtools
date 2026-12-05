@@ -9,7 +9,7 @@ public sealed class ODataSchemaBindingTests
     [InlineData("/Categories(1)?$filter=Address/Typo eq 'hello'", "Typo")]
     [InlineData("/Categories(1)?$filter=Address/Street eq 'hello'", null)]
     [InlineData("/Categories(1)?$filter=contains(Address/Typo,'hello')", "Typo")]
-    [InlineData("/Categories(1)?$orderby=Address/Typo", "Typo")]
+    [InlineData("/Categories?$orderby=Address/Typo", "Typo")]
     [InlineData("/Categories(%31)?$select=Address/%53treet", null)]
     [InlineData("/Categories('1')", "'1'")]
     [InlineData("/Categories(KeyID=1)", null)]

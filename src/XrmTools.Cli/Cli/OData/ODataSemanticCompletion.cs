@@ -2,7 +2,8 @@ namespace XrmTools.Cli;
 
 internal readonly record struct ODataCompletionContext(UrlSpan Replacement, string? EntitySet,
     bool Expand = false, ODataPathSegment[]? Expansion = null, ODataArgumentCompletion? Key = null,
-    ODataOperationCompletion? Operation = null, bool HasArguments = false, ODataFilterCompletion? Filter = null)
+    ODataOperationCompletion? Operation = null, bool HasArguments = false, ODataFilterCompletion? Filter = null,
+    ODataOrderByCompletion? OrderBy = null, ODataProjectionItem[]? SelectedColumns = null)
 {
     public const int Limit = 100;
 
@@ -12,6 +13,8 @@ internal readonly record struct ODataCompletionContext(UrlSpan Replacement, stri
         var prefix = target.AsSpan(Replacement.Start, offset - Replacement.Start);
         if (Filter is { } filter)
             return filter.GetItems(schema, target, offset);
+        if (OrderBy is { } orderBy)
+            return orderBy.GetItems(schema, target, prefix, Replacement);
         if (Operation is { } operation)
             return operation.GetItems(schema, target, prefix, Replacement, method);
         if (Key is { } key && EntitySet is { } setName)
@@ -29,7 +32,17 @@ internal readonly record struct ODataCompletionContext(UrlSpan Replacement, stri
                 new ODataSchemaBinding(schema, target).BindSegments(path, 0, path.Length, ref resource) is not null)
                 return [];
             if (resource is not { } resolved || schema.GetShape(resolved.Type) is not { } projectionShape) return [];
-            if (!Expand) return GetColumnItems(projectionShape.Columns, prefix, Replacement);
+            if (!Expand)
+            {
+                HashSet<string>? used = null;
+                if (SelectedColumns is { Length: > 1 } columns)
+                {
+                    foreach (var column in columns)
+                        if (column is { Group: null, Path: [{ Name: var name }] } && name != Replacement)
+                            (used ??= new(StringComparer.OrdinalIgnoreCase)).Add(Uri.UnescapeDataString(name.Slice(target).ToString()));
+                }
+                return GetColumnItems(projectionShape.Columns, prefix, Replacement, used);
+            }
             var navigations = new List<QueryCompletion>();
             foreach (var navigation in projectionShape.NavigationProperties)
             {
@@ -56,12 +69,13 @@ internal readonly record struct ODataCompletionContext(UrlSpan Replacement, stri
         return items.ToArray();
     }
 
-    public static QueryCompletion[] GetColumnItems(DataverseODataSchema.Column[] columns, ReadOnlySpan<char> prefix, UrlSpan replacement)
+    public static QueryCompletion[] GetColumnItems(DataverseODataSchema.Column[] columns, ReadOnlySpan<char> prefix, UrlSpan replacement,
+        HashSet<string>? used = null)
     {
         Span<int> matches = stackalloc int[Limit];
         int count = 0;
         for (int i = 0; i < columns.Length && count < matches.Length; i++)
-            if (columns[i].Name.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (columns[i].Name.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && used?.Contains(columns[i].Name) != true)
                 matches[count++] = i;
         if (count == 0) return [];
 
@@ -111,6 +125,8 @@ internal static class ODataSemanticCompletion
             return operation;
         if (ODataFilterCompletion.Find(syntax, target, index, offset) is { } filter)
             return new(new(offset, offset), null, Filter: filter);
+        if (ODataOrderByCompletion.Find(syntax, target, index, offset) is { } orderBy)
+            return orderBy;
         if (syntax.Path.Count != index + 1) return null;
         return FindProjection(target, syntax.Query, offset, name.Slice(target).ToString(), []);
     }
@@ -122,7 +138,7 @@ internal static class ODataSemanticCompletion
         {
             if (option.Value is not { } value || !value.ContainsCaret(offset) || option.Projection is not { } projection) continue;
             if (option.Kind == ODataOptionKind.Select && FindColumn(target, projection, offset) is { } column)
-                return new(column, entity, Expansion: expansion);
+                return new(column, entity, Expansion: expansion, SelectedColumns: projection);
             if (option.Kind != ODataOptionKind.Expand) continue;
             foreach (var item in projection)
             {

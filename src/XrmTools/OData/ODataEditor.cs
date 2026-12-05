@@ -94,7 +94,7 @@ internal sealed class ODataEditorOptions : IWpfTextViewCreationListener
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             string option = args.Item.DisplayText;
-            if (option is not ("$filter" or "$select" or "$expand") ||
+            if (option is not ("$filter" or "$select" or "$expand" or "$orderby") ||
                 latestEdit is not { } edit || edit.After != view.TextSnapshot) return;
 
             foreach (var change in edit.Changes)

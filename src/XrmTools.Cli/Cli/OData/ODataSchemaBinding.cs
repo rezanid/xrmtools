@@ -200,6 +200,8 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
         for (int i = 0; i < options.Count; i++)
         {
             var option = options[i];
+            if (option.Kind == ODataOptionKind.OrderBy && !resource.IsCollection)
+                return Error(option.Name, "$orderby requires a collection of rows.");
             if (option.Projection is { } projection)
                 foreach (var item in projection)
                 {
@@ -229,6 +231,9 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
         }
         return null;
     }
+
+    public ODataUrlError? BindExpression(Resource resource, ODataExpression expression, out Resource? result) =>
+        BindExpression(resource, expression, 0, out result);
 
     private ODataUrlError? BindExpression(Resource resource, ODataExpression expression, int depth, out Resource? result)
     {

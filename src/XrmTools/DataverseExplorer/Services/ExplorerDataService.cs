@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Core.Helpers;
 using XrmTools.DataverseExplorer.Models;
+using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.WebApi;
 using XrmTools.WebApi.Entities;
@@ -25,7 +26,8 @@ using XrmTools.WebApi.Types;
 [method: ImportingConstructor]
 internal sealed class ExplorerDataService(
     [Import] IWebApiService webApi,
-    [Import] ILogger<ExplorerDataService> logger) : IExplorerDataService
+    [Import] ILogger<ExplorerDataService> logger,
+    [Import] IExplorerTableMetadataClient tableMetadata) : IExplorerDataService
 {
     private const string assembliesQuery = "pluginassemblies?$select=name,version,isolationmode,publickeytoken,sourcetype,description,modifiedon";
     private const string plugintypesQuery = "plugintypes?" +
@@ -39,7 +41,6 @@ internal sealed class ExplorerDataService(
             "$expand=CustomAPIRequestParameters($select=displayname,uniquename,name,statecode,statuscode,logicalentityname,description,type,isoptional)," +
             "CustomAPIResponseProperties($select=displayname,uniquename,name,statecode,statuscode,logicalentityname,description,type))";
     private const string tablesQuery = "EntityDefinitions?$select=MetadataId,LogicalName,SchemaName,EntitySetName,DisplayName,Description,TableType,PrimaryIdAttribute,PrimaryNameAttribute,OwnershipType,ModifiedOn";
-    private const string tableDefinitionQuery = "EntityDefinitions(LogicalName='{0}')?$select=MetadataId,LogicalName,SchemaName,EntitySetName,DisplayName,Description,TableType,PrimaryIdAttribute,PrimaryNameAttribute,OwnershipType,ModifiedOn&$expand=Attributes($select=LogicalName,SchemaName,AttributeType,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn),ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute),OneToManyRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute),ManyToManyRelationships($select=SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName),Keys($select=LogicalName,SchemaName,EntityLogicalName,KeyAttributes)";
     private const string tableFormQuery = "systemforms({0})?$select=formid,formxmlmanaged,formpresentation,uniquename,ismanaged,isdefault,formjson,formxml,name,publishedon,description,type,canbedeleted,iscustomizable,formactivationstate";
     private const string tableFormsQuery = "systemforms?$select=formid,formxmlmanaged,formpresentation,uniquename,ismanaged,isdefault,name,publishedon,description,type,canbedeleted,iscustomizable,formactivationstate&$filter=objecttypecode eq '{0}'";
     private const string tableViewQuery = "savedqueries({0})?$select=savedqueryid,name,description,querytype,isquickfindquery,isdefault,advancedgroupby,columnsetxml,conditionalformatting,enablecrosspartition,fetchxml,iscustom,isdefault,isuserdefined,layoutjson,offlinesqlquery,roledisplayconditionsxml,statecode,statuscode,modifiedon,createdon";
@@ -207,16 +208,10 @@ internal sealed class ExplorerDataService(
 
     public async Task<IEnumerable<ExplorerNodeBase>> LoadTableChildrenAsync(TableNode table, CancellationToken cancellationToken)
     {
-        EntityMetadata metadata;
+        ExplorerTableMetadata metadata;
         try
         {
-            using var response = await webApi.GetAsync(
-                tableDefinitionQuery.FormatWith(EscapeODataString(table.LogicalName)),
-                cancellationToken);
-
-            var root = await response.Content.ReadRootAsync();
-            metadata = root.ToObject<EntityMetadata>() ?? throw new InvalidOperationException(
-                $"Unable to deserialize entity metadata for table '{table.LogicalName}'.");
+            metadata = await tableMetadata.ReadAsync(table.LogicalName, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -231,20 +226,20 @@ internal sealed class ExplorerDataService(
         table.Children.Clear();
 
         var columnsGroup = CreateTableGroupNode(table, "Columns", KnownMonikers.Column);
-        foreach (var attribute in metadata.Attributes?.OrderBy(a => GetAttributeDisplayName(a), StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<AttributeMetadata>())
+        foreach (var attribute in metadata.Columns)
         {
             columnsGroup.Children.Add(new TableColumnNode
             {
                 ImageMoniker = KnownMonikers.Column,
                 Id = $"{table.LogicalName}:column:{attribute.LogicalName ?? attribute.SchemaName ?? Guid.NewGuid().ToString()}",
                 LogicalName = attribute.LogicalName ?? string.Empty,
-                DisplayName = GetAttributeDisplayName(attribute),
-                Description = GetLabelText(attribute.Description),
+                DisplayName = attribute.DisplayName,
+                Description = attribute.Description,
                 SchemaName = attribute.SchemaName,
-                ColumnType = attribute.AttributeTypeName?.ToString() ?? attribute.AttributeType.ToString(),
+                ColumnType = attribute.ColumnType,
                 IsPrimaryId = attribute.IsPrimaryId,
                 IsPrimaryName = attribute.IsPrimaryName,
-                IsCustom = attribute.IsCustomAttribute,
+                IsCustom = attribute.IsCustom,
                 ModifiedOn = attribute.ModifiedOn,
                 Parent = columnsGroup,
             });
@@ -252,29 +247,29 @@ internal sealed class ExplorerDataService(
         table.Children.Add(columnsGroup);
 
         var relationshipsGroup = CreateTableGroupNode(table, "Relations", KnownMonikers.Relationship);
-        foreach (var relation in metadata.ManyToOneRelationships?.OrderBy(r => r.SchemaName ?? string.Empty, StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<OneToManyRelationshipMetadata>())
+        foreach (var relation in metadata.Relations)
         {
-            relationshipsGroup.Children.Add(CreateRelationshipNode("Many-To-One", relation.SchemaName, relation.ReferencedEntity, relation.ReferencedAttribute, relation.ReferencingEntity, relation.ReferencingAttribute, null, relationshipsGroup));
-        }
-        foreach (var relation in metadata.OneToManyRelationships?.OrderBy(r => r.SchemaName ?? string.Empty, StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<OneToManyRelationshipMetadata>())
-        {
-            relationshipsGroup.Children.Add(CreateRelationshipNode("One-To-Many", relation.SchemaName, relation.ReferencedEntity, relation.ReferencedAttribute, relation.ReferencingEntity, relation.ReferencingAttribute, null, relationshipsGroup));
-        }
-        foreach (var relation in metadata.ManyToManyRelationships?.OrderBy(r => r.SchemaName ?? string.Empty, StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<ManyToManyRelationshipMetadata>())
-        {
-            relationshipsGroup.Children.Add(CreateRelationshipNode("Many-To-Many", relation.SchemaName, relation.Entity1LogicalName, null, relation.Entity2LogicalName, null, relation.IntersectEntityName, relationshipsGroup));
+            string kind = relation.Kind switch
+            {
+                ExplorerRelationKind.ManyToOne => "Many-To-One",
+                ExplorerRelationKind.OneToMany => "One-To-Many",
+                ExplorerRelationKind.ManyToMany => "Many-To-Many",
+                _ => throw new InvalidOperationException("The backend returned an unknown relationship type.")
+            };
+            relationshipsGroup.Children.Add(CreateRelationshipNode(kind, relation.SchemaName, relation.ReferencedEntity,
+                relation.ReferencedAttribute, relation.ReferencingEntity, relation.ReferencingAttribute, relation.IntersectEntityName, relationshipsGroup));
         }
         table.Children.Add(relationshipsGroup);
 
         var keysGroup = CreateTableGroupNode(table, "Keys", KnownMonikers.Key);
-        foreach (var key in metadata.Keys?.OrderBy(k => k.LogicalName ?? string.Empty, StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<EntityKeyMetadata>())
+        foreach (var key in metadata.Keys)
         {
             keysGroup.Children.Add(new TableKeyNode
             {
                 ImageMoniker = KnownMonikers.Key,
                 Id = $"{table.LogicalName}:key:{key.LogicalName ?? key.SchemaName ?? Guid.NewGuid().ToString()}",
                 LogicalName = key.LogicalName ?? string.Empty,
-                DisplayName = key.DisplayName?.UserLocalizedLabel?.Label ?? key.LogicalName ?? "Key",
+                DisplayName = key.DisplayName,
                 Description = string.Empty,
                 SchemaName = key.SchemaName,
                 KeyAttributes = key.KeyAttributes is { Length: > 0 } ? string.Join(", ", key.KeyAttributes) : string.Empty,
@@ -455,13 +450,6 @@ internal sealed class ExplorerDataService(
         return GetLabelText(entity.DisplayName) is string displayName && !string.IsNullOrWhiteSpace(displayName)
             ? displayName
             : entity.LogicalName;
-    }
-
-    private static string GetAttributeDisplayName(AttributeMetadata attribute)
-    {
-        return GetLabelText(attribute.DisplayName) is string displayName && !string.IsNullOrWhiteSpace(displayName)
-            ? displayName
-            : attribute.LogicalName ?? "Column";
     }
 
     private static string GetLabelText(Label? label)

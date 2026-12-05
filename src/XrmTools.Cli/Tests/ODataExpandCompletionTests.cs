@@ -45,6 +45,8 @@ public sealed class ODataExpandCompletionTests
     [InlineData("/contacts?$expand=parentcustomerid_account($filter=name eq {{value;,}};$select=na|)", "name", "na")]
     [InlineData("/contacts?$expand=parentcustomerid_account($select=name),parentcustomerid_contact($select=full|)", "fullname", "full")]
     [InlineData("/contacts?$expand=childContacts($select=full|)&$top=1", "fullname", "full")]
+    [InlineData("/contacts?$select=FULLNAME,|", "", "")]
+    [InlineData("/contacts?$expand=parentcustomerid_account($select=|,name)", "", "")]
     [InlineData("/contacts?$expand=childContacts($expand=parent|)", "parentcustomerid_account,parentcustomerid_contact", "parent")]
     [InlineData("/contacts?$expand=childContacts($expand=parentcustomerid_account($select=|))", "name", "")]
     [InlineData("/contacts?$expand=parentcustomerid_account($expand=anything($select=na|))", "", "")]
