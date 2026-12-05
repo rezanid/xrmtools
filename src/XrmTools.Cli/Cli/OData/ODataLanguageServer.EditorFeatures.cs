@@ -7,7 +7,7 @@ namespace XrmTools.Cli;
 internal sealed partial class ODataLanguageServer
 {
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
-    public async Task<object?> Hover(CompletionRequest request, CancellationToken cancellationToken)
+    public async Task<HoverResult?> Hover(CompletionRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (schema is not { } available || environment is not { } selected ||
@@ -93,12 +93,11 @@ internal sealed partial class ODataLanguageServer
         }
         return null;
 
-        object Result(UrlSpan span, string content) =>
-            new { range = target.Map(span), contents = new { kind = "plaintext", value = content } };
+        HoverResult Result(UrlSpan span, string content) => new(target.Map(span), new("plaintext", content));
     }
 
     [JsonRpcMethod("textDocument/signatureHelp", UseSingleObjectParameterDeserialization = true)]
-    public object? SignatureHelp(CompletionRequest request, CancellationToken cancellationToken)
+    public SignatureHelpResult? SignatureHelp(CompletionRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (schema is not { } available || environment is not { } selected ||
@@ -127,11 +126,11 @@ internal sealed partial class ODataLanguageServer
                     if (active < 0)
                         active = Array.FindIndex(operation.Parameters, parameter => !named.Any(argument => argument.Name == parameter.Name));
                     var parameters = operation.Parameters.Select(parameter =>
-                        new { label = $"{parameter.Name}: {parameter.Type}" + (parameter.Optional ? " (optional)" : "") }).ToArray();
-                    string label = $"{name}({string.Join(", ", parameters.Select(parameter => parameter.label))})";
-                    return new { label, parameters, activeParameter = Math.Max(0, active) };
+                        new SignatureParameter($"{parameter.Name}: {parameter.Type}" + (parameter.Optional ? " (optional)" : ""))).ToArray();
+                    string label = $"{name}({string.Join(", ", parameters.Select(parameter => parameter.Label))})";
+                    return new Signature(label, parameters, Math.Max(0, active));
                 }).ToArray();
-            return signatures.Length == 0 ? null : new { signatures, activeSignature = 0, activeParameter = signatures[0].activeParameter };
+            return signatures.Length == 0 ? null : new(signatures, 0, signatures[0].ActiveParameter);
         }
         return null;
     }
@@ -155,26 +154,20 @@ internal sealed partial class ODataLanguageServer
             var selection = new Range(new(section.Line, column), new(section.Line, Math.Min(column + section.Method.Length, lines[section.Line].Length)));
             if (!hierarchicalSymbols)
             {
-                symbols.Add(new { name, kind, location = new { uri = request.TextDocument.Uri, range = selection } });
+                symbols.Add(new SymbolInformation(name, kind, new(request.TextDocument.Uri, selection)));
                 continue;
             }
-            symbols.Add(new
-            {
-                name,
-                detail = section.Name.Length == 0 ? "" : requestLine,
-                kind,
-                range = new Range(new(section.StartLine, 0), new(last, lines[last].Length)),
-                selectionRange = selection
-            });
+            symbols.Add(new DocumentSymbol(name, section.Name.Length == 0 ? "" : requestLine, kind,
+                new(new(section.StartLine, 0), new(last, lines[last].Length)), selection));
         }
         return symbols.ToArray();
     }
 
     [JsonRpcMethod("textDocument/foldingRange", UseSingleObjectParameterDeserialization = true)]
-    public object[] FoldingRanges(DocumentRequest request, CancellationToken cancellationToken)
+    public FoldingRange[] FoldingRanges(DocumentRequest request, CancellationToken cancellationToken)
     {
         if (!TryGetOpenDocument(request.TextDocument, out var document)) return [];
-        var folds = new List<object>();
+        var folds = new List<FoldingRange>();
         foreach (var (line, target) in document.Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -192,7 +185,7 @@ internal sealed partial class ODataLanguageServer
                     if (item.Group is not { IsClosed: true } group) continue;
                     var range = target.Map(new(group.Span.Start - 1, group.Span.End));
                     if (range.End.Line > range.Start.Line)
-                        folds.Add(new { startLine = range.Start.Line, endLine = range.End.Line, kind = "region" });
+                        folds.Add(new(range.Start.Line, range.End.Line, "region"));
                     AddGroups(group.Options, target);
                 }
             }
@@ -200,14 +193,14 @@ internal sealed partial class ODataLanguageServer
     }
 
     [JsonRpcMethod("textDocument/codeAction", UseSingleObjectParameterDeserialization = true)]
-    public object[] CodeActions(CodeActionRequest request, CancellationToken cancellationToken)
+    public CodeAction[] CodeActions(CodeActionRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!TryGetOpenDocument(request.TextDocument, out var document) ||
             !document.Targets.TryGetValue(request.Range.Start.Line, out var target)) return [];
 
         var source = target.Source;
-        var result = new List<object>();
+        var result = new List<CodeAction>();
         if (source.Syntax.Errors is [{ Message: "Missing closing parenthesis in the OData URL." } missing] &&
             Overlaps(request.Range, target.Map(missing.Span)))
         {
@@ -232,11 +225,8 @@ internal sealed partial class ODataLanguageServer
         }
         return result.ToArray();
 
-        void Add(string title, Range range, string newText) => result.Add(new
-        {
-            title, kind = "quickfix",
-            edit = new { changes = new Dictionary<string, object> { [request.TextDocument.Uri] = new[] { new { range, newText } } } }
-        });
+        void Add(string title, Range range, string newText) => result.Add(new(title, "quickfix",
+            new(Changes: new() { [request.TextDocument.Uri] = [new(range, newText)] })));
     }
 
     private bool TryGetOpenDocument(DocumentIdentifier identifier, out OpenSnapshot document)
@@ -333,18 +323,18 @@ internal sealed partial class ODataLanguageServer
     }
 
     [JsonRpcMethod("textDocument/prepareRename", UseSingleObjectParameterDeserialization = true)]
-    public object? PrepareRename(CompletionRequest request, CancellationToken cancellationToken)
+    public PrepareRenameResult? PrepareRename(CompletionRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!initialized || shutdown || !documents.TryGetValue(request.TextDocument.Uri, out var document) ||
             ODataRename.Find(document.Text, request.Position.Line, request.Position.Character) is not { } rename)
             return null;
 
-        return new { range = RenameRange(rename.Active), placeholder = rename.Active.Name };
+        return new(RenameRange(rename.Active), rename.Active.Name);
     }
 
     [JsonRpcMethod("textDocument/rename", UseSingleObjectParameterDeserialization = true)]
-    public object? Rename(RenameRequest request, CancellationToken cancellationToken)
+    public WorkspaceEdit? Rename(RenameRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string uri = request.TextDocument.Uri;
@@ -356,10 +346,10 @@ internal sealed partial class ODataLanguageServer
         if (request.NewName == rename.Active.Name) return null;
 
         cancellationToken.ThrowIfCancellationRequested();
-        var edits = rename.Occurrences.Select(occurrence => new { range = RenameRange(occurrence), newText = request.NewName }).ToArray();
+        var edits = rename.Occurrences.Select(occurrence => new TextEdit(RenameRange(occurrence), request.NewName ?? "")).ToArray();
         if (versionedWorkspaceEdits)
-            return new { documentChanges = new[] { new { textDocument = new { uri, version = document.Version }, edits } } };
-        return new { changes = new Dictionary<string, object>(StringComparer.Ordinal) { [uri] = edits } };
+            return new(DocumentChanges: [new(new(uri, document.Version), edits)]);
+        return new(Changes: new(StringComparer.Ordinal) { [uri] = edits });
     }
 
     private static Range RenameRange(ODataRenameOccurrence occurrence) =>

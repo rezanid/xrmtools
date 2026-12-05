@@ -14,6 +14,7 @@
     <ProjectReference Include="../Connections/XrmTools.Connections.csproj" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="StreamJsonRpc" Version="2.22.11" />
+    <Compile Include="../../XrmTools.Core/Environments/ExplorerTableMetadata.cs" Link="Explorer/ExplorerTableMetadata.cs" />
     <!-- Share the parser with the VSIX without referencing the .NET Framework assembly. -->
     <Compile Include="../../XrmTools.Core/OData/ODataAssertion.cs;
                       ../../XrmTools.Core/OData/ODataBuiltInVariables.cs;

@@ -83,15 +83,18 @@ internal sealed class BackendHarness : IAsyncDisposable
         return result;
     }
 
-    public async Task<int?> TransferAsync(HttpMethod method, string path, Stream? upload, Stream download,
-        string? contentType = null)
-    {
-        var request = new BackendRequest
+    public Task<int?> TransferAsync(HttpMethod method, string path, Stream? upload, Stream download,
+        string? contentType = null) =>
+        TransferAsync(new BackendRequest
         {
-            Id = Guid.NewGuid(), Operation = "http.send", Environment = environment, Method = method.Method, Path = path,
+            Operation = "http.send", Environment = environment, Method = method.Method, Path = path,
             Upload = upload is not null, ContentLength = upload?.Length,
             Headers = contentType is null ? null : new() { ["Content-Type"] = [contentType] }
-        };
+        }, upload, download);
+
+    public async Task<int?> TransferAsync(BackendRequest request, Stream? upload, Stream download)
+    {
+        request = request with { Id = Guid.NewGuid() };
         await SendAsync(request);
         if (upload is not null)
         {

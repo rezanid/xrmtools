@@ -7,7 +7,7 @@ using XrmTools.OData;
 
 namespace XrmTools.Cli.Tests;
 
-public sealed class ODataLanguageServerTests
+public sealed partial class ODataLanguageServerTests
 {
     [Theory]
     [InlineData(true)]
@@ -65,7 +65,7 @@ public sealed class ODataLanguageServerTests
         Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32());
         Assert.Contains("letters, digits, or underscores", invalid.GetProperty("error").GetProperty("message").GetString());
 
-        await RequestAsync("shutdown", null);
+        Assert.Equal(JsonValueKind.Null, (await RequestAsync("shutdown", null)).GetProperty("result").ValueKind);
         await SendAsync(client, new { jsonrpc = "2.0", method = "exit" }, token);
         await running.WaitAsync(token);
 
@@ -413,6 +413,32 @@ public sealed class ODataLanguageServerTests
         var closer = Assert.Single(closers.EnumerateArray());
         Assert.Equal("Close the OData group", closer.GetProperty("title").GetString());
 
+        const string sortOption = "  &$orderby=";
+        const string sortDirection = "  &$orderby=name ";
+        await EditAsync(14, "GET /accounts\n  ?$select=name\n" + sortOption + "\n###\nGET /accounts\n  ?$select=name\n" + sortDirection);
+        var orderBy = await CompleteAsync(2, sortOption.Length);
+        var nameItem = Assert.Single(orderBy.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("label").GetString() == "name");
+        Assert.Equal(10, nameItem.GetProperty("kind").GetInt32());
+        Assert.Equal(sortOption.Length, nameItem.GetProperty("textEdit").GetProperty("range").GetProperty("start").GetProperty("character").GetInt32());
+        Assert.Equal(sortOption.Length, orderBy.GetProperty("itemDefaults").GetProperty("editRange")
+            .GetProperty("start").GetProperty("character").GetInt32());
+        var directions = (await CompleteAsync(6, sortDirection.Length)).GetProperty("items").EnumerateArray();
+        Assert.Equal(["asc", "desc"], directions.Select(item => item.GetProperty("label").GetString()));
+
+        const string keyedSort = "GET /accounts(name='1',_ownerid_value='{{ownerId}}')\n" +
+            "  ?$select=name\n  &$expand=ownerid($select=name)\n  &$orderby=";
+        await EditAsync(15, keyedSort);
+        Assert.Empty((await CompleteAsync(3, sortOption.Length)).GetProperty("items").EnumerateArray());
+        var keyedDiagnostics = await EditAsync(16, keyedSort + "name");
+        Assert.Contains(keyedDiagnostics.GetProperty("diagnostics").EnumerateArray(),
+            item => item.GetProperty("message").GetString() == "$orderby requires a collection of rows.");
+
+        const string narrowedSort = "  &$orderby=accountnumber,acc";
+        await EditAsync(17, "GET /accounts\n  ?$select=accountid\n" + narrowedSort);
+        var narrowed = Assert.Single((await CompleteAsync(2, narrowedSort.Length)).GetProperty("items").EnumerateArray());
+        Assert.Equal("accountid", narrowed.GetProperty("label").GetString());
+
         await SendAsync(client, new { jsonrpc = "2.0", id = 2, method = "shutdown" }, token);
         await ReceiveResponseAsync(2);
         await SendAsync(client, new { jsonrpc = "2.0", method = "exit" }, token);
@@ -474,6 +500,54 @@ public sealed class ODataLanguageServerTests
                 await Task.Delay(1, token);
             }
         }
+    }
+
+    [Fact]
+    public async Task CancellingHoverKeepsServerAvailable()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var (client, server) = FullDuplexStream.CreatePair();
+        using var clientStream = client;
+        using var serverStream = server;
+        var schema = await DataverseODataSchemaTests.ReadSchemaAsync("accounts");
+        var hoverStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = ODataLanguageServer.RunAsync(server, server, token, (_, _) => Task.FromResult(schema),
+            loadColumnDetails: async (_, _, cancellationToken) =>
+            {
+                hoverStarted.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                throw new InvalidOperationException("The metadata request must only complete upon cancellation.");
+            });
+        const string uri = "file:///cancel.odata";
+        const string query = "GET /accounts?$select=name";
+        var textDocument = new { uri };
+        await SendAsync(client, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { capabilities = new { } } }, token);
+        Assert.True((await ReceiveAsync(client, token)).TryGetProperty("result", out _));
+        await SendAsync(client, new { jsonrpc = "2.0", method = "xrmtools/odata/setEnvironment",
+            @params = new { name = "dev", organizationUrl = "https://dev.example.invalid" } }, token);
+        await SendAsync(client, new { jsonrpc = "2.0", method = "textDocument/didOpen",
+            @params = new { textDocument = new { uri, version = 1, text = query + MetadataReadyProbe } } }, token);
+        await WaitForMetadataAsync(client, uri, token);
+
+        await SendAsync(client, new { jsonrpc = "2.0", id = "hover", method = "textDocument/hover",
+            @params = new { textDocument, position = new { line = 0, character = query.Length - 1 } } }, token);
+        await hoverStarted.Task.WaitAsync(token);
+        await SendAsync(client, new { jsonrpc = "2.0", method = "$/cancelRequest", @params = new { id = "hover" } }, token);
+        var cancelled = await ReceiveAsync(client, token);
+        Assert.Equal("hover", cancelled.GetProperty("id").GetString());
+        Assert.Equal(-32800, cancelled.GetProperty("error").GetProperty("code").GetInt32());
+
+        await SendAsync(client, new { jsonrpc = "2.0", id = 2, method = "textDocument/completion",
+            @params = new { textDocument, position = new { line = 0, character = query.Length - 2 } } }, token);
+        var completion = await ReceiveAsync(client, token);
+        Assert.Contains(completion.GetProperty("result").GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("label").GetString() == "name");
+        await SendAsync(client, new { jsonrpc = "2.0", id = 3, method = "shutdown" }, token);
+        Assert.Equal(JsonValueKind.Null, (await ReceiveAsync(client, token)).GetProperty("result").ValueKind);
+        await SendAsync(client, new { jsonrpc = "2.0", method = "exit" }, token);
+        await running.WaitAsync(token);
     }
 
     [Fact]
@@ -547,12 +621,25 @@ public sealed class ODataLanguageServerTests
             Assert.Empty((await ReadDiagnosticsAsync(output, uri, token)).GetProperty("diagnostics").EnumerateArray());
             var completion = Assert.Single((await CompleteAsync(1, edit.Length)).GetProperty("items").EnumerateArray());
             Assert.Equal("$select", completion.GetProperty("label").GetString());
+            Assert.False(completion.TryGetProperty("data", out _));
+            Assert.Empty(completion.GetProperty("commitCharacters").EnumerateArray());
+            Assert.Equal(1, completion.GetProperty("insertTextFormat").GetInt32());
+            Assert.Equal("$select", completion.GetProperty("filterText").GetString());
             var textEdit = completion.GetProperty("textEdit");
             Assert.Equal("$select=", textEdit.GetProperty("newText").GetString());
             var replacement = textEdit.GetProperty("range");
             Assert.Equal(1, replacement.GetProperty("start").GetProperty("line").GetInt32());
             Assert.Equal(edit.Length - 3, replacement.GetProperty("start").GetProperty("character").GetInt32());
             Assert.Equal(edit.Length, replacement.GetProperty("end").GetProperty("character").GetInt32());
+            await SendAsync(input, new
+            {
+                jsonrpc = "2.0", id = "invalid", method = "textDocument/completion",
+                @params = new { textDocument = new { uri }, position = new[] { 1, 2 } }
+            }, token);
+            var invalid = await ReceiveAsync(output, token);
+            Assert.Equal("invalid", invalid.GetProperty("id").GetString());
+            Assert.True(invalid.TryGetProperty("error", out _));
+            Assert.Single((await CompleteAsync(1, edit.Length)).GetProperty("items").EnumerateArray());
             Assert.Empty((await CompleteAsync(3, "GET /accounts?$se".Length)).EnumerateArray());
             var nested = Assert.Single((await CompleteAsync(5, nestedEdit.Length - 1)).GetProperty("items").EnumerateArray());
             Assert.Equal(14, nested.GetProperty("kind").GetInt32());
@@ -612,6 +699,7 @@ public sealed class ODataLanguageServerTests
             await SendAsync(input, new { jsonrpc = "2.0", method = "textDocument/didClose", @params = new { textDocument = new { uri } } }, token);
             var closed = await ReadDiagnosticsAsync(output, uri, token);
             Assert.Empty(closed.GetProperty("diagnostics").EnumerateArray());
+            Assert.False(closed.TryGetProperty("version", out _));
 
             await SendAsync(input, new { jsonrpc = "2.0", id = 2, method = "shutdown" }, token);
             var shutdown = await ReceiveAsync(output, token);
@@ -649,6 +737,17 @@ public sealed class ODataLanguageServerTests
                 @params = new { textDocument = new { uri }, position = new { line, character } }
             }, token);
             return (await ReceiveAsync(output, token)).GetProperty("result");
+        }
+    }
+
+    private const string MetadataReadyProbe = "\n###\nGET /accounts?$select=unknowncolumn";
+
+    private static async Task WaitForMetadataAsync(Stream stream, string uri, CancellationToken token)
+    {
+        while (true)
+        {
+            var diagnostics = (await ReadDiagnosticsAsync(stream, uri, token)).GetProperty("diagnostics");
+            if (diagnostics.EnumerateArray().Any(item => item.GetProperty("severity").GetInt32() == 2)) return;
         }
     }
 

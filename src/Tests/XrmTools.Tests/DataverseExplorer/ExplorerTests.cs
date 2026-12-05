@@ -12,6 +12,7 @@ using Xunit;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.ViewModels;
+using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.CodeGen.CustomApi;
 using XrmTools.OData;
@@ -214,7 +215,7 @@ public sealed class ExplorerTests
         webApi.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<PluginAssembly>>>(), false, It.IsAny<CancellationToken>()))
             .Callback<WebApiRequest<ODataQueryResponse<PluginAssembly>>, bool, CancellationToken>((request, _, _) => requests.Add(request.RequestUri!.OriginalString))
             .ReturnsAsync(new ODataQueryResponse<PluginAssembly> { Value = [new PluginAssembly { Id = Guid.NewGuid(), Name = "Contoso.Plugins" }] });
-        var data = new ExplorerDataService(webApi.Object, Mock.Of<ILogger<ExplorerDataService>>());
+        var data = new ExplorerDataService(webApi.Object, Mock.Of<ILogger<ExplorerDataService>>(), Mock.Of<IExplorerTableMetadataClient>());
         var package = Assert.Single(data.LoadPackagesAsync(CancellationToken.None).GetAwaiter().GetResult());
         Assert.Equal(packageId, package.PackageId);
         Assert.Equal("1.2.3", package.Version);
@@ -226,6 +227,40 @@ public sealed class ExplorerTests
         Assert.Contains("_packageid_value eq null", requests[2]);
         Assert.All(requests, request => Assert.DoesNotContain("content", request));
     });
+
+    [Fact]
+    public void TableLoaderUsesBackendMetadataAndKeepsTheExistingExplorerGroups() => OnSta(() =>
+    {
+        var webApi = new Mock<IWebApiService>(MockBehavior.Strict);
+        webApi.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<SystemForm>>>(), false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ODataQueryResponse<SystemForm> { Value = [] });
+        webApi.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<SavedQuery>>>(), false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ODataQueryResponse<SavedQuery> { Value = [] });
+        var metadata = new Mock<IExplorerTableMetadataClient>(MockBehavior.Strict);
+        metadata.Setup(client => client.ReadAsync("account", CancellationToken.None)).ReturnsAsync(new ExplorerTableMetadata(
+            [new("name", "Name", "Account Name", "Display name", "String", false, true, false, null)],
+            [new(ExplorerRelationKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null)],
+            [new("account_key", "Account_Key", "Account Key", ["name", "accountnumber"])]));
+        var data = new ExplorerDataService(webApi.Object, Mock.Of<ILogger<ExplorerDataService>>(), metadata.Object);
+        var table = new TableNode { LogicalName = "account" };
+        data.LoadTableChildrenAsync(table, CancellationToken.None).GetAwaiter().GetResult();
+
+        Assert.Equal(["Columns", "Relations", "Keys", "Forms", "Views"], table.Children.Select(group => group.DisplayName));
+        Assert.All(table.Children, group => Assert.Same(table, group.Parent));
+        var column = Assert.IsType<TableColumnNode>(Assert.Single(table.Children[0].Children));
+        Assert.Equal("account:column:name", column.Id);
+        Assert.Equal("Account Name", column.DisplayName);
+        Assert.True(column.IsPrimaryName);
+        Assert.Same(table.Children[0], column.Parent);
+        var relation = Assert.IsType<TableRelationshipNode>(Assert.Single(table.Children[1].Children));
+        Assert.Equal("One-To-Many", relation.RelationType);
+        Assert.Equal("parentcustomerid", relation.ReferencingAttribute);
+        var key = Assert.IsType<TableKeyNode>(Assert.Single(table.Children[2].Children));
+        Assert.Equal("name, accountnumber", key.KeyAttributes);
+        Assert.True(table.AreChildrenLoaded);
+        metadata.Verify(client => client.ReadAsync("account", CancellationToken.None), Times.Once);
+    });
+
     [Fact]
     public void RefreshMenuIsLimitedToUsefulNodes() => OnSta(() =>
     {

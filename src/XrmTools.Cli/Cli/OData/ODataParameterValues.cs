@@ -25,7 +25,7 @@ internal static class ODataParameterValues
                     ? prefix[..quote] : null;
                 foreach (string member in definition.Members)
                 {
-                    string edit = json ? JsonSerializer.Serialize(member) : $"{type}'{member}'";
+                    string edit = json ? JsonSerializer.Serialize(member, ODataLanguageServer.ProtocolJson.Default.String) : $"{type}'{member}'";
                     string filter = matchMember ? member : qualifier is not null ? $"{qualifier}'{member}'"
                         : quote == 0 ? $"'{member}'" : edit;
                     Add(member, edit, filter, type);

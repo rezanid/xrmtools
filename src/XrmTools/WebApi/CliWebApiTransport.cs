@@ -53,6 +53,35 @@ internal sealed class CliWebApiTransport
             foreach (var header in content.Headers.Where(header => !header.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)))
                 headers.Add(header.Key, header.Value.ToArray());
 
+        return await RelayAsync("http.send", new
+        {
+            environment = environment.Name,
+            organizationUrl = url.GetLeftPart(UriPartial.Authority),
+            method = request.Method.Method,
+            path = target.PathAndQuery,
+            expectedPrincipal,
+            headers,
+            upload = content is not null,
+            contentLength
+        }, request, token).ConfigureAwait(false);
+    }
+
+    public async Task<ExplorerTableMetadata> ReadTableMetadataAsync(DataverseEnvironment environment, string logicalName, CancellationToken token)
+    {
+        using var response = await RelayAsync("explorer.tableMetadata", new
+        {
+            environment = environment.Name,
+            organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
+            table = logicalName
+        }, request: null, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync(body, ExplorerMetadataJson.Default.ExplorerTableMetadata, token).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The backend returned no table metadata.");
+    }
+
+    private async Task<HttpResponseMessage> RelayAsync(string operation, object arguments, HttpRequestMessage? request, CancellationToken token)
+    {
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         var relayToken = lifetime.Token;
         var responseReady = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -70,17 +99,7 @@ internal sealed class CliWebApiTransport
             HttpResponseMessage? bodyless = null;
             try
             {
-                await callBackend("http.send", new
-                {
-                    environment = environment.Name,
-                    organizationUrl = url.GetLeftPart(UriPartial.Authority),
-                    method = request.Method.Method,
-                    path = target.PathAndQuery,
-                    expectedPrincipal,
-                    headers,
-                    upload = content is not null,
-                    contentLength
-                }, async message =>
+                await callBackend(operation, arguments, async message =>
                 {
                     switch (message.GetProperty("kind").GetString())
                     {
@@ -88,7 +107,7 @@ internal sealed class CliWebApiTransport
                             using (var upload = OpenPipe(message, PipeDirection.Out, relayToken))
                             using (relayToken.Register(() => upload.Dispose()))
                             {
-                                await content!.CopyToAsync(upload).ConfigureAwait(false);
+                                await request!.Content!.CopyToAsync(upload).ConfigureAwait(false);
                             }
                             break;
                         case "headers":

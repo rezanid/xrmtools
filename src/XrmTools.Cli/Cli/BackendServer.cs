@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using XrmTools.Connections;
+using XrmTools.Environments;
 
 namespace XrmTools.Cli;
 
@@ -23,6 +24,7 @@ internal sealed record BackendRequest
     public long? OwnerWindow { get; init; }
     public string? Method { get; init; }
     public string? Path { get; init; }
+    public string? Table { get; init; }
     public Dictionary<string, string[]>? Headers { get; init; }
     public bool Upload { get; init; }
     public long? ContentLength { get; init; }
@@ -204,6 +206,9 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
             case "http.send":
                 await SendAsync(request, await FindAsync(request, token), emit, token);
                 return result;
+            case "explorer.tableMetadata":
+                await SendTableMetadataAsync(request, await FindAsync(request, token), emit, token);
+                return result;
             default: throw new ConnectionConfigurationException("Unknown backend operation.");
         }
     }
@@ -244,14 +249,37 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
             .ToDictionary(group => group.Key, group => group.SelectMany(pair => pair.Value).ToArray(), StringComparer.OrdinalIgnoreCase);
         var hasBody = request.Method != HttpMethod.Head && response.Content.Headers.ContentLength != 0 &&
             (int)response.StatusCode is not (204 or 205 or 304);
-        var downloadName = hasBody ? NewPipeName() : null;
+        await SendDownloadAsync(message.Id, (int)response.StatusCode, headers, hasBody ? CopyBodyAsync : null, emit, token);
+
+        async Task CopyBodyAsync(Stream destination)
+        {
+            await using var body = await response.Content.ReadAsStreamAsync(token);
+            await body.CopyToAsync(destination, CopyBufferSize, token);
+        }
+    }
+
+    private async Task SendTableMetadataAsync(BackendRequest request, EnvironmentProfile profile, Func<BackendEvent, Task> emit,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(5));
+        var token = deadline.Token;
+        var metadata = await ExplorerTableMetadataReader.ReadAsync(connections, profile, Required(request.Table), token);
+        await SendDownloadAsync(request.Id, 200, new() { ["Content-Type"] = ["application/json"] },
+            destination => JsonSerializer.SerializeAsync(destination, metadata, ExplorerMetadataJson.Default.ExplorerTableMetadata, token),
+            emit, token);
+    }
+
+    private async Task SendDownloadAsync(Guid id, int status, Dictionary<string, string[]> headers,
+        Func<Stream, Task>? writeBody, Func<BackendEvent, Task> emit, CancellationToken token)
+    {
+        var downloadName = writeBody is not null ? NewPipeName() : null;
         using var download = downloadName is null ? null : OpenPipe(downloadName, PipeDirection.Out);
-        await emit(new(message.Id, "headers") { Status = (int)response.StatusCode, Headers = headers, Pipe = downloadName });
+        await emit(new(id, "headers") { Status = status, Headers = headers, Pipe = downloadName });
         if (download is not null)
         {
             await download.WaitForConnectionAsync(token);
-            await using var body = await response.Content.ReadAsStreamAsync(token);
-            await body.CopyToAsync(download, CopyBufferSize, token);
+            await writeBody!(download);
         }
     }
 

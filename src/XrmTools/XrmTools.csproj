@@ -192,6 +192,7 @@
     <Compile Include="DataverseExplorer\Models\ArtifactNodes.cs" />
     <Compile Include="DataverseExplorer\Models\ExplorerNodeBase.cs" />
     <Compile Include="DataverseExplorer\Services\ExplorerDataService.cs" />
+    <Compile Include="DataverseExplorer\Services\ExplorerTableMetadataClient.cs" />
     <Compile Include="DataverseExplorer\Services\IExplorerDataService.cs" />
     <Compile Include="DataverseExplorer\Services\ExplorerCategoryProviders.cs" />
     <Compile Include="DataverseExplorer\Services\ExplorerCommandProviders.cs" />
