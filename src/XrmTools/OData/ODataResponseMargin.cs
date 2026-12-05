@@ -20,6 +20,7 @@ using Microsoft.VisualStudio.Threading;
 using System;
 using System.ComponentModel;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,8 +28,10 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Threading;
 using System.Collections.Generic;
 using XrmTools.Options;
 using XrmTools.Shell.Styles;
@@ -71,8 +74,10 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private Guid? trackedRequestId;
     private readonly TextBox body = ResponseText();
     private readonly DockPanel bodyPage = new();
-    private readonly Button saveTab = ExportButton(KnownMonikers.Save, "Save response tab");
-    private readonly Button saveAllBodies = ExportButton(KnownMonikers.SaveAll, "Save all available response bodies as ZIP");
+    private readonly Button copyTab = ResponseActionButton(KnownMonikers.Copy, "Copy response tab");
+    private readonly DispatcherTimer copyFeedbackTimer = new() { Interval = TimeSpan.FromSeconds(1.25) };
+    private readonly Button saveTab = ResponseActionButton(KnownMonikers.Save, "Save response tab");
+    private readonly Button saveAllBodies = ResponseActionButton(KnownMonikers.SaveAll, "Save all available response bodies as ZIP");
     private readonly TextBlock previewNotice = new() { Text = "Preview truncated. Use Save Body for the full response.",
         Margin = new Thickness(6), Visibility = Visibility.Collapsed };
     private bool saving;
@@ -221,15 +226,19 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         KeyboardNavigation.SetTabNavigation(tabBar, KeyboardNavigationMode.Once);
         KeyboardNavigation.SetDirectionalNavigation(tabBar, KeyboardNavigationMode.Contained);
         var tabRow = new DockPanel();
-        saveTab.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(saveTab, Dock.Right);
-        tabRow.Children.Add(saveTab);
+        var tabActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        tabActions.Children.Add(copyTab);
+        tabActions.Children.Add(saveTab);
+        DockPanel.SetDock(tabActions, Dock.Right);
+        tabRow.Children.Add(tabActions);
         tabRow.Children.Add(tabBar);
         var tabBorder = new Border { Padding = new Thickness(10, 8, 10, 0), Child = tabRow };
         tabBorder.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         response.Children.Add(tabBorder);
         var content = new Grid { Margin = new Thickness(1) };
         DockPanel.SetDock(previewNotice, Dock.Top);
+        copyTab.Click += async (_, _) => await CopyTabAsync();
+        copyFeedbackTimer.Tick += (_, _) => ResetCopyFeedback(fade: SystemParameters.ClientAreaAnimation);
         saveTab.Click += async (_, _) => await ExportAsync(archive: false);
         saveAllBodies.Click += async (_, _) => await ExportAsync(archive: true);
         bodyPage.Children.Add(previewNotice);
@@ -244,6 +253,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             responseTabs[i] = tab;
             tab.Checked += (_, _) =>
             {
+                ResetCopyFeedback();
                 for (int page = 0; page < pages.Length; page++)
                     pages[page].Visibility = page == index ? Visibility.Visible : Visibility.Collapsed;
                 UpdateExportButtons();
@@ -496,6 +506,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         var response = row.Response;
         if (ReferenceEquals(renderedRow, row) && ReferenceEquals(renderedResponse, response) &&
             renderedBodyAvailable == row.BodyAvailable && renderedState == row.State && renderedMessage == row.Message) return;
+        ResetCopyFeedback();
         renderedRow = row;
         renderedResponse = response;
         renderedBodyAvailable = row.BodyAvailable;
@@ -762,6 +773,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
 
     private void ShowError(string label, string message)
     {
+        ResetCopyFeedback();
         renderedRow = null;
         UpdateExportButtons();
         assertionSummary.Text = "";
@@ -918,7 +930,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         AutomationProperties.SetName(button, label);
     }
 
-    private static Button ExportButton(ImageMoniker moniker, string label)
+    private static Button ResponseActionButton(ImageMoniker moniker, string label)
     {
         var button = IconButton();
         SetIconButtonAction(button, moniker, label);
@@ -929,14 +941,76 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private void UpdateExportButtons()
     {
         int tab = Array.FindIndex(responseTabs, item => item?.IsChecked == true);
-        string label = tab >= 0 ? $"Save {responseTabs[tab].Content}" : "Save response tab";
-        saveTab.ToolTip = label;
-        AutomationProperties.SetName(saveTab, label);
+        string tabName = tab >= 0 ? responseTabs[tab].Content.ToString() : "response tab";
+        string copyLabel = $"Copy {tabName} to clipboard";
+        if (!copyFeedbackTimer.IsEnabled) copyTab.ToolTip = copyLabel;
+        AutomationProperties.SetName(copyTab, copyLabel);
+        copyTab.IsEnabled = renderedRow?.Response is { } response && (ODataExportTab)tab switch
+        {
+            ODataExportTab.Body => renderedRow.BodyAvailable && response.Body.Length != 0,
+            ODataExportTab.Headers => response.Headers.Length != 0,
+            ODataExportTab.Raw => renderedRow.BodyAvailable && response.Raw.Length != 0,
+            ODataExportTab.Assertions => response.Assertions.Count != 0 || response.AssertionResultsEvicted,
+            _ => false
+        };
+        string saveLabel = $"Save {tabName}";
+        saveTab.ToolTip = saveLabel;
+        AutomationProperties.SetName(saveTab, saveLabel);
         saveTab.IsEnabled = !saving && tab >= 0 && renderedRow is { BodyAvailable: true, Response: not null };
         int executed = displayedResult?.Rows.Count(row => row.Response != null) ?? 0;
         saveAllBodies.Visibility = executed > 1 ? Visibility.Visible : Visibility.Collapsed;
         saveAllBodies.IsEnabled = !saving && !coordinator.IsExecuting && executed > 1 &&
             displayedResult!.Rows.Any(row => row.BodyAvailable);
+    }
+
+    private async Task CopyTabAsync()
+    {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (disposed || !copyTab.IsEnabled || renderedRow?.Response is not { } response) return;
+        int tab = Array.FindIndex(responseTabs, item => item?.IsChecked == true);
+        string text = (ODataExportTab)tab switch
+        {
+            ODataExportTab.Body => jsonHost?.TextView.TextSnapshot.GetText() ?? body.Text,
+            ODataExportTab.Headers => response.Headers,
+            ODataExportTab.Raw => requestInfo.Text,
+            ODataExportTab.Assertions => assertionInfo.Text,
+            _ => ""
+        };
+        if (text.Length == 0) return;
+        try
+        {
+            Clipboard.SetText(text);
+        }
+        catch (ExternalException)
+        {
+            ResetCopyFeedback();
+            await Community.VisualStudio.Toolkit.VS.MessageBox.ShowErrorAsync("Copy response",
+                "The clipboard is unavailable. Try copying the response again.");
+            return;
+        }
+
+        var image = (CrispImage)copyTab.Content;
+        image.BeginAnimation(OpacityProperty, null);
+        image.Moniker = KnownMonikers.StatusOK;
+        copyTab.ToolTip = "Copied to clipboard";
+        copyFeedbackTimer.Stop();
+        copyFeedbackTimer.Start();
+    }
+
+    private void ResetCopyFeedback(bool fade = false)
+    {
+        if (!copyFeedbackTimer.IsEnabled) return;
+        copyFeedbackTimer.Stop();
+        var image = (CrispImage)copyTab.Content;
+        image.Moniker = KnownMonikers.Copy;
+        copyTab.ToolTip = AutomationProperties.GetName(copyTab);
+        if (fade)
+        {
+            image.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150))
+            {
+                FillBehavior = FillBehavior.Stop
+            });
+        }
     }
 
     private async Task ExportAsync(bool archive)
@@ -983,6 +1057,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     {
         if (disposed) return;
         disposed = true;
+        copyFeedbackTimer.Stop();
         jsonHost?.Close();
         coordinator.Changed -= CoordinatorChanged;
         session.VariablesChanged -= VariablesChanged;

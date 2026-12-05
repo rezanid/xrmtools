@@ -9,7 +9,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Diagnostics;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
@@ -135,22 +134,7 @@ internal sealed class ODataLanguageClient : ILanguageClient, ILanguageClientCust
         var options = await GeneralOptions.GetLiveInstanceAsync();
         await TaskScheduler.Default;
         cancellationToken.ThrowIfCancellationRequested();
-        var directory = Path.GetDirectoryName(typeof(ODataLanguageClient).Assembly.Location)!;
-        var server = Path.Combine(directory, "cli", "xrmtools.dll");
-        var dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
-        if (!File.Exists(server))
-            throw new InvalidOperationException("The OData language server is missing from the Xrm Tools installation.");
-        if (!File.Exists(dotnet))
-            throw new InvalidOperationException("Install the .NET 11 runtime to use the Xrm Tools OData language server.");
-
-        var settings = new ProcessStartInfo(dotnet, $"\"{server}\" odata lsp --stdio")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
+        var settings = CliBackendClient.CreateBundledStartInfo("odata lsp --stdio");
         CliBackendClient.ConfigureHostEnvironment(settings, options.Proxy);
         var process = Process.Start(settings) ?? throw new InvalidOperationException("Could not start the Xrm Tools OData language server.");
         var connection = new Connection(process.StandardOutput.BaseStream, process.StandardInput.BaseStream);

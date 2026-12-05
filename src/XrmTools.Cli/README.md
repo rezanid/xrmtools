@@ -12,11 +12,13 @@ dotnet Tests/bin/Release/net11.0/XrmTools.Cli.Tests.dll
 dotnet run --project Cli -c Release --no-build -- --help
 ```
 
-The CLI ships inside the Windows VSIX under `cli/`. This framework-dependent payload requires the .NET 11 runtime. Locate the installed extension directory and run `dotnet <extension-directory>/cli/xrmtools.dll --help`. To verify a local publish payload without installing the VSIX, run:
+The Windows VSIX includes `xrmtools.dll` and a private copy of Microsoft's .NET runtime for both x64 and ARM64. Visual Studio chooses the runtime for its process architecture and runs the DLL with that runtime's `dotnet.exe`. Installing the extension does not require a separate .NET runtime or SDK. VSIX builds download and verify the Windows runtime archives pinned in `XrmTools/IncludeCliInVsix.targets`.
+
+For standalone use, choose a runtime identifier for your machine. For example, use `win-x64`, `win-arm64`, or `win-x86` for a Windows executable. To publish and test a standalone x64 Windows build locally, run:
 
 ```powershell
-dotnet publish Cli/XrmTools.Cli.csproj -c Release --no-self-contained -p:UseAppHost=false -o out/payload
-./Test-Payload.ps1 -CliPath ./out/payload/xrmtools.dll
+dotnet publish Cli/XrmTools.Cli.csproj -c Release -r win-x64 --self-contained -o out/payload
+./Test-Payload.ps1 -CliPath ./out/payload/xrmtools.exe
 ```
 
 ## Configure Microsoft Entra
@@ -159,11 +161,12 @@ Browser sign-in uses an MSAL-managed localhost callback during login. Tenant dis
 
 ## Packaged VSIX smoke test
 
-1. Build the VSIX with Visual Studio MSBuild and install it into a test instance. Locate `cli/xrmtools.dll` under the installed extension and use `dotnet <path-to-xrmtools.dll>` in place of `xrmtools` below.
+1. Build the VSIX with Visual Studio MSBuild and install it into a test instance. In the installed extension directory, open `cli/win-x64` or `cli/win-arm64`. Run `.\dotnet\dotnet.exe .\xrmtools.dll` in place of `xrmtools` below. Run `Test-Payload.ps1 -CliPath <path-to-xrmtools.dll>` to check profile operations against the bundled runtime without connecting to Dataverse.
 2. Point `XRMTOOLS_HOME` at a fresh absolute directory. Run `env add dev --url <Dataverse-root-url>` and finish browser sign-in. Check the completion page and confirm `env whoami --output json` returns the three IDs.
 3. Run `env logout`. Confirm `env list` still marks `dev` as current and `env whoami` asks you to sign in. Run `env login` and verify WhoAmI recovers.
 4. Add a second profile with `--no-login`. Switch to it, remove it, and confirm `env list` has no current marker. Run `env use dev` and verify WhoAmI succeeds again.
-5. For WAM, repeat login with `--method wam` on Windows using a broker-enabled registration. For macOS and Linux, publish the portable payload and run the browser login, WhoAmI and logout sequence with Keychain or Secret Service available.
+5. In Visual Studio on x64 and ARM64, open **Manage environments**, test a connection, and save it. Open an `.odata` file and run `GET /WhoAmI`. Check that suggestions include tables from the selected environment. Repeat on a test machine without a separately installed .NET 11 runtime.
+6. With a broker-enabled registration, repeat sign-in using Windows Account Manager. For macOS and Linux, publish the standalone CLI and run the browser login, WhoAmI, and logout sequence with Keychain or Secret Service available.
 
 ## Manual smoke test
 
@@ -198,7 +201,7 @@ For `http.send`, connect to the pipe announced in the `upload` event, stream the
 
 Send a Dataverse batch as a `POST` to `/api/data/v9.2/$batch` with a multipart body and matching `Content-Type` header. `DataverseBatchContent` writes operations and change sets incrementally from .NET. The backend streams the multipart response unchanged, including the status of each operation. Clients should inspect the individual responses. The backend does not automatically replay writes or batches.
 
-The catalog is written to `profiles/catalog.json`. Older CLI profile files are read until the first successful catalog write and remain on disk as a recovery copy. Visual Studio uses the packaged backend and requires the .NET 11 runtime. It imports existing environment options once per Visual Studio settings instance. Successful imports are silent, and a notification reports naming conflicts or profiles that could not be converted. Environment-variable and Windows Credential Manager references are preserved, and migrated literal app secrets are stored in the Windows credential store. Prefer one profile per Dataverse URL for project or solution settings that store only the URL. If there are several profiles at that URL, resolution uses the first match in catalog order.
+The catalog is written to `profiles/catalog.json`. Older CLI profile files are read until the first successful catalog write and remain on disk as a recovery copy. Visual Studio uses the backend bundled with the extension. It imports existing environment options once per Visual Studio settings instance. Successful imports are silent, and a notification reports naming conflicts or profiles that could not be converted. Environment-variable and Windows Credential Manager references are preserved, and migrated literal app secrets are stored in the Windows credential store. Prefer one profile per Dataverse URL for project or solution settings that store only the URL. If there are several profiles at that URL, resolution uses the first match in catalog order.
 
 ### Backend benchmarks
 
