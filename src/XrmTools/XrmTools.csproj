@@ -65,10 +65,12 @@
     <Compile Include="OData\ODataCaptureSession.cs" />
     <Compile Include="OData\ODataClassifier.cs" />
     <Compile Include="OData\ODataDiagnosticProvider.cs" />
+    <Compile Include="OData\ODataLanguageClient.cs" />
+    <Compile Include="OData\ODataExecutionCommands.cs" />
+    <Compile Include="OData\ODataCompletionMiddleLayer.cs" />
     <Compile Include="OData\ODataEnvironmentFile.cs" />
     <Compile Include="OData\ODataExecutionCoordinator.cs" />
     <Compile Include="OData\ODataGoToDefinition.cs" />
-    <Compile Include="OData\ODataInlineRename.cs" />
     <Compile Include="OData\ODataOutliningProvider.cs" />
     <Compile Include="OData\ODataCompletionProvider.cs" />
     <Compile Include="OData\ODataQuickInfoProvider.cs" />
@@ -110,6 +112,7 @@
     <Compile Include="Analyzers\CSharpXrmMetaDataService.cs" />
     <Compile Include="Analyzers\CSharpXrmMetaParser.cs" />
     <Compile Include="OData\ODataEditor.cs" />
+    <Compile Include="OData\ODataCommentCommands.cs" />
     <Compile Include="Commands\ShowPluginTraceExplorerCommand.cs" />
     <Compile Include="PluginTrace\TraceExplorerService.cs" />
     <Compile Include="PluginTrace\TraceDefinitionNavigator.cs" />
@@ -148,6 +151,7 @@
     <Page Include="Shell\Styles\HyperlinkStyle.xaml" />
     <Compile Include="OData\ODataExecutionService.cs" />
     <Compile Include="OData\ODataResponseFormatter.cs" />
+    <Compile Include="OData\ODataResponseExport.cs" />
     <Page Include="OData\ODataResponseStyles.xaml" />
     <Compile Include="OData\ODataResponseMargin.cs" />
     <Compile Include="AuthenticationParameterResolver.cs" />
@@ -201,6 +205,7 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Compile Include="DataverseExplorer\Services\CustomApiCommandProvider.cs" />
+    <Compile Include="DataverseExplorer\Services\TableODataCommandProvider.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiClientGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiOpenApiGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiSourceReader.cs" />
@@ -777,6 +782,7 @@
     <Reference Include="System.Data" />
     <Reference Include="System.Design" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
     <Reference Include="System.Xml" />
@@ -800,6 +806,7 @@
     <PackageReference Include="Microsoft.VisualStudio.Language.Intellisense" Version="17.14.249" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="4.14.0" />
     <PackageReference Include="Microsoft.VisualStudio.ProjectSystem" Version="17.9.380" GeneratePathProperty="true" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VisualStudio.LanguageServer.Client" Version="17.14.60" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VisualStudio.ProjectSystem.VS" Version="17.9.380" GeneratePathProperty="true" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" ExcludeAssets="runtime">
       <IncludeAssets>compile; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -837,6 +844,10 @@
     </VSCTCompile>
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="VSPackage.resx">
+      <MergeWithCTO>true</MergeWithCTO>
+      <ManifestResourceName>VSPackage</ManifestResourceName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Resources\Strings.resx">
       <Generator>ResXFileCodeGenerator</Generator>
       <LastGenOutput>Strings.Designer.cs</LastGenOutput>

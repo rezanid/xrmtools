@@ -81,7 +81,7 @@ public sealed class CustomApiOpenApiRefactoringProvider : CodeRefactoringProvide
                 var generator = components?.GetService<ICustomApiSourceGenerator>()
                     ?? throw new InvalidOperationException("The Custom API OpenAPI generator is unavailable.");
                 var result = await Task.Run(() => generator.GenerateAsync(document, span, token), token);
-                await GeneratedCustomApiDocument.OpenAsync(result, "OpenAPI specification", token);
+                await GeneratedExplorerDocument.OpenAsync(result, "OpenAPI specification", token);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)

@@ -41,7 +41,23 @@ internal sealed class ODataClassifier : IClassifier
             [ODataSyntaxKind.RequestTarget] = registry.GetClassificationType(PredefinedClassificationTypeNames.Text),
             [ODataSyntaxKind.HttpVersion] = registry.GetClassificationType(PredefinedClassificationTypeNames.Type),
             [ODataSyntaxKind.HeaderName] = registry.GetClassificationType(PredefinedClassificationTypeNames.Keyword),
-            [ODataSyntaxKind.HeaderValue] = registry.GetClassificationType(PredefinedClassificationTypeNames.Literal)
+            [ODataSyntaxKind.HeaderValue] = registry.GetClassificationType(PredefinedClassificationTypeNames.Literal),
+            [ODataSyntaxKind.JsonProperty] = registry.GetClassificationType("JSON Property Name") ??
+                registry.GetClassificationType("json - property name") ??
+                registry.GetClassificationType(PredefinedClassificationTypeNames.MarkupAttribute),
+            [ODataSyntaxKind.JsonString] = registry.GetClassificationType(PredefinedClassificationTypeNames.String),
+            [ODataSyntaxKind.JsonEscape] = registry.GetClassificationType("string escape character") ??
+                registry.GetClassificationType(PredefinedClassificationTypeNames.String),
+            [ODataSyntaxKind.JsonNumber] = registry.GetClassificationType(PredefinedClassificationTypeNames.Number),
+            [ODataSyntaxKind.JsonKeyword] = registry.GetClassificationType(PredefinedClassificationTypeNames.Keyword),
+            [ODataSyntaxKind.JsonPunctuation] = registry.GetClassificationType(PredefinedClassificationTypeNames.Operator),
+            [ODataSyntaxKind.UrlPath] = registry.GetClassificationType(PredefinedClassificationTypeNames.Type),
+            [ODataSyntaxKind.UrlKeyword] = registry.GetClassificationType(PredefinedClassificationTypeNames.Keyword),
+            [ODataSyntaxKind.UrlFunction] = registry.GetClassificationType(PredefinedClassificationTypeNames.MarkupAttribute),
+            [ODataSyntaxKind.UrlString] = registry.GetClassificationType(PredefinedClassificationTypeNames.String),
+            [ODataSyntaxKind.UrlNumber] = registry.GetClassificationType(PredefinedClassificationTypeNames.Number),
+            [ODataSyntaxKind.UrlOperator] = registry.GetClassificationType(PredefinedClassificationTypeNames.Keyword),
+            [ODataSyntaxKind.UrlPunctuation] = registry.GetClassificationType(PredefinedClassificationTypeNames.Operator)
         };
         buffer.Changed += Changed;
     }

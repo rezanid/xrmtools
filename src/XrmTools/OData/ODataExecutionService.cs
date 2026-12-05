@@ -19,6 +19,8 @@ internal sealed class ODataResponse : IDisposable
     public string Status { get; set; } = "";
     public string Headers { get; set; } = "";
     public string Body { get; set; } = "";
+    public byte[]? BodyBytes { get; set; }
+    public string? MediaType { get; set; }
     public bool IsJson { get; set; }
     public ODataStoredBody? StoredBody { get; set; }
     public IReadOnlyList<ODataAssertionResult> Assertions { get; set; } = Array.Empty<ODataAssertionResult>();
@@ -27,6 +29,7 @@ internal sealed class ODataResponse : IDisposable
     {
         StoredBody?.Release();
         StoredBody = null;
+        BodyBytes = null;
     }
     public IReadOnlyDictionary<string, string> CapturableHeaders { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     public string? Principal { get; set; }
@@ -83,6 +86,7 @@ internal static class ODataTransport
         if (content.Headers.ContentEncoding.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase)))
             throw new FormatException("The response uses an unsupported content encoding.");
         var media = content.Headers.ContentType?.MediaType;
+        result.MediaType = media;
         result.IsJson = media != null && (media.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
             media.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
         var charset = content.Headers.ContentType?.CharSet?.Trim('"');
@@ -125,6 +129,7 @@ internal static class ODataTransport
                 result.StoredBody = new ODataStoredBody(path, encoding);
                 path = null;
             }
+            else result.BodyBytes = preview.ToArray();
         }
         catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
         finally

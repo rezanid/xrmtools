@@ -5,11 +5,35 @@
     <PropertyGroup>
       <_XrmToolsCliSource>$(MSBuildProjectDirectory)\..\XrmTools.Cli</_XrmToolsCliSource>
       <_XrmToolsCliPublishDir>$(MSBuildProjectDirectory)\$(IntermediateOutputPath)VsixCli</_XrmToolsCliPublishDir>
+      <_XrmToolsCliRuntimeCache>$(MSBuildProjectDirectory)\$(IntermediateOutputPath)VsixCliRuntimeCache</_XrmToolsCliRuntimeCache>
+      <_XrmToolsBundledRuntimeVersion>11.0.0</_XrmToolsBundledRuntimeVersion>
     </PropertyGroup>
+    <ItemGroup>
+      <!-- Update the version and the SHA-512 values from Microsoft's .NET release metadata together. -->
+      <_XrmToolsCliRuntime Include="win-x64">
+        <Sha512>48d200527a30d2b21e361d1e91c9b71df736e7da76383d7f7b4e4102a1bc78d1e4690c6540f308598ed036ca30e92de90ac80628f4ca498c55e826d86b1fe313</Sha512>
+      </_XrmToolsCliRuntime>
+      <_XrmToolsCliRuntime Include="win-arm64">
+        <Sha512>39f43512557ebcca202ff62d2e96f5ad3549f7a3535ff94852a9960abb24236353e05a7d37a5d1c1ec2c3d1f05807a8c8490acbc6439c51e16c0796676e9c02f</Sha512>
+      </_XrmToolsCliRuntime>
+      <_XrmToolsCliRuntime Update="@(_XrmToolsCliRuntime)">
+        <Archive>dotnet-runtime-$(_XrmToolsBundledRuntimeVersion)-%(_XrmToolsCliRuntime.Identity).zip</Archive>
+      </_XrmToolsCliRuntime>
+    </ItemGroup>
     <RemoveDir Directories="$(_XrmToolsCliPublishDir)" />
     <Exec WorkingDirectory="$(_XrmToolsCliSource)"
-          Command="set &quot;MSBuildSDKsPath=&quot; &amp; set &quot;MSBUILD_EXE_PATH=&quot; &amp; dotnet publish Cli/XrmTools.Cli.csproj --configuration $(Configuration) --no-self-contained -p:UseAppHost=false --output &quot;$(_XrmToolsCliPublishDir)&quot;" />
-    <Error Condition="!Exists('$(_XrmToolsCliPublishDir)\xrmtools.dll')" Text="The CLI publish did not produce xrmtools.dll." />
+          Command="set &quot;MSBuildSDKsPath=&quot; &amp; set &quot;MSBUILD_EXE_PATH=&quot; &amp; dotnet publish Cli/XrmTools.Cli.csproj --configuration $(Configuration) --runtime %(_XrmToolsCliRuntime.Identity) --no-self-contained -p:UseAppHost=false -p:DisableTransitiveFrameworkReferenceDownloads=true --output &quot;$(_XrmToolsCliPublishDir)\%(_XrmToolsCliRuntime.Identity)&quot;" />
+    <DownloadFile SourceUrl="https://builds.dotnet.microsoft.com/dotnet/Runtime/$(_XrmToolsBundledRuntimeVersion)/%(_XrmToolsCliRuntime.Archive)"
+                  DestinationFolder="$(_XrmToolsCliRuntimeCache)"
+                  DestinationFileName="%(_XrmToolsCliRuntime.Archive)"
+                  Condition="!Exists('$(_XrmToolsCliRuntimeCache)\%(_XrmToolsCliRuntime.Archive)')" />
+    <VerifyFileHash File="$(_XrmToolsCliRuntimeCache)\%(_XrmToolsCliRuntime.Archive)" Hash="%(_XrmToolsCliRuntime.Sha512)" Algorithm="SHA512" />
+    <Microsoft.Build.Tasks.Unzip SourceFiles="$(_XrmToolsCliRuntimeCache)\%(_XrmToolsCliRuntime.Archive)"
+                                 DestinationFolder="$(_XrmToolsCliPublishDir)\%(_XrmToolsCliRuntime.Identity)\dotnet" />
+    <Error Condition="!Exists('$(_XrmToolsCliPublishDir)\%(_XrmToolsCliRuntime.Identity)\dotnet\dotnet.exe') Or !Exists('$(_XrmToolsCliPublishDir)\%(_XrmToolsCliRuntime.Identity)\dotnet\shared\Microsoft.NETCore.App\$(_XrmToolsBundledRuntimeVersion)\coreclr.dll')"
+           Text="The bundled .NET runtime for %(_XrmToolsCliRuntime.Identity) is incomplete." />
+    <Error Condition="!Exists('$(_XrmToolsCliPublishDir)\%(_XrmToolsCliRuntime.Identity)\xrmtools.dll') Or Exists('$(_XrmToolsCliPublishDir)\%(_XrmToolsCliRuntime.Identity)\xrmtools.exe')"
+           Text="Expected a DLL-only CLI publish for %(_XrmToolsCliRuntime.Identity)." />
     <ItemGroup>
       <_XrmToolsCliFile Include="$(_XrmToolsCliPublishDir)\**\*" Exclude="$(_XrmToolsCliPublishDir)\**\*.pdb" />
       <Content Include="@(_XrmToolsCliFile)">

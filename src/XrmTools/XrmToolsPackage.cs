@@ -64,6 +64,7 @@ using Task = System.Threading.Tasks.Task;
 [ProvideFileIcon(".fetch", "KnownMonikers.XMLFile")]
 [ProvideFileIcon(".odata", "KnownMonikers.WebScript")]
 [ProvideMenuResource("Menus.ctmenu", 1)]
+[ProvideKeyBindingTable(PackageGuids.ODataKeyboardScopeString, 120)]
 // Decide the visibility of our commands when the commands are NOT yet loaded.
 [ProvideUIContextRule(PackageGuids.SetCustomToolEntitiesCmdUIRuleString,
     name: "UI Context Entity Definition",
@@ -254,6 +255,8 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         await SelectMatchingExplorerCollectionCommand.InitializeAsync(this);
         await ClearExplorerCollectionSelectionCommand.InitializeAsync(this);
         await ToggleExplorerCollectionDocumentationCommand.InitializeAsync(this);
+        await ExecuteODataRequestCommand.InitializeAsync(this);
+        await ExecuteODataDocumentCommand.InitializeAsync(this);
 
         VS.Events.SolutionEvents.OnAfterOpenSolution += (solution) => OnAfterOpenSolution(solution, cancellationToken);
         VS.Events.SolutionEvents.OnAfterCloseSolution += () => OnAfterCloseSolution(cancellationToken);

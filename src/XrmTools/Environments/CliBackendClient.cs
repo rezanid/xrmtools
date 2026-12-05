@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -73,24 +74,41 @@ internal sealed class CliBackendClient : IDisposable
 
     private static Process Start(string? proxy)
     {
-        var directory = Path.GetDirectoryName(typeof(CliBackendClient).Assembly.Location)!;
-        var backend = Path.Combine(directory, "cli", "xrmtools.dll");
-        var dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
-        if (!File.Exists(backend))
-            throw new CliBackendException("backendUnavailable", "The Dataverse CLI backend is missing from the Xrm Tools installation.");
-        if (!File.Exists(dotnet))
-            throw new CliBackendException("backendUnavailable", "Install the .NET 11 runtime to run the Dataverse CLI backend.");
+        var settings = CreateBundledStartInfo("backend serve");
+        settings.StandardOutputEncoding = Encoding.UTF8;
+        settings.StandardErrorEncoding = Encoding.UTF8;
+        ConfigureHostEnvironment(settings, proxy);
+        return Process.Start(settings) ?? throw new CliBackendException("backendUnavailable", "Could not start the Dataverse CLI backend.");
+    }
 
-        var settings = new ProcessStartInfo(dotnet, $"\"{backend}\" backend serve")
+    internal static ProcessStartInfo CreateBundledStartInfo(string arguments)
+    {
+        var architecture = RuntimeInformation.ProcessArchitecture;
+        var runtime = architecture switch
+        {
+            Architecture.X64 => "win-x64",
+            Architecture.Arm64 => "win-arm64",
+            _ => throw new CliBackendException("backendUnavailable", $"The Xrm Tools CLI is unavailable for Visual Studio running as {architecture}."),
+        };
+        var directory = Path.GetDirectoryName(typeof(CliBackendClient).Assembly.Location)!;
+        var cliDirectory = Path.Combine(directory, "cli", runtime);
+        var host = Path.Combine(cliDirectory, "dotnet", "dotnet.exe");
+        var assembly = Path.Combine(cliDirectory, "xrmtools.dll");
+        if (!File.Exists(host) || !File.Exists(assembly))
+            throw new CliBackendException("backendUnavailable", $"The {runtime} CLI or its bundled .NET runtime is missing. Reinstall Xrm Tools.");
+
+        return new ProcessStartInfo(host, $"\"{assembly}\" {arguments}")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
+            RedirectStandardError = true
         };
+    }
+
+    internal static void ConfigureHostEnvironment(ProcessStartInfo settings, string? proxy)
+    {
         settings.EnvironmentVariables.Remove("XRMTOOLS_CLIENT_ID");
         settings.EnvironmentVariables.Remove("XRMTOOLS_TENANT_ID");
         settings.EnvironmentVariables["XRMTOOLS_VS_HOST"] = "1";
@@ -98,7 +116,6 @@ internal sealed class CliBackendClient : IDisposable
             settings.EnvironmentVariables["XRMTOOLS_VS_PROXY"] = proxy;
         else
             settings.EnvironmentVariables.Remove("XRMTOOLS_VS_PROXY");
-        return Process.Start(settings) ?? throw new CliBackendException("backendUnavailable", "Could not start the Dataverse CLI backend.");
     }
 
     public void Dispose()
@@ -226,7 +243,7 @@ internal sealed class CliBackendClient : IDisposable
         }
 
         private static CliBackendException Disconnected() =>
-            new("backendUnavailable", "The Dataverse CLI backend exited before replying. Check that the .NET 11 runtime is installed.");
+            new("backendUnavailable", "The Dataverse CLI backend exited before replying. Check the Xrm Tools output for details.");
 
         private sealed class PendingCall
         {

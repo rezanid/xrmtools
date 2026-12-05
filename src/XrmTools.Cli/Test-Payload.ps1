@@ -2,6 +2,8 @@ param([Parameter(Mandatory)][string]$CliPath)
 
 $ErrorActionPreference = 'Stop'
 $cli = (Resolve-Path -LiteralPath $CliPath).Path
+$hostPath = Join-Path (Split-Path -Parent $cli) 'dotnet/dotnet.exe'
+$dotnet = if (Test-Path -LiteralPath $hostPath) { $hostPath } else { 'dotnet' }
 $savedHome = $env:XRMTOOLS_HOME
 $savedClient = $env:XRMTOOLS_CLIENT_ID
 $savedTenant = $env:XRMTOOLS_TENANT_ID
@@ -11,7 +13,7 @@ $env:XRMTOOLS_CLIENT_ID = $null
 $env:XRMTOOLS_TENANT_ID = $null
 
 function Invoke-Cli {
-    $result = & dotnet $cli @args
+    $result = if ([IO.Path]::GetExtension($cli) -ieq '.dll') { & $dotnet $cli @args } else { & $cli @args }
     if ($LASTEXITCODE -ne 0) { throw "CLI failed ($LASTEXITCODE): $args" }
     return $result
 }

@@ -73,6 +73,19 @@ internal sealed class ODataExecutionCoordinator : IDisposable
     public Guid? ActiveId { get { lock (gate) return activeId; } }
     public ODataExecutionResult? Result { get { lock (gate) return result; } }
 
+    public ODataResponseExport[] CaptureExports(ODataExecutionResult expected, ODataExecutionRow? row, ODataExportTab tab)
+    {
+        lock (gate)
+        {
+            if (closed || !ReferenceEquals(result, expected)) return [];
+            var files = new List<ODataResponseExport>();
+            foreach (var item in expected.Rows)
+                if ((row is null || ReferenceEquals(item, row)) && item is { BodyAvailable: true, Response: not null })
+                    files.Add(ODataResponseExport.Capture(item, tab));
+            return files.ToArray();
+        }
+    }
+
     public bool TryStartManual(ODataDocument document, ODataRequest request, DataverseEnvironment environment)
         => Start(document, request, environment, false);
     public bool TryStartDocument(ODataDocument document, DataverseEnvironment environment)
@@ -184,7 +197,8 @@ internal sealed class ODataExecutionCoordinator : IDisposable
                         response.CapturableHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                         response.Principal = null;
                         long fileSize = response.StoredBody == null ? 0 : Math.Min(Math.Max(response.ContentByteLength, 0), ResultBudget + 1);
-                        long size = 256 + fileSize + 2L * (response.Body.Length + (long)response.Raw.Length + response.Headers.Length + response.Request.Length + response.Status.Length);
+                        long size = 256 + fileSize + (response.BodyBytes?.LongLength ?? 0) +
+                            2L * (response.Body.Length + (long)response.Raw.Length + response.Headers.Length + response.Request.Length + response.Status.Length);
                         foreach (var assertion in response.Assertions)
                             size += 96 + 2L * ((assertion.Error?.Length ?? 0) + (assertion.ExpectedPreview?.Length ?? 0) + (assertion.ActualPreview?.Length ?? 0) + assertion.Selector.Length + assertion.Operator.Length);
                         retained.Enqueue((row, size));

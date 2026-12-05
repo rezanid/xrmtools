@@ -80,8 +80,8 @@ internal sealed class CustomApiOpenApiCollectionOperation(IWebApiService webApi,
         var result = await generator.GenerateManyAsync(selection.Select(c => (CustomApiOpenApiTarget)c.Target).ToArray(), environment, token);
         token.ThrowIfCancellationRequested();
         if (documentation)
-            await GeneratedCustomApiDocument.OpenWithDocumentationAsync(result, token);
+            await GeneratedExplorerDocument.OpenWithDocumentationAsync(result, token);
         else
-            await GeneratedCustomApiDocument.OpenAsync(result, "OpenAPI specification", token);
+            await GeneratedExplorerDocument.OpenAsync(result, "OpenAPI specification", token);
     }
 }

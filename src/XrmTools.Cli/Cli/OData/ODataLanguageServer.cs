@@ -1,0 +1,565 @@
+using Microsoft.VisualStudio.Threading;
+using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Serialization;
+using StreamJsonRpc;
+using XrmTools.Connections;
+using XrmTools.OData;
+
+namespace XrmTools.Cli;
+
+internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCache<ODataEnvironment, DataverseODataSchema> metadata,
+    ODataMetadataCache<ODataEnvironment, DataverseAlternateKeys>? alternateKeys,
+    ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column), DataverseChoiceOptions>? choices,
+    ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column), DataverseColumnDetails>? columnDetails,
+    SynchronizationContext dispatcher)
+{
+    private readonly Dictionary<string, OpenSnapshot> documents = new(StringComparer.Ordinal);
+    private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool initialized;
+    private bool snippets;
+    private bool completionEditRangeDefaults;
+    private bool hierarchicalSymbols;
+    private bool versionedWorkspaceEdits;
+    private bool shutdown;
+    private bool signInNoticeShown;
+    private ODataEnvironment? environment;
+    private DataverseODataSchema? schema;
+    private Task? observedLoad;
+    private Task? observedKeyLoad;
+
+    public static async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
+        Func<ODataEnvironment, CancellationToken, Task<DataverseODataSchema>> loadMetadata,
+        Func<ODataEnvironment, CancellationToken, Task<DataverseAlternateKeys>>? loadAlternateKeys = null,
+        Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
+        Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseColumnDetails>>? loadColumnDetails = null)
+    {
+        var formatter = new JsonMessageFormatter();
+        formatter.JsonSerializer.ContractResolver = new CamelCasePropertyNamesContractResolver();
+        var dispatcher = new NonConcurrentSynchronizationContext(sticky: false);
+        using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(output, input, formatter)
+        {
+            SubType = "vscode-jsonrpc"
+        })
+        {
+            SynchronizationContext = dispatcher
+        };
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var server = new ODataLanguageServer(rpc, new(loadMetadata, lifetime.Token),
+            loadAlternateKeys is null ? null : new(loadAlternateKeys, lifetime.Token),
+            loadChoices is null ? null : new((key, token) => loadChoices(key.Environment, key.Column, token),
+                lifetime.Token, capacity: 128),
+            loadColumnDetails is null ? null : new((key, token) => loadColumnDetails(key.Environment, key.Column, token),
+                lifetime.Token, capacity: 128), dispatcher);
+        rpc.AddLocalRpcTarget(server);
+        rpc.StartListening();
+
+        try
+        {
+            await Task.WhenAny(rpc.Completion, server.exit.Task).WaitAsync(cancellationToken);
+            if (server.exit.Task.IsCompletedSuccessfully)
+            {
+                if (!await server.exit.Task)
+                    throw new ConnectionException("The OData language server received exit before shutdown.");
+            }
+            else
+            {
+                await rpc.Completion;
+            }
+        }
+        finally
+        {
+            await lifetime.CancelAsync();
+        }
+    }
+
+    [JsonRpcMethod("initialize", UseSingleObjectParameterDeserialization = true)]
+    public object Initialize(JObject? parameters = null)
+    {
+        if (initialized)
+            throw new LocalRpcException("The language server is already initialized.") { ErrorCode = -32600 };
+        initialized = true;
+        snippets = (bool?)parameters?["capabilities"]?["textDocument"]?["completion"]?["completionItem"]?["snippetSupport"] == true;
+        completionEditRangeDefaults = parameters?["capabilities"]?["textDocument"]?["completion"]?["completionList"]?["itemDefaults"] is JArray defaults &&
+            defaults.Values<string>().Contains("editRange", StringComparer.Ordinal);
+        hierarchicalSymbols = (bool?)parameters?["capabilities"]?["textDocument"]?["documentSymbol"]?["hierarchicalDocumentSymbolSupport"] == true;
+        bool prepareRename = (bool?)parameters?["capabilities"]?["textDocument"]?["rename"]?["prepareSupport"] == true;
+        versionedWorkspaceEdits = (bool?)parameters?["capabilities"]?["workspace"]?["workspaceEdit"]?["documentChanges"] == true;
+        return new
+        {
+            capabilities = new
+            {
+                positionEncoding = "utf-16",
+                textDocumentSync = new { openClose = true, change = 1 },
+                documentFormattingProvider = true,
+                renameProvider = prepareRename ? (object)new { prepareProvider = true } : true,
+                hoverProvider = true,
+                signatureHelpProvider = new { triggerCharacters = new[] { "(", ",", "=" } },
+                codeActionProvider = new { codeActionKinds = new[] { "quickfix" } },
+                foldingRangeProvider = true,
+                documentSymbolProvider = true,
+                completionProvider = new { triggerCharacters = new[] { "?", "&", "$", "/", "=", ",", "(", ";", ".", "{", "[", "'", "\"", ":" } }
+            },
+            serverInfo = new { name = "Xrm Tools OData" }
+        };
+    }
+
+    [JsonRpcMethod("shutdown")]
+    public object? Shutdown()
+    {
+        if (!initialized)
+            throw new LocalRpcException("The language server is not initialized.") { ErrorCode = -32002 };
+        if (shutdown)
+            throw new LocalRpcException("The language server has already shut down.") { ErrorCode = -32600 };
+        shutdown = true;
+        documents.Clear();
+        return null;
+    }
+
+    [JsonRpcMethod("exit")]
+    public void Exit() => exit.TrySetResult(shutdown);
+
+    [JsonRpcMethod("xrmtools/odata/setEnvironment", UseSingleObjectParameterDeserialization = true)]
+    public Task SetEnvironment(EnvironmentSelection selection)
+    {
+        if (!initialized || shutdown) return Task.CompletedTask;
+        var selected = string.IsNullOrWhiteSpace(selection.Name) || string.IsNullOrWhiteSpace(selection.OrganizationUrl)
+            ? null : new ODataEnvironment(selection.Name, EnvironmentProfile.ParseOrganizationUrl(selection.OrganizationUrl));
+        bool changed = selected != environment;
+        if (changed)
+        {
+            environment = selected;
+            signInNoticeShown = false;
+            observedLoad = null;
+            observedKeyLoad = null;
+        }
+        var state = selected is null ? default : metadata.GetOrLoad(selected, retryFailure: !changed);
+        ObserveLoad(state.Pending);
+        return UpdateSchemaAsync(state.Value, changed);
+    }
+
+    [JsonRpcMethod("textDocument/didOpen", UseSingleObjectParameterDeserialization = true)]
+    public Task DidOpen(OpenDocument notification)
+    {
+        var document = notification.TextDocument;
+        if (!initialized || shutdown || documents.ContainsKey(document.Uri))
+            return Task.CompletedTask;
+        return PublishDiagnosticsAsync(document.Uri, document.Version, document.Text);
+    }
+
+    [JsonRpcMethod("textDocument/didChange", UseSingleObjectParameterDeserialization = true)]
+    public Task DidChange(ChangeDocument notification)
+    {
+        var document = notification.TextDocument;
+        if (!initialized || shutdown || !documents.TryGetValue(document.Uri, out var previous) ||
+            document.Version <= previous.Version || notification.ContentChanges.Length == 0)
+            return Task.CompletedTask;
+        return PublishDiagnosticsAsync(document.Uri, document.Version, notification.ContentChanges[^1].Text);
+    }
+
+    [JsonRpcMethod("textDocument/didClose", UseSingleObjectParameterDeserialization = true)]
+    public Task DidClose(DocumentRequest notification)
+    {
+        string uri = notification.TextDocument.Uri;
+        if (!documents.Remove(uri))
+            return Task.CompletedTask;
+        return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new { uri, diagnostics = Array.Empty<Diagnostic>() });
+    }
+
+    [JsonRpcMethod("textDocument/formatting", UseSingleObjectParameterDeserialization = true)]
+    public object[] FormatDocument(FormattingRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!initialized || shutdown || !documents.TryGetValue(request.TextDocument.Uri, out var document))
+            return [];
+
+        int tabSize = Math.Clamp(request.Options.TabSize, 1, 16);
+        string indent = request.Options.InsertSpaces ? new string(' ', tabSize) : "\t";
+        int newlineIndex = document.Text.IndexOfAny(['\r', '\n']);
+        string newline = newlineIndex >= 0 && document.Text[newlineIndex] == '\r'
+            ? newlineIndex + 1 < document.Text.Length && document.Text[newlineIndex + 1] == '\n' ? "\r\n" : "\r"
+            : "\n";
+        var lines = DocumentLines(document.Text);
+        var edits = new List<object>();
+        foreach (var (line, target) in document.Targets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var first = target.Parts[0];
+            if (line != first.Line || target.Method != "GET" ||
+                target.Source.Validation.HasValue || target.Source.Syntax.Errors.Count > 0 ||
+                !lines[line].AsSpan(first.Column + first.Length).Trim().IsEmpty)
+                continue;
+
+            var last = target.Parts[^1];
+            string baseIndent = lines[line][..(lines[line].Length - lines[line].AsSpan().TrimStart().Length)];
+            string? formatted = ODataQueryFormatter.Format(target.Text, target.Source.Syntax, baseIndent,
+                indent, tabSize, newline, first.Column);
+            if (formatted is null) continue;
+            var existing = first.Line == last.Line
+                ? lines[line].Substring(first.Column, first.Length)
+                : lines[line][first.Column..] + newline +
+                    string.Concat(lines[(line + 1)..last.Line].Select(part => part + newline)) +
+                    lines[last.Line][..(last.Column + last.Length)];
+            if (formatted == existing) continue;
+            edits.Add(new
+            {
+                range = new Range(new(first.Line, first.Column), new(last.Line, last.Column + last.Length)),
+                newText = formatted
+            });
+        }
+        return edits.ToArray();
+    }
+
+    [JsonRpcMethod("textDocument/completion", UseSingleObjectParameterDeserialization = true)]
+    public async Task<object> Complete(CompletionRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!initialized || shutdown || !documents.TryGetValue(request.TextDocument.Uri, out var document))
+            return Array.Empty<object>();
+        if (!document.Targets.TryGetValue(request.Position.Line, out var target))
+            return await CompleteActionBodyAsync(document, request.Position);
+
+        int line = request.Position.Line;
+        var part = target.Part;
+        int character = request.Position.Character - part.Column;
+        if ((uint)character > (uint)(part.Length + part.TrailingWhitespace))
+            return new { isIncomplete = true, items = Array.Empty<object>() };
+        int offset = part.Offset + character;
+        var text = target.Text;
+        var syntax = target.Source.Syntax;
+        if (character > part.Length)
+        {
+            text = text.Insert(part.Offset + part.Length, new string(' ', character - part.Length));
+            syntax = ODataUrlSyntax.Parse(text);
+            part = new(part.Line, part.Column, part.Offset, character);
+        }
+        var keywords = ODataQueryCompletion.GetItems(text, offset, syntax);
+        if (keywords.Length != 0)
+        {
+            // Typing '=' moves the caret from the option name into its value.
+            return new
+            {
+                isIncomplete = true,
+                items = ToWireItems(keywords, 14, line, part.Column - part.Offset, part, allowCommitCharacters: false)
+            };
+        }
+        if (environment is not { } selected)
+            return new { isIncomplete = true, items = Array.Empty<object>() };
+        if (ODataSemanticCompletion.FindContext(syntax, text, offset, selected.OrganizationUrl, target.Method) is not { } context)
+            return Array.Empty<object>();
+
+        var state = await GetCompletionMetadataAsync(selected);
+        var keys = context.Key.HasValue && context.EntitySet is { } set && state.Value?.GetKeyShape(set) is not null
+            ? GetAlternateKeys(selected) : default;
+        bool emptyFilter = context.Filter is { } filter && filter.Value.Slice(text).Trim().IsEmpty;
+        var suggestions = state.Value is { } schema
+            ? choices is not null && context.Filter is { } filterContext
+                ? filterContext.GetItems(schema, text, offset, column => choices.GetOrLoad((selected, column)).Value)
+                : context.GetItems(schema, text, offset, keys.Value, target.Method)
+            : emptyFilter ? ODataFilterCompletion.GetStarterFunctions(offset) : [];
+        var items = ToWireItems(suggestions, context.Expand ? 18 : context.EntitySet is null && context.Filter is null ? 7 : 10,
+            line, part.Column - part.Offset, part);
+        bool isIncomplete = state.Loading || keys.Loading || context.EntitySet is null ||
+            suggestions.Length == 0 || suggestions.Length == ODataCompletionContext.Limit;
+        bool emptyProjection = context is { EntitySet: not null, Key: null, Operation: null, Filter: null } &&
+            context.Replacement == new UrlSpan(offset, offset);
+        if ((emptyFilter || emptyProjection) && completionEditRangeDefaults)
+        {
+            // Both the list's filtering range and each insertion start after '='.
+            var position = request.Position;
+            return new { isIncomplete, items, itemDefaults = new { editRange = new Range(position, position) } };
+        }
+        return new
+        {
+            // Operation names can match either their short or qualified spelling. Ask
+            // again on keystrokes so the client doesn't narrow an earlier spelling.
+            isIncomplete, items
+        };
+    }
+
+    private async Task<object> CompleteActionBodyAsync(OpenSnapshot document, Position position)
+    {
+        foreach (var body in document.Bodies)
+        {
+            if (!body.TryLocate(position, out int start, out int offset)) continue;
+            if (environment is not { } selected ||
+                ODataActionBodyCompletion.Find(body.Text, offset) is not { } context ||
+                context.Replacement.Start < start || context.Replacement.Slice(body.Text).Contains('\n') ||
+                !ODataServiceRoot.TryLocate(body.Source.Syntax, body.Source.Text, selected.OrganizationUrl, out int index, out _))
+                break;
+
+            var state = await GetCompletionMetadataAsync(selected);
+            var items = state.Value is { } schema ? context.GetItems(schema, body.Source.Syntax, body.Source.Text, index) : [];
+            return new { isIncomplete = true,
+                items = ToWireItems(items, 10, position.Line, -start) };
+        }
+        return Array.Empty<object>();
+    }
+
+    private async ValueTask<ODataMetadataCache<ODataEnvironment, DataverseODataSchema>.Snapshot> GetCompletionMetadataAsync(ODataEnvironment selected)
+    {
+        var state = metadata.GetOrLoad(selected);
+        ObserveLoad(state.Pending);
+        if (state.SignInRequired && !signInNoticeShown)
+        {
+            signInNoticeShown = true;
+            await rpc.NotifyWithParameterObjectAsync("window/showMessage", new
+            {
+                type = 2,
+                message = "Sign in to the selected Xrm Tools environment to enable Dataverse completions."
+            });
+        }
+        else if (state.Value is not null)
+        {
+            signInNoticeShown = false;
+        }
+        return state;
+    }
+
+    private object[] ToWireItems(QueryCompletion[] items, int kind, int line, int column,
+        ODataTargetPart? part = null, bool allowCommitCharacters = true) =>
+        items.Where(item => part is not { } slice || item.Replacement.Start >= slice.Offset &&
+            item.Replacement.End <= slice.Offset + slice.Length).Select(item =>
+        {
+            string? snippet = snippets ? item.SnippetText : null;
+            if (snippets && snippet is null && item.Kind == 3 && item.NewText.EndsWith('('))
+                snippet = item.NewText + "$0)";
+            return new
+            {
+                label = item.Name,
+                detail = item.Detail,
+                kind = item.Kind ?? kind,
+                insertTextFormat = snippet is not null ? 2 : 1,
+                filterText = item.FilterText ?? item.Name,
+                commitCharacters = allowCommitCharacters && item.AllowCommitCharacters ? null : Array.Empty<string>(),
+                data = item.Symbol is { } symbol ? new { xrmtoolsSymbol = symbol } : null,
+                textEdit = new
+                {
+                    range = new Range(new(line, column + item.Replacement.Start), new(line, column + item.Replacement.End)),
+                    newText = snippet ?? item.NewText
+                }
+            };
+        }).ToArray();
+
+    private Task PublishDiagnosticsAsync(string uri, int version, string text)
+    {
+        var diagnostics = new List<Diagnostic>();
+        var targets = new Dictionary<int, RequestTarget>();
+        documents.TryGetValue(uri, out var previous);
+        var parsed = ODataDocument.Parse(text,
+            syntaxError: (line, column, length, message) => diagnostics.Add(
+                new(new(new(line, column), new(line, column + length)), message)),
+            requestTarget: (line, method, target, parts) =>
+            {
+                RequestSource source;
+                if (previous is not null && previous.Targets.TryGetValue(line, out var old) && old.Text == target)
+                    source = old.Source;
+                else
+                {
+                    var syntax = ODataUrlSyntax.Parse(target);
+                    var validation = syntax.Errors.Count == 0 ? ODataUrlValidation.FindError(target, syntax) : null;
+                    source = new(target, syntax, validation);
+                }
+                var snapshot = new RequestTarget(parts[0], parts, method, source);
+                foreach (var part in parts) targets.Add(part.Line, snapshot with { Part = part });
+                foreach (var error in source.Syntax.Errors)
+                    diagnostics.Add(new(snapshot.Map(error.Span), error.Message));
+                if (source.Validation is { } validationError)
+                    diagnostics.Add(new(snapshot.Map(validationError.Span), validationError.Message));
+            });
+        var bodies = new List<ActionBody>();
+        foreach (var request in parsed.Requests)
+            if (request.BodyStartLine is int firstLine && request.Method.Equals("POST", StringComparison.OrdinalIgnoreCase) &&
+                targets.TryGetValue(request.Line, out var target))
+                bodies.Add(new(firstLine, request.EndLine, request.Body, target.Source, request.Line, target.Part.Column));
+        var sections = parsed.Requests.Select(request => new RequestSection(
+            request.RequestName, request.Method, request.StartLine, request.Line, request.EndLine)).ToArray();
+        var snapshot = new OpenSnapshot(version, text, targets, diagnostics.ToArray(), bodies.ToArray(), sections);
+        snapshot.SemanticDiagnostics = BindDiagnostics(snapshot);
+        documents[uri] = snapshot;
+        return SendDiagnosticsAsync(uri, snapshot);
+    }
+
+    private ODataMetadataCache<ODataEnvironment, DataverseAlternateKeys>.Snapshot GetAlternateKeys(ODataEnvironment selected)
+    {
+        var state = alternateKeys?.GetOrLoad(selected) ?? default;
+        ObserveLoad(state.Pending, keys: true);
+        return state;
+    }
+
+    private void ObserveLoad(Task? pending, bool keys = false)
+    {
+        ref var observed = ref (keys ? ref observedKeyLoad : ref observedLoad);
+        if (pending is null || pending == observed) return;
+        observed = pending;
+        _ = ObserveAsync(pending, keys);
+    }
+
+    private async Task ObserveAsync(Task pending, bool keys)
+    {
+        try { await pending.ConfigureAwait(false); }
+        catch (Exception) when (pending.IsFaulted || pending.IsCanceled) { return; }
+        dispatcher.Post(async _ =>
+        {
+            if (shutdown || pending != (keys ? observedKeyLoad : observedLoad) ||
+                environment is not { } selected || rpc.Completion.IsCompleted) return;
+            try
+            {
+                if (keys)
+                {
+                    observedKeyLoad = null;
+                    await RefreshDiagnosticsAsync();
+                }
+                else
+                {
+                    observedLoad = null;
+                    await UpdateSchemaAsync(metadata.GetOrLoad(selected).Value);
+                }
+            }
+            catch (Exception exception) when (exception is ConnectionLostException or ObjectDisposedException) { }
+        }, null);
+    }
+
+    private Task UpdateSchemaAsync(DataverseODataSchema? available, bool environmentChanged = false)
+    {
+        if (!environmentChanged && ReferenceEquals(schema, available)) return Task.CompletedTask;
+        schema = available;
+        return RefreshDiagnosticsAsync();
+    }
+
+    private Task RefreshDiagnosticsAsync()
+    {
+        List<Task>? updates = null;
+        foreach (var (uri, document) in documents)
+        {
+            var diagnostics = BindDiagnostics(document);
+            if (diagnostics.AsSpan().SequenceEqual(document.SemanticDiagnostics)) continue;
+            document.SemanticDiagnostics = diagnostics;
+            (updates ??= []).Add(SendDiagnosticsAsync(uri, document));
+        }
+        return updates is null ? Task.CompletedTask : Task.WhenAll(updates);
+    }
+
+    private Diagnostic[] BindDiagnostics(OpenSnapshot document)
+    {
+        if (schema is not { } available || environment is not { } selected) return [];
+        List<Diagnostic>? diagnostics = null;
+        foreach (var (line, target) in document.Targets)
+        {
+            if (line != target.Parts[0].Line) continue;
+            var source = target.Source;
+            if (source.Syntax.Errors.Count != 0 || source.Validation.HasValue ||
+                !ODataServiceRoot.TryLocate(source.Syntax, source.Text, selected.OrganizationUrl, out int index, out _) ||
+                (source.Syntax.PathStart > 0 && index == 0))
+                continue;
+            var error = source.Bind(available, index);
+            if (error is null && ODataOperationCompletion.IsGet(target.Method))
+                error = ODataOperationDiagnostics.CheckFunctions(available, source.Syntax, source.Text, index);
+            if (error is null && alternateKeys is not null &&
+                ODataAlternateKeyValidation.Find(source.Syntax, source.Text, index, available) is { } key &&
+                GetAlternateKeys(selected).Value is { } keyMetadata)
+                error = key.Check(available.GetKeyShape(key.EntitySet)!, keyMetadata, source.Text);
+            if (error is { } warning)
+                (diagnostics ??= []).Add(new(target.Map(warning.Span), warning.Message, Severity: 2));
+        }
+        foreach (var body in document.Bodies)
+        {
+            var source = body.Source;
+            if (source.Syntax.Errors.Count != 0 || source.Validation.HasValue ||
+                !ODataServiceRoot.TryLocate(source.Syntax, source.Text, selected.OrganizationUrl, out int index, out _) ||
+                (source.Syntax.PathStart > 0 && index == 0)) continue;
+            if (ODataOperationDiagnostics.CheckAction(available, source.Syntax, source.Text, index, body.Text) is { } warning)
+                (diagnostics ??= []).Add(new(new(new(body.RequestLine, body.RequestColumn + warning.Span.Start),
+                    new(body.RequestLine, body.RequestColumn + warning.Span.End)), warning.Message, Severity: 2));
+        }
+        return diagnostics?.ToArray() ?? [];
+    }
+
+    private Task SendDiagnosticsAsync(string uri, OpenSnapshot document) =>
+        rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new
+        {
+            uri, version = document.Version, diagnostics = document.SemanticDiagnostics.Length == 0
+                ? document.SyntaxDiagnostics : [.. document.SyntaxDiagnostics, .. document.SemanticDiagnostics]
+        });
+
+    public sealed record OpenDocument(TextDocumentItem TextDocument);
+    public sealed record ChangeDocument(VersionedDocument TextDocument, TextChange[] ContentChanges);
+    public sealed record DocumentRequest(DocumentIdentifier TextDocument);
+    public sealed record TextDocumentItem(string Uri, int Version, string Text);
+    public sealed record VersionedDocument(string Uri, int Version);
+    public sealed record DocumentIdentifier(string Uri);
+    public sealed record TextChange(string Text);
+    public sealed record EnvironmentSelection(string? Name, string? OrganizationUrl);
+    public sealed record CompletionRequest(DocumentIdentifier TextDocument, Position Position);
+    public sealed record FormattingRequest(DocumentIdentifier TextDocument, FormattingOptions Options);
+    public sealed record FormattingOptions(int TabSize, bool InsertSpaces);
+    public readonly record struct Position(int Line, int Character);
+
+    private sealed record OpenSnapshot(int Version, string Text, Dictionary<int, RequestTarget> Targets,
+        Diagnostic[] SyntaxDiagnostics, ActionBody[] Bodies, RequestSection[] Sections)
+    {
+        public Diagnostic[] SemanticDiagnostics { get; set; } = [];
+    }
+
+    private readonly record struct ActionBody(int StartLine, int EndLine, string Text, RequestSource Source,
+        int RequestLine, int RequestColumn)
+    {
+        public bool TryLocate(Position position, out int start, out int offset)
+        {
+            start = offset = 0;
+            if (position.Line < StartLine || position.Line >= EndLine || position.Character < 0) return false;
+            for (int line = StartLine; line < position.Line; line++)
+            {
+                int newline = Text.IndexOf('\n', start);
+                start = newline < 0 ? Text.Length : newline + 1;
+            }
+            int end = Text.IndexOf('\n', start);
+            if (end < 0) end = Text.Length;
+            if (position.Character > end - start) return false;
+            offset = start + position.Character;
+            return true;
+        }
+    }
+    private readonly record struct RequestTarget(ODataTargetPart Part, ODataTargetPart[] Parts, string Method, RequestSource Source)
+    {
+        public string Text => Source.Text;
+
+        public Range Map(UrlSpan span)
+        {
+            var start = PositionAt(Parts, span.Start, preferNext: true);
+            return new(start, span.Start == span.End ? start : PositionAt(Parts, span.End, preferNext: false));
+        }
+
+        private static Position PositionAt(ODataTargetPart[] parts, int offset, bool preferNext)
+        {
+            foreach (var part in parts)
+            {
+                int end = part.Offset + part.Length;
+                if (offset < end || (offset == end && !preferNext))
+                    return new(part.Line, part.Column + Math.Max(0, offset - part.Offset));
+            }
+            var last = parts[^1];
+            return new(last.Line, last.Column + last.Length);
+        }
+    }
+
+    private sealed record RequestSource(string Text, ODataUrlSyntax Syntax, ODataUrlError? Validation)
+    {
+        private DataverseODataSchema? boundSchema;
+        private ODataUrlError? diagnostic;
+
+        public ODataUrlError? Bind(DataverseODataSchema schema, int index)
+        {
+            if (!ReferenceEquals(boundSchema, schema))
+            {
+                diagnostic = new ODataSchemaBinding(schema, Text).FindError(Syntax, index);
+                boundSchema = schema;
+            }
+            return diagnostic;
+        }
+    }
+    public readonly record struct Range(Position Start, Position End);
+    private sealed record Diagnostic(Range Range, string Message, int Severity = 1)
+    {
+        public string Source => "Xrm Tools OData";
+    }
+}

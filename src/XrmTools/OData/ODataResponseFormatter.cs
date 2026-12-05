@@ -43,10 +43,7 @@ internal static class ODataResponseFormatter
     }
 
     internal static bool IsSensitive(string name) =>
-        name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase);
+        ODataCapturedResponse.IsCredentialHeader(name);
 
     public static string Headers(HttpHeaders? headers)
     {

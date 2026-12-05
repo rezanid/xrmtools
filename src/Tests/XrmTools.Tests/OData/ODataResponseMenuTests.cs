@@ -2,6 +2,8 @@ namespace XrmTools.Tests.OData;
 
 using System;
 using System.IO;
+using System.IO.Compression;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -74,13 +76,13 @@ public class ODataResponseMenuTests
         Assert.IsType<ShellContextMenu>(menu);
         var item = Assert.IsType<ShellMenuItem>(Assert.Single(menu.Items));
         menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
-        Assert.Equal("Move response to side", item.Header);
+        Assert.Equal("Move to right", item.Header);
         Assert.True(item.IsEnabled);
         item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Assert.True(right);
         canSwitch = false;
         menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
-        Assert.Equal("Move response below document", item.Header);
+        Assert.Equal("Move to bottom", item.Header);
         Assert.False(item.IsEnabled);
     });
 
@@ -157,23 +159,18 @@ public class ODataResponseMenuTests
         string destination = source + ".saved";
         File.WriteAllText(source, "response body");
         var stored = new ODataStoredBody(source, Encoding.UTF8);
-        string error = null;
+        using var export = ODataResponseExport.Capture(new ODataExecutionRow
+        {
+            Request = new ODataRequest { RequestName = "example" },
+            Response = new ODataResponse { StoredBody = stored, IsJson = true, Body = "preview" }
+        }, ODataExportTab.Body);
         try
         {
-            await ODataResponseMargin.SaveBodyAsync(stored, Path.Combine(source + ".missing", "response"), message =>
-            {
-                error = message;
-                return Task.CompletedTask;
-            });
-            Assert.StartsWith("Could not save the response: ", error);
+            Assert.Equal("example.json", export.FileName);
+            await Assert.ThrowsAnyAsync<IOException>(() => ODataResponseExport.SaveAsync(
+                Path.Combine(source + ".missing", "response"), [export], archive: false));
             Assert.True(File.Exists(source));
-            error = null;
-            await ODataResponseMargin.SaveBodyAsync(stored, destination, message =>
-            {
-                error = message;
-                return Task.CompletedTask;
-            });
-            Assert.Null(error);
+            await ODataResponseExport.SaveAsync(destination, [export], archive: false);
             Assert.Equal("response body", File.ReadAllText(destination));
         }
         finally
@@ -181,6 +178,36 @@ public class ODataResponseMenuTests
             stored.Release();
             if (File.Exists(destination)) File.Delete(destination);
         }
+    }
+
+    [Fact]
+    public async Task SavesZipWithDistinctNamesAndOriginalBodyBytes()
+    {
+        string destination = Path.Combine(Path.GetTempPath(), $"odata-export-{Guid.NewGuid():N}.zip");
+        byte[] binary = [0, 0xff, 0x80];
+        using var first = Capture("item");
+        using var second = Capture("ITEM");
+        try
+        {
+            await ODataResponseExport.SaveAsync(destination, [first, second], archive: true);
+            using var input = File.OpenRead(destination);
+            using var archive = new ZipArchive(input, ZipArchiveMode.Read);
+            Assert.Equal(new[] { "item.bin", "ITEM-2.bin" }, archive.Entries.Select(entry => entry.FullName));
+            using var data = archive.Entries[0].Open();
+            using var saved = new MemoryStream();
+            await data.CopyToAsync(saved);
+            Assert.Equal(binary, saved.ToArray());
+        }
+        finally
+        {
+            File.Delete(destination);
+        }
+
+        ODataResponseExport Capture(string name) => ODataResponseExport.Capture(new ODataExecutionRow
+        {
+            Request = new ODataRequest { RequestName = name },
+            Response = new ODataResponse { MediaType = "application/octet-stream", BodyBytes = binary }
+        }, ODataExportTab.Body);
     }
 
     [Fact]

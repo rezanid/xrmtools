@@ -446,8 +446,30 @@
         <CommandFlag>DefaultInvisible</CommandFlag>
         <Strings><ButtonText>Generate Scalar HTML documentation</ButtonText><ToolTipText>Generate Scalar HTML documentation (save alongside the specification)</ToolTipText></Strings>
       </Button>
+      <Button guid="XrmToolsCmdSetId" id="ExecuteODataRequestCmdId" priority="0x0100" type="Button">
+        <CommandFlag>CommandWellOnly</CommandFlag>
+        <Strings>
+          <ButtonText>Execute OData Request</ButtonText>
+          <CommandName>ExecuteODataRequest</CommandName>
+          <CanonicalName>.XrmTools.ExecuteODataRequest</CanonicalName>
+          <LocCanonicalName>.XrmTools.ExecuteODataRequest</LocCanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="XrmToolsCmdSetId" id="ExecuteODataDocumentCmdId" priority="0x0101" type="Button">
+        <CommandFlag>CommandWellOnly</CommandFlag>
+        <Strings>
+          <ButtonText>Execute OData Document</ButtonText>
+          <CommandName>ExecuteODataDocument</CommandName>
+          <CanonicalName>.XrmTools.ExecuteODataDocument</CanonicalName>
+          <LocCanonicalName>.XrmTools.ExecuteODataDocument</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
+
+  <KeyBindings>
+    <KeyBinding guid="XrmToolsCmdSetId" id="ExecuteODataRequestCmdId" editor="ODataKeyboardScope" key1="E" mod1="Control Shift" />
+  </KeyBindings>
   
   <CommandPlacements>
     <!-- Add commands to more locations. We could also do all the placements here as well -->
@@ -493,6 +515,7 @@
   </VisibilityConstraints>
 
   <Symbols>
+    <GuidSymbol name="ODataKeyboardScope" value="{e365cf0e-2731-4a90-b76b-9a4c5211b907}" />
     <!-- Package -->
     <GuidSymbol name="XrmToolsPackageId" value="{9d0b1940-11e7-41cc-a95a-ad5a6ed3c73b}" />
     
@@ -558,6 +581,8 @@
       <IDSymbol name="SelectMatchingExplorerCollectionCmdId" value="0x2024"/>
       <IDSymbol name="ClearExplorerCollectionSelectionCmdId" value="0x2025"/>
       <IDSymbol name="ToggleExplorerCollectionDocumentationCmdId" value="0x2026"/>
+      <IDSymbol name="ExecuteODataRequestCmdId" value="0x2030" />
+      <IDSymbol name="ExecuteODataDocumentCmdId" value="0x2031" />
 
     </GuidSymbol>
   </Symbols> 

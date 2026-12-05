@@ -39,9 +39,52 @@ internal sealed class CliComposition : IDisposable
             [new EnvironmentCommands(profiles, profile => CreateAuthentication(profile),
                 profile => new DataverseClient(http.Value, CreateAuthentication(profile)), CreateAppConnection,
                 (profile, showInstructions, token) => TestProfileAsync(profile, InteractiveSignInMethod.Automatic, 0, showInstructions, token)).Group,
+             new CliGroup("odata", "Work with OData request documents.",
+                 [new("lsp", "Run the OData language server over standard I/O.", null, [new("--stdio", null)],
+                     ServeODataAsync)]),
              new CliGroup("backend", "Host the local editor backend.",
                  [new("serve", "Run the versioned standard-I/O backend protocol.", null, [],
                      ServeAsync)])]);
+    }
+
+    private async Task ServeODataAsync(CommandContext context)
+    {
+        using var input = Console.OpenStandardInput();
+        await using var output = Console.OpenStandardOutput();
+        var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
+        var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
+        await ODataLanguageServer.RunAsync(input, output, context.CancellationToken,
+            (environment, token) => ReadMetadataAsync(environment, "$metadata", "application/xml", DataverseODataSchema.ReadAsync, token),
+            (environment, token) => ReadMetadataAsync(environment, DataverseAlternateKeys.MetadataQuery, "application/json", DataverseAlternateKeys.ReadAsync, token),
+            LoadChoiceOptionsAsync,
+            (environment, column, token) => ReadMetadataAsync(environment,
+                column.MetadataPath + DataverseColumnDetails.Select, "application/json", DataverseColumnDetails.ReadAsync, token));
+
+        async Task<DataverseChoiceOptions> LoadChoiceOptionsAsync(ODataEnvironment environment, DataverseChoiceColumn column,
+            CancellationToken token)
+        {
+            string path = column.MetadataPath;
+            string? type = await ReadMetadataAsync(environment, path + "?$select=AttributeType",
+                "application/json", DataverseChoiceOptions.ReadMetadataTypeAsync, token);
+            return type is null ? DataverseChoiceOptions.Empty : await ReadMetadataAsync(environment,
+                $"{path}/Microsoft.Dynamics.CRM.{type}?$select=LogicalName&$expand=OptionSet,GlobalOptionSet",
+                "application/json", DataverseChoiceOptions.ReadAsync, token);
+        }
+
+        async Task<T> ReadMetadataAsync<T>(ODataEnvironment environment, string path, string mediaType,
+            Func<Stream, CancellationToken, Task<T>> read, CancellationToken token)
+        {
+            var profile = await profiles.Value.FindAsync(environment.Name, token);
+            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
+                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, DataverseWebApi.ApiRoot + path);
+            request.Headers.Accept.ParseAdd(mediaType);
+            using var response = await connections.Value.SendAsync(profile, request, token, null, null);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(token);
+            return await read(stream, token);
+        }
     }
 
     private async Task ServeAsync(CommandContext context)
