@@ -15,6 +15,7 @@ using System.Net.Http;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
@@ -66,9 +67,16 @@ internal sealed class CliWebApiTransport
         }, request, token).ConfigureAwait(false);
     }
 
-    public async Task<ExplorerTableMetadata> ReadTableMetadataAsync(DataverseEnvironment environment, string logicalName, CancellationToken token)
+    public Task<ExplorerTableChildren> ReadTableChildrenAsync(DataverseEnvironment environment, string logicalName, CancellationToken token) =>
+        ReadExplorerAsync("explorer.tableChildren", environment, logicalName, ExplorerMetadataJson.Default.ExplorerTableChildren, token);
+
+    public Task<ExplorerTable[]> ListTablesAsync(DataverseEnvironment environment, string? logicalName, CancellationToken token) =>
+        ReadExplorerAsync("explorer.tables", environment, logicalName, ExplorerMetadataJson.Default.ExplorerTableArray, token);
+
+    private async Task<T> ReadExplorerAsync<T>(string operation, DataverseEnvironment environment, string? logicalName,
+        JsonTypeInfo<T> type, CancellationToken token) where T : class
     {
-        using var response = await RelayAsync("explorer.tableMetadata", new
+        using var response = await RelayAsync(operation, new
         {
             environment = environment.Name,
             organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
@@ -76,8 +84,8 @@ internal sealed class CliWebApiTransport
         }, request: null, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-        return await JsonSerializer.DeserializeAsync(body, ExplorerMetadataJson.Default.ExplorerTableMetadata, token).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The backend returned no table metadata.");
+        return await JsonSerializer.DeserializeAsync(body, type, token).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The backend returned no Explorer metadata.");
     }
 
     private async Task<HttpResponseMessage> RelayAsync(string operation, object arguments, HttpRequestMessage? request, CancellationToken token)

@@ -4,7 +4,19 @@ namespace XrmTools.Environments;
 using System;
 using System.Text.Json.Serialization;
 
+internal sealed record ExplorerTable(Guid? MetadataId, string LogicalName, string? SchemaName, string? EntitySetName,
+    string DisplayName, string Description, string? TableType, string? PrimaryIdAttribute, string? PrimaryNameAttribute,
+    string? OwnershipType, DateTime? ModifiedOn);
+
 internal sealed record ExplorerTableMetadata(ExplorerColumn[] Columns, ExplorerRelation[] Relations, ExplorerKey[] Keys);
+
+internal sealed record ExplorerTableChildren(ExplorerTableMetadata Metadata, ExplorerForm[] Forms, ExplorerView[] Views);
+
+internal sealed record ExplorerForm(Guid? FormId, string? Name, string? Description, int? Type,
+    int? FormActivationState, int? FormPresentation, bool? IsDefault, DateTimeOffset? PublishedOn, string? UniqueName);
+
+internal sealed record ExplorerView(Guid? SavedQueryId, string? Name, string? Description, int? QueryType,
+    bool? IsQuickFindQuery, bool? IsDefault, DateTime? ModifiedOn);
 
 internal sealed record ExplorerColumn(string? LogicalName, string? SchemaName, string DisplayName, string Description,
     string ColumnType, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustom, DateTime? ModifiedOn);
@@ -19,4 +31,6 @@ internal sealed record ExplorerKey(string? LogicalName, string? SchemaName, stri
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ExplorerTableMetadata))]
+[JsonSerializable(typeof(ExplorerTable[]))]
+[JsonSerializable(typeof(ExplorerTableChildren))]
 internal sealed partial class ExplorerMetadataJson : JsonSerializerContext;

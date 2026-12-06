@@ -3,6 +3,7 @@ namespace XrmTools.Tests.DataverseExplorer;
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -64,6 +65,41 @@ public sealed class ExplorerTests
         Assert.Same(child, root.Children.Single());
         Assert.Equal(1, loads);
         Assert.False(child.CanLoadChildren);
+    });
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Table")]
+    public void ExpandingTableKeepsAncestorViewsStable(string searchText) => OnSta(() =>
+    {
+        var root = new CategoryNode { DisplayName = "Tables" };
+        foreach (var index in Enumerable.Range(0, 100))
+            root.Children.Add(new TableNode { DisplayName = $"Table {index}" });
+        var table = root.Children[90];
+        var matchingChild = new FutureNode { DisplayName = "Table column" };
+        var otherChild = new FutureNode { DisplayName = "Other column" };
+        table.LoadChildrenAsync = _ =>
+        {
+            table.Children.Add(matchingChild);
+            table.Children.Add(otherChild);
+            return Task.CompletedTask;
+        };
+        using var vm = Create(root);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        vm.ApplySearchAsync(searchText, false, false).GetAwaiter().GetResult();
+        vm.SelectedNode = table;
+        var ancestorChanges = new List<NotifyCollectionChangedAction>();
+        vm.VisibleRoots.CollectionChanged += (_, e) => ancestorChanges.Add(e.Action);
+        root.VisibleChildren.CollectionChanged += (_, e) => ancestorChanges.Add(e.Action);
+
+        vm.LoadNodeAsync(table).GetAwaiter().GetResult();
+
+        Assert.Empty(ancestorChanges);
+        Assert.Same(table, vm.SelectedNode);
+        Assert.Same(table, root.VisibleChildren.Cast<ExplorerNodeBase>().ElementAt(90));
+        var visibleChildren = table.VisibleChildren.Cast<ExplorerNodeBase>();
+        Assert.Contains(matchingChild, visibleChildren);
+        Assert.Equal(searchText.Length == 0, visibleChildren.Contains(otherChild));
     });
 
     [Fact]
@@ -229,18 +265,43 @@ public sealed class ExplorerTests
     });
 
     [Fact]
+    public void TableListAndSingleTableReloadUseTheBackend() => OnSta(() =>
+    {
+        var metadata = new Mock<IExplorerTableMetadataClient>(MockBehavior.Strict);
+        var account = new ExplorerTable(Guid.NewGuid(), "account", "Account", "accounts", "Account", "Customer account",
+            "Standard", "accountid", "name", "UserOwned", null);
+        metadata.Setup(client => client.ListAsync(null, CancellationToken.None)).ReturnsAsync([account]);
+        metadata.SetupSequence(client => client.ListAsync("account", CancellationToken.None))
+            .ReturnsAsync([account with { DisplayName = "Renamed account" }])
+            .ReturnsAsync([]);
+        var service = new ExplorerDataService(new Mock<IWebApiService>(MockBehavior.Strict).Object,
+            Mock.Of<ILogger<ExplorerDataService>>(), metadata.Object);
+        var table = Assert.Single(service.LoadTablesAsync(CancellationToken.None).GetAwaiter().GetResult());
+        Assert.Equal(account.MetadataId.ToString(), table.Id);
+        Assert.Equal("account", table.LogicalName);
+        Assert.Equal("Account", table.DisplayName);
+        Assert.Equal("Customer account", table.Description);
+        Assert.Equal("UserOwned", table.OwnershipType);
+        Assert.False(table.AreChildrenLoaded);
+        Assert.NotNull(table.LoadChildrenAsync);
+        Assert.Equal("Renamed account", table.ReloadAsync!(CancellationToken.None).GetAwaiter().GetResult()!.DisplayName);
+        Assert.Null(table.ReloadAsync!(CancellationToken.None).GetAwaiter().GetResult());
+    });
+
+    [Fact]
     public void TableLoaderUsesBackendMetadataAndKeepsTheExistingExplorerGroups() => OnSta(() =>
     {
         var webApi = new Mock<IWebApiService>(MockBehavior.Strict);
-        webApi.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<SystemForm>>>(), false, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ODataQueryResponse<SystemForm> { Value = [] });
-        webApi.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<SavedQuery>>>(), false, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ODataQueryResponse<SavedQuery> { Value = [] });
         var metadata = new Mock<IExplorerTableMetadataClient>(MockBehavior.Strict);
-        metadata.Setup(client => client.ReadAsync("account", CancellationToken.None)).ReturnsAsync(new ExplorerTableMetadata(
+        var formId = Guid.NewGuid();
+        var viewId = Guid.NewGuid();
+        var children = new ExplorerTableMetadata(
             [new("name", "Name", "Account Name", "Display name", "String", false, true, false, null)],
             [new(ExplorerRelationKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null)],
-            [new("account_key", "Account_Key", "Account Key", ["name", "accountnumber"])]));
+            [new("account_key", "Account_Key", "Account Key", ["name", "accountnumber"])]);
+        metadata.Setup(client => client.ReadChildrenAsync("account", CancellationToken.None)).ReturnsAsync(new ExplorerTableChildren(children,
+            [new(formId, "General", null, 2, 1, 1, true, null, "accountmain")],
+            [new(viewId, "Active Accounts", null, 0, true, false, null)]));
         var data = new ExplorerDataService(webApi.Object, Mock.Of<ILogger<ExplorerDataService>>(), metadata.Object);
         var table = new TableNode { LogicalName = "account" };
         data.LoadTableChildrenAsync(table, CancellationToken.None).GetAwaiter().GetResult();
@@ -257,8 +318,17 @@ public sealed class ExplorerTests
         Assert.Equal("parentcustomerid", relation.ReferencingAttribute);
         var key = Assert.IsType<TableKeyNode>(Assert.Single(table.Children[2].Children));
         Assert.Equal("name, accountnumber", key.KeyAttributes);
+        var form = Assert.IsType<TableFormNode>(Assert.Single(table.Children[3].Children));
+        Assert.Equal(formId, form.FormId);
+        Assert.Equal("Main", form.FormType);
+        Assert.Equal("Active", form.FormActivationState);
+        Assert.Equal("AirForm", form.FormPresentation);
+        var view = Assert.IsType<TableViewNode>(Assert.Single(table.Children[4].Children));
+        Assert.Equal(viewId, view.ViewId);
+        Assert.Equal("Active Accounts", view.DisplayName);
+        Assert.True(view.IsQuickFindQuery);
         Assert.True(table.AreChildrenLoaded);
-        metadata.Verify(client => client.ReadAsync("account", CancellationToken.None), Times.Once);
+        metadata.Verify(client => client.ReadChildrenAsync("account", CancellationToken.None), Times.Once);
     });
 
     [Fact]
