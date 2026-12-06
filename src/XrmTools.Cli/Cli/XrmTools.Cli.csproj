@@ -27,6 +27,19 @@
                       ../../XrmTools.Core/OData/ODataSyntax.cs;
                       ../../XrmTools.Core/OData/ODataUrlLexer.cs"
              Link="OData/Shared/%(Filename)%(Extension)" />
+    <Compile Include="../../XrmTools.Core/Environments/DataverseEnvironment.cs;
+                      ../../XrmTools.Core/OData/ODataCaptureSession.cs;
+                      ../../XrmTools.Core/OData/ODataCompletion.cs;
+                      ../../XrmTools.Core/OData/ODataEnvironmentVariables.cs;
+                      ../../XrmTools.Core/OData/ODataDiagnostics.cs;
+                      ../../XrmTools.Core/OData/ODataRequestBuilder.cs;
+                      ../../XrmTools.Core/OData/ODataRunProtocol.cs;
+                      ../../XrmTools/OData/ODataEnvironmentFile.cs;
+                      ../../XrmTools/OData/ODataExecutionCoordinator.cs;
+                      ../../XrmTools/OData/ODataExecutionService.cs;
+                      ../../XrmTools/OData/ODataResponseExport.cs;
+                      ../../XrmTools/OData/ODataResponseFormatter.cs"
+             Link="OData/Shared/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="XrmTools.Cli.Tests" />
     <InternalsVisibleTo Include="XrmTools.Cli.Benchmarks" />
   </ItemGroup>

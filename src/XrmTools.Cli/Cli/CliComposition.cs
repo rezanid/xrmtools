@@ -58,7 +58,39 @@ internal sealed class CliComposition : IDisposable
             (environment, token) => ReadMetadataAsync(environment, DataverseAlternateKeys.MetadataQuery, "application/json", DataverseAlternateKeys.ReadAsync, token),
             LoadChoiceOptionsAsync,
             (environment, column, token) => ReadMetadataAsync(environment,
-                column.MetadataPath + DataverseColumnDetails.Select, "application/json", DataverseColumnDetails.ReadAsync, token));
+                column.MetadataPath + DataverseColumnDetails.Select, "application/json", DataverseColumnDetails.ReadAsync, token),
+            () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync));
+
+        async Task<EnvironmentProfile> FindExecutionProfileAsync(DataverseEnvironment selected, CancellationToken token)
+        {
+            var profile = await profiles.Value.FindAsync(selected.Name!, token);
+            return profile is not null && profile.OrganizationUrl == new Uri(selected.Url!)
+                ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+        }
+
+        async Task<string?> AuthenticateAsync(DataverseEnvironment selected, string? method, long owner, CancellationToken token)
+        {
+            var profile = await FindExecutionProfileAsync(selected, token);
+            try { return (await connections.Value.GetTokenLeaseAsync(profile, token)).Principal; }
+            catch (SignInRequiredException) when (method is not null)
+            {
+                Task InstructionsAsync(string message) => context.Error.WriteLineAsync(message);
+                try { await connections.Value.SignInAsync(profile, BackendServer.ParseMethod(method), (nint)owner, InstructionsAsync, token); }
+                catch (WamSignInException) when (method == "wam")
+                {
+                    await connections.Value.SignInAsync(profile, InteractiveSignInMethod.Browser, 0, InstructionsAsync, token);
+                }
+                return (await connections.Value.GetTokenLeaseAsync(profile, token)).Principal;
+            }
+        }
+
+        async Task<HttpResponseMessage> SendRequestAsync(DataverseEnvironment selected, HttpRequestMessage request,
+            CancellationToken token, string? principal)
+        {
+            var profile = await FindExecutionProfileAsync(selected, token);
+            request.RequestUri = new Uri(request.RequestUri!.PathAndQuery, UriKind.Relative);
+            return await connections.Value.SendAsync(profile, request, token, principal, null);
+        }
 
         async Task<DataverseChoiceOptions> LoadChoiceOptionsAsync(ODataEnvironment environment, DataverseChoiceColumn column,
             CancellationToken token)

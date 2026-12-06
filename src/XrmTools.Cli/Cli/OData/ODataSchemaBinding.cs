@@ -4,7 +4,8 @@ namespace XrmTools.Cli;
 
 using static DataverseODataSchema;
 
-internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string text, Action<Resource, UrlSpan>? visitMember = null)
+internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string text, Action<Resource, UrlSpan>? visitMember = null,
+    bool allowBareFunctionImports = true)
 {
     public ODataUrlError? FindError(ODataUrlSyntax syntax, int resourceIndex)
     {
@@ -157,7 +158,9 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
             if (!schema.MatchesReceiver(candidate, binding)) continue;
 
             matchedReceiver = true;
-            if (candidate.IsFunction != segment.Arguments.HasValue) continue;
+            // Dataverse permits omitting empty parentheses on parameterless function imports.
+            if (candidate.IsFunction != segment.Arguments.HasValue &&
+                !(allowBareFunctionImports && binding is null && candidate.IsFunction && candidate.Parameters.Length == 0)) continue;
             matchedForm = true;
             if (candidate.IsFunction && !MatchesParameters(candidate.Parameters, segment.ArgumentExpressions ?? [])) continue;
             if (matchedOverload && result != candidate.Result) return null; // Ambiguous return type while editing.

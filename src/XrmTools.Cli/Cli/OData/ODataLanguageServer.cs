@@ -31,7 +31,8 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         Func<ODataEnvironment, CancellationToken, Task<DataverseODataSchema>> loadMetadata,
         Func<ODataEnvironment, CancellationToken, Task<DataverseAlternateKeys>>? loadAlternateKeys = null,
         Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
-        Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseColumnDetails>>? loadColumnDetails = null)
+        Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseColumnDetails>>? loadColumnDetails = null,
+        Func<ODataExecutionSession>? createExecutionSession = null)
     {
         using var formatter = new LspFormatter
         {
@@ -43,7 +44,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
             }
         };
-        var dispatcher = new NonConcurrentSynchronizationContext(sticky: false);
+        var dispatcher = new NonConcurrentSynchronizationContext(sticky: true);
         using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(output, input, formatter)
         {
             SubType = "vscode-jsonrpc"
@@ -57,7 +58,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
             loadChoices is null ? null : new((key, token) => loadChoices(key.Environment, key.Column, token),
                 lifetime.Token, capacity: 128),
             loadColumnDetails is null ? null : new((key, token) => loadColumnDetails(key.Environment, key.Column, token),
-                lifetime.Token, capacity: 128), dispatcher);
+                lifetime.Token, capacity: 128), dispatcher) { createExecutionSession = createExecutionSession };
         rpc.AddLocalRpcTarget(server);
         rpc.StartListening();
 
@@ -76,6 +77,13 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         }
         finally
         {
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dispatcher.Post(_ =>
+            {
+                server.CloseExecutionSessions();
+                closed.TrySetResult();
+            }, null);
+            await closed.Task;
             await lifetime.CancelAsync();
         }
     }
@@ -114,6 +122,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         if (shutdown)
             throw new LocalRpcException("The language server has already shut down.") { ErrorCode = -32600 };
         shutdown = true;
+        CloseExecutionSessions();
         documents.Clear();
         return null;
     }

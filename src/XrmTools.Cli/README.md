@@ -112,7 +112,7 @@ Run `xrmtools --help`, `xrmtools env --help`, `xrmtools odata --help`, or `xrmto
 
 ## OData language server
 
-Visual Studio starts the bundled CLI when you open an `.odata` file. The server reports request-line, HTTP-version, header, variable declaration, and request-name syntax errors. It works offline without an environment profile. The existing editor still provides variable and response-reference validation, quick fixes, and request execution.
+Visual Studio starts the bundled CLI when you open an `.odata` file. The server reports request-line, HTTP-version, header, variable declaration, and request-name syntax errors. It works offline without an environment profile. The CLI also provides variable and response-reference diagnostics, request execution, and response capture. The editor displays diagnostics and quick fixes and prompts for confirmation before running a document.
 
 To check the integration in the experimental instance, open a saved `.odata` file, type `GET` on its first line, and look for the **expected METHOD URL** squiggle. Replace the line with `GET /WhoAmI` and confirm that the diagnostic clears without saving or sending a request. Close the file and verify that the server's diagnostics clear from the Error List.
 
@@ -176,6 +176,21 @@ Browser sign-in uses an MSAL-managed localhost callback during login. Tenant dis
 - Run login and complete Entra sign-in in the browser. To test the device-code option, repeat login with `--method device-code` in a tenant that allows it. In a new process with the same data directory and any Entra overrides, run WhoAmI twice and confirm both calls return the same three IDs without a second sign-in prompt.
 - Run WhoAmI with `--output json`, redirect stdout to a file, and parse it as JSON. Start another login and press Ctrl+C to check exit 130.
 
+
+## OData execution protocol
+
+OData editor clients use the same `xrmtools odata lsp --stdio` process for language services and execution. The custom JSON-RPC methods below use the `xrmtools/odata/` prefix. Use a unique session identifier for each open buffer, shared by its split views. Execution document parameters carry that session, a monotonically increasing `revision`, the current (possibly unsaved) `source`, and the selected profile name (`environment`) and `organizationUrl`. A client can supply sidecar `variables` or pass the absolute document `path` so the CLI can find the nearest sidecar. Send `updateExecutionDocument` after edits, profile changes, or start of a sidecar reload (`loading: true`). Close the session with `closeExecutionDocument`.
+
+| Method | Editor use |
+| --- | --- |
+| `startRun` | Send a document snapshot, a fresh `runId`, and a zero-based request `line` for a single request. Omit the line to run the document in order. A false result means no run started. Set `signInMethod` to allow interaction during this explicit action. |
+| `runProgress` | Send `session`, `runId`, and the last observed progress revision as `after` (start with `-1`). Waits for changed row status or completion. Progress carries no response bodies. |
+| `cancelRun` | Cancel a run by session and ID. A request already delivered to Dataverse may still complete. |
+| `runResponse` | Fetch the bounded preview and assertion results for a selected response row. The CLI retains the full body subject to its download and retention limits. |
+| `exportRun` | Save a row's body, headers, raw preview, or assertions to a destination explicitly chosen by the user on the CLI host. Omit the row to export available bodies as a ZIP. Returns the number of files saved. |
+| `completeReference`, `inspectReference`, `referenceDiagnostics` | Use the same document snapshot and execution session for variables, captured values, and source diagnostics. |
+
+Explicit single-request captures are scoped to the document and authenticated identity. Run Document uses its own captures for the duration of the run. Closing a document cancels its run and releases retained responses.
 
 ## Local backend
 

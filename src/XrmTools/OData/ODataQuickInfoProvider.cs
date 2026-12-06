@@ -15,11 +15,13 @@ using System.Threading.Tasks;
 [ContentType(ODataContentType.Name)]
 internal sealed class ODataQuickInfoProvider : IAsyncQuickInfoSourceProvider
 {
+    [Import] private ODataRunClient Execution { get; set; } = null!;
+
     public IAsyncQuickInfoSource TryCreateQuickInfoSource(ITextBuffer textBuffer)
-        => new ODataQuickInfoSource(textBuffer);
+        => new ODataQuickInfoSource(textBuffer, Execution);
 }
 
-internal sealed class ODataQuickInfoSource(ITextBuffer buffer) : IAsyncQuickInfoSource
+internal sealed class ODataQuickInfoSource(ITextBuffer buffer, ODataRunClient execution) : IAsyncQuickInfoSource
 {
     private volatile bool disposed;
 
@@ -35,17 +37,18 @@ internal sealed class ODataQuickInfoSource(ITextBuffer buffer) : IAsyncQuickInfo
         var reference = ODataNavigation.FindReference(source, line.LineNumber, trigger.Value.Position - line.Start.Position);
         if (!reference.HasValue) return null;
         var context = ODataBufferSession.Get(buffer);
-        var inspection = context != null
-            ? await context.InspectAsync(source, reference.Value.Expression, cancellationToken).ConfigureAwait(false)
-            : await ODataInspector.InspectAsync(ODataDocument.Parse(source), reference.Value.Expression, null,
-                _ => null, _ => { }, cancellationToken).ConfigureAwait(false);
+        if (context?.GetExecutionDocument(source) is not { } document) return null;
+        var inspection = await context.GetRemoteExecution(execution)
+            .InspectAsync(document, reference.Value.Expression, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        if (disposed || inspection == null || !ReferenceEquals(snapshot, buffer.CurrentSnapshot)) return null;
+        if (disposed || inspection is null || !ReferenceEquals(snapshot, buffer.CurrentSnapshot) ||
+            !context.IsExecutionDocumentCurrent(document)) return null;
         var span = snapshot.CreateTrackingSpan(line.Start.Position + reference.Value.Column, reference.Value.Length, SpanTrackingMode.EdgeExclusive);
-        var content = CreateContent(inspection);
-        cancellationToken.ThrowIfCancellationRequested();
-        return disposed || !ReferenceEquals(snapshot, buffer.CurrentSnapshot) || inspection.IsCurrent?.Invoke() == false
-            ? null : new QuickInfoItem(span, content);
+        return new QuickInfoItem(span, CreateContent(new ODataInspection(inspection.Source, inspection.Preview)
+        {
+            Description = inspection.Description,
+            IsValue = inspection.IsValue
+        }));
     }
 
     internal static ContainerElement CreateContent(ODataInspection inspection)

@@ -102,7 +102,7 @@ public sealed class ODataAbnfCorpusTests(ITestOutputHelper output)
         var check = Inspect(entry, syntax, text);
         if (check.Outcome != "clean-tree") return new(index, rule, expected, check.Outcome, failAt, null, check.Detail);
         if (IsSchemaCase(index) || index is 147 or 148 or 150 or 152 or 176 or 177 or 180 or 193 or 194 or 195 or 197 or 458 or 461)
-            if (new ODataSchemaBinding(schema, text).FindError(syntax, 0) is { } bindingError)
+            if (new ODataSchemaBinding(schema, text, allowBareFunctionImports: false).FindError(syntax, 0) is { } bindingError)
                 return IsWithin(bindingError.Span, new(prefix.Length, prefix.Length + input.Length)) ?
                     new(index, rule, expected, "binding-diagnostic", failAt, bindingError.Span.Start - prefix.Length, bindingError.Message)
                     : new(index, rule, expected, "invalid-span", failAt, null, bindingError.Message);

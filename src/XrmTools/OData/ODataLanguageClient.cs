@@ -23,6 +23,7 @@ internal sealed class ODataLanguageClient : ILanguageClient, ILanguageClientCust
     private bool ready;
     private long selectionRevision;
 
+    [Import] private ODataRunClient Execution { get; set; } = null!;
     [Import] private IEnvironmentSelection Environments { get; set; } = null!;
 
     public string Name => "Xrm Tools OData";
@@ -42,6 +43,7 @@ internal sealed class ODataLanguageClient : ILanguageClient, ILanguageClientCust
         lock (gate)
         {
             StopTrackingSelection();
+            if (rpc is { } previous) Execution.Detach(previous);
             rpc = connection;
             connection.Disconnected += (_, _) =>
             {
@@ -50,6 +52,7 @@ internal sealed class ODataLanguageClient : ILanguageClient, ILanguageClientCust
                     if (!ReferenceEquals(rpc, connection)) return;
                     StopTrackingSelection();
                     rpc = null;
+                    Execution.Detach(connection);
                 }
             };
         }
@@ -66,6 +69,7 @@ internal sealed class ODataLanguageClient : ILanguageClient, ILanguageClientCust
             connection = rpc;
             revision = selectionRevision;
             ready = true;
+            Execution.Attach(connection);
             DataverseEnvironmentProvider.EnvironmentChanged += EnvironmentChanged;
         }
         SendInitialSelectionAsync(connection, revision).Forget();

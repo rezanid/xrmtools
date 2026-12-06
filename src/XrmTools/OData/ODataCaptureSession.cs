@@ -10,169 +10,6 @@ using System.Security;
 using System.Threading;
 using System.Threading.Tasks;
 
-// One session belongs to one text buffer, not to the exported execution service.
-internal sealed class ODataCaptureSession
-{
-    private readonly object gate = new();
-    private readonly Dictionary<string, ODataCapturedResponse> captures = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> fingerprints = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> versions = new(StringComparer.Ordinal);
-    private string? connection;
-    private string? environmentName;
-    private long epoch;
-    private bool closed;
-    private const long CaptureBudget = 200L * 1024 * 1024;
-    private readonly LinkedList<string> captureOrder = new();
-    private readonly Dictionary<string, long> captureSizes = new(StringComparer.Ordinal);
-    private long capturedBytes;
-
-    internal readonly record struct Run(string Name, long Version, long Epoch);
-
-    public void SetEnvironment(DataverseEnvironment? environment)
-    {
-        lock (gate)
-        {
-            var next = environment?.IsValid == true ? environment.ConnectionString : null;
-            var nextName = environment?.IsValid == true ? environment.Name : null;
-            if (connection == next && environmentName == nextName) return;
-            connection = next;
-            environmentName = nextName;
-            ClearCaptures();
-            epoch++;
-        }
-    }
-
-    public void AdvanceEpoch()
-    {
-        lock (gate) epoch++;
-    }
-
-    public void Update(ODataDocument document)
-    {
-        lock (gate)
-        {
-            if (closed) return;
-            var next = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var group in document.Requests.Where(r => !string.IsNullOrEmpty(r.RequestName)).GroupBy(r => r.RequestName, StringComparer.Ordinal))
-            {
-                if (group.Count() != 1) continue;
-                try { next[group.Key] = document.Fingerprint(group.First()); }
-                catch (FormatException) { /* Incomplete requests cannot retain a capture. */ }
-            }
-            foreach (var name in fingerprints.Keys.Union(next.Keys, StringComparer.Ordinal).ToArray())
-            {
-                if (!fingerprints.TryGetValue(name, out var before) || !next.TryGetValue(name, out var after) || before != after)
-                    Invalidate(name);
-            }
-            fingerprints.Clear();
-            foreach (var pair in next) fingerprints.Add(pair.Key, pair.Value);
-        }
-    }
-
-    public Run Begin(ODataDocument document, ODataRequest request, DataverseEnvironment? environment)
-    {
-        lock (gate)
-        {
-            SetEnvironment(environment);
-            Update(document);
-            var name = request.RequestName;
-            if (name.Length == 0) return new Run("", 0, epoch);
-            Invalidate(name);
-            return new Run(name, versions[name], epoch);
-        }
-    }
-
-    public ODataCapturedResponse? Get(string name)
-    {
-        lock (gate) return !closed && captures.TryGetValue(name, out var value) ? value : null;
-    }
-
-    public bool AreCurrent(IEnumerable<ODataCapturedResponse> used, long expectedEpoch)
-    {
-        lock (gate) return !closed && epoch == expectedEpoch && used.All(value => captures.Values.Any(current => ReferenceEquals(current, value)));
-    }
-
-    internal long Epoch { get { lock (gate) return epoch; } }
-
-    internal bool AreInspectionsCurrent(IReadOnlyDictionary<string, ODataCapturedResponse?> inspected, long expectedEpoch)
-    {
-        lock (gate) return !closed && epoch == expectedEpoch && inspected.All(pair =>
-            ReferenceEquals(pair.Value, captures.TryGetValue(pair.Key, out var current) ? current : null));
-    }
-
-    public void Complete(Run run, ODataCapturedResponse response, CancellationToken cancellationToken)
-    {
-        lock (gate)
-        {
-            if (!closed && !cancellationToken.IsCancellationRequested && run.Name.Length != 0 && epoch == run.Epoch &&
-                versions.TryGetValue(run.Name, out var version) && version == run.Version && fingerprints.ContainsKey(run.Name))
-            {
-                RemoveCapture(run.Name);
-                long size = CaptureSize(run.Name, response);
-                if (size > CaptureBudget) { response.Dispose(); return; }
-                while (capturedBytes + size > CaptureBudget && captureOrder.First != null)
-                    RemoveCapture(captureOrder.First.Value);
-                captures[run.Name] = response;
-                captureSizes[run.Name] = size;
-                captureOrder.AddLast(run.Name);
-                capturedBytes += size;
-            }
-            else response.Dispose();
-        }
-    }
-
-    private static long CaptureSize(string name, ODataCapturedResponse response)
-    {
-        long size = 256 + 2L * (name.Length + (long)response.Body.Length + (response.Principal?.Length ?? 0));
-        if (response.StoredBody != null) size += Math.Min(Math.Max(response.ContentByteLength, 0), CaptureBudget + 1);
-        foreach (var header in response.Headers)
-        {
-            size += 64 + 2L * (header.Key.Length + (long)header.Value.Length);
-            if (size > CaptureBudget) break;
-        }
-        return size;
-    }
-
-    public void Close()
-    {
-        lock (gate)
-        {
-            closed = true;
-            ClearCaptures();
-            fingerprints.Clear();
-            versions.Clear();
-            connection = null;
-            environmentName = null;
-            epoch++;
-        }
-    }
-
-    private void Invalidate(string name)
-    {
-        RemoveCapture(name);
-        versions[name] = versions.TryGetValue(name, out var version) ? version + 1 : 1;
-    }
-
-    private void ClearCaptures()
-    {
-        foreach (var capture in captures.Values) capture.Dispose();
-        captures.Clear();
-        captureOrder.Clear();
-        captureSizes.Clear();
-        capturedBytes = 0;
-    }
-
-    private void RemoveCapture(string name)
-    {
-        if (!captures.TryGetValue(name, out var capture)) return;
-        captures.Remove(name);
-        captureOrder.Remove(name);
-        capturedBytes -= captureSizes[name];
-        captureSizes.Remove(name);
-        capture.Dispose();
-    }
-}
-
 internal sealed class ODataBufferSession : IDisposable
 {
     private readonly object gate = new();
@@ -191,9 +28,28 @@ internal sealed class ODataBufferSession : IDisposable
     private bool disposed;
     private int views;
     private ODataExecutionCoordinator? coordinator;
+    private ODataRemoteExecution? remote;
+    private DataverseEnvironment? selectedEnvironment;
+    private readonly string executionSession = Guid.NewGuid().ToString("N");
+    private long executionRevision;
     private ODataExecutionResult? navigationResult;
     private ITrackingSpan[] navigationSpans = [];
-    public ODataCaptureSession Captures { get; } = new();
+    private ODataCaptureSession? captures;
+    public ODataCaptureSession Captures
+    {
+        get
+        {
+            lock (gate)
+            {
+                if (captures is not null) return captures;
+                captures = new();
+                captures.SetEnvironment(selectedEnvironment);
+                captures.Update(CreateDocument(text));
+                if (disposed) captures.Close();
+                return captures;
+            }
+        }
+    }
     public event EventHandler? VariablesChanged;
 
     public ODataExecutionCoordinator GetCoordinator(ODataExecutionService execution)
@@ -208,6 +64,24 @@ internal sealed class ODataBufferSession : IDisposable
             return coordinator;
         }
     }
+
+    internal ODataRemoteExecution GetRemoteExecution(ODataRunClient client)
+    {
+        lock (gate) return remote ??= new ODataRemoteExecution(client, executionSession);
+    }
+
+    internal ODataRunDocument? GetExecutionDocument(string source)
+    {
+        lock (gate) return disposed || !string.Equals(source, text, StringComparison.Ordinal) ? null : ExecutionDocumentLocked();
+    }
+
+    internal bool IsExecutionDocumentCurrent(ODataRunDocument document)
+    {
+        lock (gate) return !disposed && document.Revision == executionRevision;
+    }
+
+    private ODataRunDocument ExecutionDocumentLocked() => new(executionSession, executionRevision, text, documentPath,
+        selectedEnvironment?.Name, selectedEnvironment?.Url, environmentVariables, loading, configurationError);
 
     internal void SetRunNavigation(ODataExecutionResult result, ITextSnapshot snapshot)
     {
@@ -235,7 +109,6 @@ internal sealed class ODataBufferSession : IDisposable
     {
         this.buffer = buffer;
         text = buffer.CurrentSnapshot.GetText();
-        Captures.Update(ODataDocument.Parse(text));
         buffer.Changed += Changed;
         SetDocumentPath(filePath);
     }
@@ -267,6 +140,7 @@ internal sealed class ODataBufferSession : IDisposable
             previousWatchers = watchers;
             watchers = nextWatchers;
             documentPath = nextDocumentPath;
+            UpdateExecutionDocumentLocked();
             sidecarPath = null;
             refresh = environmentName != null;
         }
@@ -297,8 +171,6 @@ internal sealed class ODataBufferSession : IDisposable
     public string? SelectedEnvironmentName { get { lock (gate) return environmentName; } }
     public static ODataBufferSession? Get(ITextBuffer buffer)
         => buffer.Properties.TryGetProperty(typeof(ODataBufferSession), out ODataBufferSession session) ? session : null;
-
-    public static ODataCaptureSession? GetCaptures(ITextBuffer buffer) => Get(buffer)?.Captures;
 
     public ODataDocument CreateDocument(string source)
     {
@@ -383,7 +255,14 @@ internal sealed class ODataBufferSession : IDisposable
         lock (gate)
         {
             coordinator?.EnvironmentChanged(environment);
-            Captures.SetEnvironment(environment);
+            captures?.SetEnvironment(environment);
+            var active = environment?.IsValid == true ? environment with { } : null;
+            if (selectedEnvironment?.Name != active?.Name || selectedEnvironment?.Url != active?.Url)
+            {
+                selectedEnvironment = active;
+                if (string.Equals(environmentName, selected, StringComparison.OrdinalIgnoreCase))
+                    UpdateExecutionDocumentLocked();
+            }
             if (string.Equals(environmentName, selected, StringComparison.OrdinalIgnoreCase))
                 return loading ? profileLoad : Task.CompletedTask;
 
@@ -457,9 +336,17 @@ internal sealed class ODataBufferSession : IDisposable
 
     private void UpdateCapturesLocked()
     {
+        UpdateExecutionDocumentLocked();
+        if (captures is null) return;
         var document = ODataDocument.Parse(text);
         document.SetEnvironmentVariables(environmentVariables);
-        Captures.Update(document);
+        captures.Update(document);
+    }
+
+    private void UpdateExecutionDocumentLocked()
+    {
+        executionRevision++;
+        remote?.UpdateDocument(ExecutionDocumentLocked());
     }
 
     private void SidecarChanged(object sender, FileSystemEventArgs e) => ScheduleReload();
@@ -480,8 +367,9 @@ internal sealed class ODataBufferSession : IDisposable
             loadRevision = ++revision;
             completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             profileLoad = completion.Task;
+            UpdateExecutionDocumentLocked();
         }
-        Captures.AdvanceEpoch();
+        captures?.AdvanceEpoch();
         VariablesChanged?.Invoke(this, EventArgs.Empty);
         _ = ReloadAfterDelayAsync(selected, sourcePath, loadRevision, completion);
     }
@@ -499,12 +387,12 @@ internal sealed class ODataBufferSession : IDisposable
             if (disposed) return;
             revision++;
             loading = false;
-            environmentVariables.Clear();
+            environmentVariables = new(StringComparer.Ordinal);
             configurationError = "The environment configuration file could not be monitored.";
             profileWarning = null;
             UpdateCapturesLocked();
         }
-        Captures.AdvanceEpoch();
+        captures?.AdvanceEpoch();
         VariablesChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -519,12 +407,13 @@ internal sealed class ODataBufferSession : IDisposable
         }
         buffer.Changed -= Changed;
         coordinator?.Dispose();
+        remote?.Dispose();
         foreach (var item in watchers)
         {
             item.EnableRaisingEvents = false;
             item.Dispose();
         }
-        Captures.Close();
+        captures?.Close();
         buffer.Properties.RemoveProperty(typeof(ODataBufferSession));
     }
 }

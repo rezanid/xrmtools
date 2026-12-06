@@ -1,6 +1,8 @@
 ﻿#nullable enable
 namespace XrmTools.OData;
 
+using XrmTools.Environments;
+
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion;
 using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion.Data;
@@ -135,10 +137,11 @@ internal sealed class ODataEditorOptions : IWpfTextViewCreationListener
 [TextViewRole(PredefinedTextViewRoles.Document)]
 internal sealed class ODataMarginProvider : IWpfTextViewMarginProvider
 {
-    [Import] internal ODataExecutionService Execution { get; set; } = null!;
+    [Import] internal IEnvironmentSelection Environments { get; set; } = null!;
+    [Import] internal ODataRunClient Execution { get; set; } = null!;
     public IWpfTextViewMargin CreateMargin(IWpfTextViewHost host, IWpfTextViewMargin container)
     {
-        var margin = host.TextView.Properties.GetOrCreateSingletonProperty(() => new ODataResponseMargin(host.TextView, Execution));
+        var margin = host.TextView.Properties.GetOrCreateSingletonProperty(() => new ODataResponseMargin(host.TextView, Environments, Execution));
         return new ODataMarginHost(margin.Placement, false);
     }
 }
@@ -149,10 +152,11 @@ internal sealed class ODataMarginProvider : IWpfTextViewMarginProvider
 [TextViewRole(PredefinedTextViewRoles.Document)]
 internal sealed class ODataRightMarginProvider : IWpfTextViewMarginProvider
 {
-    [Import] internal ODataExecutionService Execution { get; set; } = null!;
+    [Import] internal IEnvironmentSelection Environments { get; set; } = null!;
+    [Import] internal ODataRunClient Execution { get; set; } = null!;
     public IWpfTextViewMargin CreateMargin(IWpfTextViewHost host, IWpfTextViewMargin container)
     {
-        var margin = host.TextView.Properties.GetOrCreateSingletonProperty(() => new ODataResponseMargin(host.TextView, Execution));
+        var margin = host.TextView.Properties.GetOrCreateSingletonProperty(() => new ODataResponseMargin(host.TextView, Environments, Execution));
         return new ODataMarginHost(margin.Placement, true);
     }
 }
@@ -231,11 +235,12 @@ internal sealed class ODataMarginHost : Grid, IWpfTextViewMargin
 [TagType(typeof(InterLineAdornmentTag)), TextViewRole(PredefinedTextViewRoles.Document)]
 internal sealed class ODataActionProvider : IViewTaggerProvider
 {
-    [Import] internal ODataExecutionService Execution { get; set; } = null!;
+    [Import] internal IEnvironmentSelection Environments { get; set; } = null!;
+    [Import] internal ODataRunClient Execution { get; set; } = null!;
     public ITagger<T>? CreateTagger<T>(ITextView view, ITextBuffer buffer) where T : ITag
     {
         if (buffer != view.TextBuffer || view is not IWpfTextView wpf) return null;
-        var margin = view.Properties.GetOrCreateSingletonProperty(() => new ODataResponseMargin(wpf, Execution));
+        var margin = view.Properties.GetOrCreateSingletonProperty(() => new ODataResponseMargin(wpf, Environments, Execution));
         return view.Properties.GetOrCreateSingletonProperty(() => new ODataActionTagger(wpf, margin)) as ITagger<T>;
     }
 }
@@ -305,7 +310,7 @@ internal sealed class ODataActionTagger : ITagger<InterLineAdornmentTag>, IDispo
                         // Cancellation belongs to the dispatched operation, even if the document was edited.
                         if (capturedRequestId.HasValue) { margin.Cancel(capturedRequestId); return; }
                         if (margin.IsExecuting || view.TextSnapshot != capturedSnapshot) return;
-                        margin.Send(capturedDocument, request);
+                        margin.Send(request);
                     };
                     var text = new TextBlock { FontSize = 12, Padding = new Thickness(2, 0, 2, 0) };
                     text.Inlines.Add(link);

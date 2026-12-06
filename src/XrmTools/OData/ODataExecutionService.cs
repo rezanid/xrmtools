@@ -3,7 +3,9 @@ namespace XrmTools.OData;
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel.Composition;
+#if !NET11_0_OR_GREATER
+using XrmTools.Environments;
+#endif
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -11,7 +13,6 @@ using System.Text;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using XrmTools.Environments;
 
 internal sealed class ODataResponse : IDisposable
 {
@@ -22,6 +23,8 @@ internal sealed class ODataResponse : IDisposable
     public byte[]? BodyBytes { get; set; }
     public string? MediaType { get; set; }
     public bool IsJson { get; set; }
+    public bool PreviewTruncated { get; set; }
+    public bool IsTruncated => PreviewTruncated || StoredBody is not null;
     public ODataStoredBody? StoredBody { get; set; }
     public IReadOnlyList<ODataAssertionResult> Assertions { get; set; } = Array.Empty<ODataAssertionResult>();
     public bool AssertionResultsEvicted { get; set; }
@@ -111,7 +114,14 @@ internal static class ODataTransport
                 if (file == null && previewCount < count)
                 {
                     string candidate = Path.Combine(Path.GetTempPath(), $"XrmTools-OData-{Guid.NewGuid():N}.tmp");
+#if !NET11_0_OR_GREATER
                     file = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None, buffer.Length, useAsync: true);
+#else
+                    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                        BufferSize = buffer.Length, Options = FileOptions.Asynchronous };
+                    if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                    file = new FileStream(candidate, options);
+#endif
                     path = candidate;
                     preview.Position = 0;
                     await preview.CopyToAsync(file, buffer.Length, token).ConfigureAwait(false);
@@ -140,20 +150,29 @@ internal static class ODataTransport
     }
 }
 
-[Export]
 internal sealed class ODataExecutionService
 {
-    private readonly IEnvironmentSelection environments;
-    private readonly IDataverseConnection connection;
+    private readonly Func<Task<DataverseEnvironment?>> selectEnvironment;
+    private readonly Func<DataverseEnvironment, CancellationToken, Task<string?>> getPrincipal;
+    private readonly Func<DataverseEnvironment, HttpRequestMessage, CancellationToken, string?, Task<HttpResponseMessage>> send;
 
-    [ImportingConstructor]
+#if !NET11_0_OR_GREATER
     public ODataExecutionService(IEnvironmentSelection environments, IDataverseConnection connection)
+        : this(environments.GetSelectedEnvironmentAsync,
+            (environment, token) => connection.GetPrincipalAsync(environment, true, token),
+            (environment, request, token, principal) => connection.SendAsync(environment, request, false, token, principal)) { }
+#endif
+
+    internal ODataExecutionService(Func<Task<DataverseEnvironment?>> selectEnvironment,
+        Func<DataverseEnvironment, CancellationToken, Task<string?>> getPrincipal,
+        Func<DataverseEnvironment, HttpRequestMessage, CancellationToken, string?, Task<HttpResponseMessage>> send)
     {
-        this.environments = environments;
-        this.connection = connection;
+        this.selectEnvironment = selectEnvironment;
+        this.getPrincipal = getPrincipal;
+        this.send = send;
     }
 
-    public Task<DataverseEnvironment?> GetEnvironmentAsync() => environments.GetSelectedEnvironmentAsync();
+    public Task<DataverseEnvironment?> GetEnvironmentAsync() => selectEnvironment();
 
     public async Task<ODataResponse> SendAsync(ODataDocument document, ODataRequest request, DataverseEnvironment expected, CancellationToken cancellationToken,
         ODataCaptureSession? session = null, ODataCaptureSession.Run run = default)
@@ -172,7 +191,7 @@ internal sealed class ODataExecutionService
         if (preparation.Request == null) return new ODataResponse { IsSkipped = true, Status = "Skipped: an @if condition evaluated to false." };
         var resolved = preparation.Request;
         using var message = ODataRequestBuilder.Build(resolved, captured.BaseServiceUrl!);
-        var principal = await connection.GetPrincipalAsync(captured, true, cancellationToken);
+        var principal = await getPrincipal(captured, cancellationToken);
         await VerifyEnvironmentAsync(captured, cancellationToken);
         if (used.Count > 0)
         {
@@ -182,7 +201,9 @@ internal sealed class ODataExecutionService
                 throw new InvalidOperationException("A referenced response or environment changed. Manually send the named request again.");
         }
         cancellationToken.ThrowIfCancellationRequested();
-        var response = await ODataTransport.SendCoreAsync((http, token) => connection.SendAsync(captured, http, false, token, principal), message, cancellationToken);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(5));
+        var response = await ODataTransport.SendCoreAsync((http, token) => send(captured, http, token, principal), message, deadline.Token);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -195,7 +216,7 @@ internal sealed class ODataExecutionService
             response.Principal = principal;
             if (session != null && request.RequestName.Length != 0 && response.StatusCode >= 200 && response.StatusCode < 300 && response.Assertions.All(assertion => assertion.Passed))
             {
-                var current = await environments.GetSelectedEnvironmentAsync();
+                var current = await selectEnvironment();
                 cancellationToken.ThrowIfCancellationRequested();
                 response.CanCapture = SameEnvironment(current, captured);
                 if (!response.CanCapture) session.SetEnvironment(current);
@@ -211,7 +232,7 @@ internal sealed class ODataExecutionService
     private async Task VerifyEnvironmentAsync(DataverseEnvironment expected, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var current = await environments.GetSelectedEnvironmentAsync();
+        var current = await selectEnvironment();
         if (!SameEnvironment(current, expected))
             throw new InvalidOperationException("The environment changed. Review the selected environment and send again.");
         cancellationToken.ThrowIfCancellationRequested();
