@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using XrmTools.Connections;
 using XrmTools.Environments;
 
@@ -207,7 +208,19 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 await SendAsync(request, await FindAsync(request, token), emit, token);
                 return result;
             case "explorer.tableMetadata":
-                await SendTableMetadataAsync(request, await FindAsync(request, token), emit, token);
+                var metadataProfile = await FindAsync(request, token);
+                await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableMetadata,
+                    ct => ExplorerTableMetadataReader.ReadAsync(connections, metadataProfile, Required(request.Table), ct), emit, token);
+                return result;
+            case "explorer.tableChildren":
+                var childrenProfile = await FindAsync(request, token);
+                await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableChildren,
+                    ct => ExplorerTableMetadataReader.ReadChildrenAsync(connections, childrenProfile, Required(request.Table), ct), emit, token);
+                return result;
+            case "explorer.tables":
+                var listProfile = await FindAsync(request, token);
+                await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableArray,
+                    ct => ExplorerTableMetadataReader.ListAsync(connections, listProfile, request.Table, ct), emit, token);
                 return result;
             default: throw new ConnectionConfigurationException("Unknown backend operation.");
         }
@@ -258,16 +271,15 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
         }
     }
 
-    private async Task SendTableMetadataAsync(BackendRequest request, EnvironmentProfile profile, Func<BackendEvent, Task> emit,
-        CancellationToken cancellationToken)
+    private async Task SendExplorerAsync<T>(Guid id, JsonTypeInfo<T> type, Func<CancellationToken, Task<T>> read,
+        Func<BackendEvent, Task> emit, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
         var token = deadline.Token;
-        var metadata = await ExplorerTableMetadataReader.ReadAsync(connections, profile, Required(request.Table), token);
-        await SendDownloadAsync(request.Id, 200, new() { ["Content-Type"] = ["application/json"] },
-            destination => JsonSerializer.SerializeAsync(destination, metadata, ExplorerMetadataJson.Default.ExplorerTableMetadata, token),
-            emit, token);
+        var metadata = await read(token);
+        await SendDownloadAsync(id, 200, new() { ["Content-Type"] = ["application/json"] },
+            destination => JsonSerializer.SerializeAsync(destination, metadata, type, token), emit, token);
     }
 
     private async Task SendDownloadAsync(Guid id, int status, Dictionary<string, string[]> headers,

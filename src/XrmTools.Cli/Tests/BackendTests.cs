@@ -12,6 +12,159 @@ public sealed class BackendTests
     private const string Accounts = DataverseWebApi.ApiRoot + "accounts";
 
     [Fact]
+    public async Task ExplorerExpandsTableWithOnePipeAndConcurrentSummaryRequests()
+    {
+        int started = 0;
+        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var backend = await CreateHarnessAsync(async (request, token) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal(Fakes.Profile.OrganizationUrl.Host, request.RequestUri!.Host);
+            var query = Uri.UnescapeDataString(request.RequestUri.Query);
+            string payload;
+            if (request.RequestUri.AbsolutePath.EndsWith("/systemforms", StringComparison.Ordinal))
+            {
+                Assert.Contains("$filter=objecttypecode eq 'account'", query);
+                Assert.DoesNotContain("formxml", query);
+                Assert.DoesNotContain("formjson", query);
+                payload = """
+                    {"value":[{"formid":"776c6eb5-0041-426c-9075-e21ced857957","name":"General","type":2,
+                    "formactivationstate":1,"formpresentation":1,"isdefault":true,"uniquename":"accountmain"}]}
+                    """;
+            }
+            else if (request.RequestUri.AbsolutePath.EndsWith("/savedqueries", StringComparison.Ordinal))
+            {
+                Assert.Contains("$filter=returnedtypecode eq 'account'", query);
+                Assert.DoesNotContain("fetchxml", query);
+                Assert.DoesNotContain("offlinesqlquery", query);
+                payload = """
+                    {"value":[{"savedqueryid":"86e33be1-1625-46ad-b261-74ad6755f6d7","name":"Active Accounts",
+                    "querytype":0,"isquickfindquery":true,"modifiedon":"2026-01-02T03:04:05Z"}]}
+                    """;
+            }
+            else
+            {
+                Assert.EndsWith("/EntityDefinitions(LogicalName='account')", request.RequestUri.AbsolutePath);
+                payload = """{"Attributes":[{"LogicalName":"name","AttributeType":"String"}]}""";
+            }
+
+            if (Interlocked.Increment(ref started) == 3) allStarted.SetResult();
+            await allStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
+        });
+        using var download = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new()
+        {
+            Operation = "explorer.tableChildren", Environment = Fakes.Profile.Name, Table = "account"
+        }, null, download));
+        var children = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.ExplorerTableChildren)!;
+        Assert.Equal(3, started);
+        Assert.Equal(1, backend.Authentication.Acquisitions);
+        Assert.Equal("name", Assert.Single(children.Metadata.Columns).LogicalName);
+        var form = Assert.Single(children.Forms);
+        Assert.Equal(Guid.Parse("776c6eb5-0041-426c-9075-e21ced857957"), form.FormId);
+        Assert.Equal(2, form.Type);
+        Assert.Equal(1, form.FormPresentation);
+        Assert.True(form.IsDefault);
+        var view = Assert.Single(children.Views);
+        Assert.Equal(Guid.Parse("86e33be1-1625-46ad-b261-74ad6755f6d7"), view.SavedQueryId);
+        Assert.Equal(0, view.QueryType);
+        Assert.True(view.IsQuickFindQuery);
+        Assert.Equal(new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), view.ModifiedOn);
+    }
+
+    [Fact]
+    public async Task ExplorerExpansionDoesNotPublishPartialResultsWhenAListFails()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath.EndsWith("/savedqueries", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.Forbidden)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"value":[]}""") }));
+        var reply = await backend.CallAsync(new()
+        {
+            Operation = "explorer.tableChildren", Environment = Fakes.Profile.Name, Table = "account"
+        });
+        Assert.Equal("error", reply.Kind);
+        Assert.Equal("connection", reply.Code);
+        Assert.Contains("could not load views", reply.Message);
+        Assert.Null(reply.Pipe);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("account")]
+    [InlineData("deleted_table")]
+    public async Task ExplorerStreamsSortedTableSummariesAndFiltersRefreshes(string? logicalName)
+    {
+        int requests = 0;
+        const string account = """
+            {"MetadataId":"776c6eb5-0041-426c-9075-e21ced857957","LogicalName":"account","SchemaName":"Account",
+             "EntitySetName":"accounts","TableType":"Standard","OwnershipType":"UserOwned","PrimaryIdAttribute":"accountid",
+             "PrimaryNameAttribute":"name","ModifiedOn":"2026-01-02T03:04:05Z",
+             "DisplayName":{"UserLocalizedLabel":{"Label":"Account"}},
+             "Description":{"LocalizedLabels":[{"Label":""},{"Label":"A customer account"}]}}
+            """;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            requests++;
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal(Fakes.Profile.OrganizationUrl.Host, request.RequestUri!.Host);
+            Assert.Equal(DataverseWebApi.ApiRoot + "EntityDefinitions", request.RequestUri.AbsolutePath);
+            var query = Uri.UnescapeDataString(request.RequestUri.Query);
+            Assert.StartsWith("?$select=MetadataId,LogicalName,", query);
+            Assert.DoesNotContain("$expand", query);
+            if (logicalName is null) Assert.DoesNotContain("$filter", query);
+            else Assert.EndsWith($"&$filter=LogicalName eq '{logicalName}'", query);
+            string rows = logicalName switch
+            {
+                null => """{"LogicalName":"contact"},{"LogicalName":" "},""" + account,
+                "account" => account,
+                _ => ""
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"value\":[" + rows + "]}", Encoding.UTF8, "application/json")
+            });
+        });
+        using var download = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new()
+        {
+            Operation = "explorer.tables", Environment = Fakes.Profile.Name, Table = logicalName
+        }, null, download));
+        var tables = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.ExplorerTableArray)!;
+        Assert.Equal(1, requests);
+        if (logicalName == "deleted_table")
+        {
+            Assert.Empty(tables);
+            return;
+        }
+        Assert.Equal(logicalName is null ? ["Account", "contact"] : new[] { "Account" },
+            tables.Select(table => table.DisplayName));
+        var first = tables[0];
+        Assert.Equal(Guid.Parse("776c6eb5-0041-426c-9075-e21ced857957"), first.MetadataId);
+        Assert.Equal("Account", first.SchemaName);
+        Assert.Equal("accounts", first.EntitySetName);
+        Assert.Equal("A customer account", first.Description);
+        Assert.Equal("UserOwned", first.OwnershipType);
+        Assert.Equal("Standard", first.TableType);
+        Assert.Equal("accountid", first.PrimaryIdAttribute);
+        Assert.Equal("name", first.PrimaryNameAttribute);
+        Assert.Equal(new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), first.ModifiedOn);
+    }
+
+    [Fact]
+    public async Task ExplorerTableListRejectsInvalidRefreshNamesBeforeHttp()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Unexpected HTTP request."));
+        var reply = await backend.CallAsync(new()
+        {
+            Operation = "explorer.tables", Environment = Fakes.Profile.Name, Table = "account' or 'a' eq 'a"
+        });
+        Assert.Equal("configuration", reply.Code);
+        Assert.Null(reply.Pipe);
+    }
+
+    [Fact]
     public async Task ExplorerStreamsShapedTableMetadataFromOneDataverseRequest()
     {
         int requests = 0;

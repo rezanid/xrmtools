@@ -40,11 +40,6 @@ internal sealed class ExplorerDataService(
         "CustomAPIId($select=name,displayname,uniquename,isfunction,bindingtype,workflowsdkstepenabled,isprivate,statecode,allowedcustomprocessingsteptype,executeprivilegename,boundentitylogicalname,description,statuscode,modifiedon;" +
             "$expand=CustomAPIRequestParameters($select=displayname,uniquename,name,statecode,statuscode,logicalentityname,description,type,isoptional)," +
             "CustomAPIResponseProperties($select=displayname,uniquename,name,statecode,statuscode,logicalentityname,description,type))";
-    private const string tablesQuery = "EntityDefinitions?$select=MetadataId,LogicalName,SchemaName,EntitySetName,DisplayName,Description,TableType,PrimaryIdAttribute,PrimaryNameAttribute,OwnershipType,ModifiedOn";
-    private const string tableFormQuery = "systemforms({0})?$select=formid,formxmlmanaged,formpresentation,uniquename,ismanaged,isdefault,formjson,formxml,name,publishedon,description,type,canbedeleted,iscustomizable,formactivationstate";
-    private const string tableFormsQuery = "systemforms?$select=formid,formxmlmanaged,formpresentation,uniquename,ismanaged,isdefault,name,publishedon,description,type,canbedeleted,iscustomizable,formactivationstate&$filter=objecttypecode eq '{0}'";
-    private const string tableViewQuery = "savedqueries({0})?$select=savedqueryid,name,description,querytype,isquickfindquery,isdefault,advancedgroupby,columnsetxml,conditionalformatting,enablecrosspartition,fetchxml,iscustom,isdefault,isuserdefined,layoutjson,offlinesqlquery,roledisplayconditionsxml,statecode,statuscode,modifiedon,createdon";
-    private const string tableViewsQuery = "savedqueries?$select=savedqueryid,name,description,querytype,isquickfindquery,isdefault,advancedgroupby,conditionalformatting,enablecrosspartition,iscustom,isdefault,isuserdefined,offlinesqlquery,statecode,statuscode,modifiedon,createdon&$filter=returnedtypecode eq '{0}'";
 
     private readonly ILogger _logger = logger;
     public Task<IEnumerable<PackageNode>> LoadPackagesAsync(CancellationToken cancellationToken) => LoadPackagesAsync(cancellationToken, null);
@@ -160,11 +155,10 @@ internal sealed class ExplorerDataService(
 
     private async Task<IEnumerable<TableNode>> LoadTablesAsync(CancellationToken cancellationToken, string? logicalName)
     {
-        ODataQueryResponse<EntityMetadata>? queryResponse;
+        ExplorerTable[] result;
         try
         {
-            queryResponse = await webApi.RetrieveMultipleAsync<EntityMetadata>(
-                tablesQuery + (logicalName == null ? "" : "&$filter=LogicalName eq '" + EscapeODataString(logicalName) + "'"), cancellationToken: cancellationToken);
+            result = await tableMetadata.ListAsync(logicalName, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -173,27 +167,22 @@ internal sealed class ExplorerDataService(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var tables = new List<TableNode>();
-        foreach (var table in queryResponse.Value.OrderBy(e => GetEntityDisplayName(e), StringComparer.OrdinalIgnoreCase))
+        var tables = new List<TableNode>(result.Length);
+        foreach (var table in result)
         {
-            if (string.IsNullOrWhiteSpace(table.LogicalName))
-            {
-                continue;
-            }
-
             var tableNode = new TableNode
             {
                 ImageMoniker = KnownMonikers.Table,
                 Id = table.MetadataId?.ToString() ?? table.LogicalName,
                 LogicalName = table.LogicalName,
-                DisplayName = GetEntityDisplayName(table),
-                Description = GetLabelText(table.Description),
+                DisplayName = table.DisplayName,
+                Description = table.Description,
                 SchemaName = table.SchemaName,
                 EntitySetName = table.EntitySetName,
                 TableType = table.TableType,
                 PrimaryIdAttribute = table.PrimaryIdAttribute,
                 PrimaryNameAttribute = table.PrimaryNameAttribute,
-                OwnershipType = table.OwnershipType?.ToString(),
+                OwnershipType = table.OwnershipType,
                 ModifiedOn = table.ModifiedOn,
                 AreChildrenLoaded = false,
             };
@@ -208,10 +197,10 @@ internal sealed class ExplorerDataService(
 
     public async Task<IEnumerable<ExplorerNodeBase>> LoadTableChildrenAsync(TableNode table, CancellationToken cancellationToken)
     {
-        ExplorerTableMetadata metadata;
+        ExplorerTableChildren children;
         try
         {
-            metadata = await tableMetadata.ReadAsync(table.LogicalName, cancellationToken);
+            children = await tableMetadata.ReadChildrenAsync(table.LogicalName, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -219,11 +208,9 @@ internal sealed class ExplorerDataService(
             throw;
         }
 
-        // Fetch everything before publishing children, so failures do not leave a partial tree.
-        var forms = await LoadTableFormsAsync(table.LogicalName, cancellationToken);
-        var views = await LoadTableViewsAsync(table.LogicalName, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         table.Children.Clear();
+        var metadata = children.Metadata;
 
         var columnsGroup = CreateTableGroupNode(table, "Columns", KnownMonikers.Column);
         foreach (var attribute in metadata.Columns)
@@ -280,18 +267,18 @@ internal sealed class ExplorerDataService(
         table.Children.Add(keysGroup);
 
         var formsGroup = CreateTableGroupNode(table, "Forms", KnownMonikers.Dialog);
-        foreach (var form in forms)
+        foreach (var form in children.Forms)
         {
             formsGroup.Children.Add(new TableFormNode
             {
                 ImageMoniker = KnownMonikers.Dialog,
-                Id = form.Id.ToString(),
-                FormId = form.Id ??Guid.Empty,
+                Id = form.FormId.ToString(),
+                FormId = form.FormId ?? Guid.Empty,
                 DisplayName = string.IsNullOrWhiteSpace(form.Name) ? "Form" : form.Name,
                 Description = form.Description ?? string.Empty,
-                FormType = form.Type.ToString(),
-                FormActivationState = form.FormActivationState.ToString(),
-                FormPresentation = form.FormPresentation.ToString(),
+                FormType = ((FormViewType?)form.Type).ToString(),
+                FormActivationState = ((FormActivationState?)form.FormActivationState).ToString(),
+                FormPresentation = ((FormPresentation?)form.FormPresentation).ToString(),
                 IsDefault = form.IsDefault.ToString(),
                 PublishedOn = form.PublishedOn.ToString(),
                 UniqueName = form.UniqueName,
@@ -301,13 +288,13 @@ internal sealed class ExplorerDataService(
         table.Children.Add(formsGroup);
 
         var viewsGroup = CreateTableGroupNode(table, "Views", KnownMonikers.QueryView);
-        foreach (var view in views)
+        foreach (var view in children.Views)
         {
             viewsGroup.Children.Add(new TableViewNode
             {
                 ImageMoniker = KnownMonikers.QueryView,
-                Id = view.Id.ToString(),
-                ViewId = view.Id ?? Guid.Empty,
+                Id = view.SavedQueryId.ToString(),
+                ViewId = view.SavedQueryId ?? Guid.Empty,
                 DisplayName = string.IsNullOrWhiteSpace(view.Name) ? "View" : view.Name,
                 Description = view.Description ?? string.Empty,
                 QueryType = view.QueryType.ToString(),
@@ -445,22 +432,6 @@ internal sealed class ExplorerDataService(
         Parent = step,
     };
 
-    private static string GetEntityDisplayName(EntityMetadata entity)
-    {
-        return GetLabelText(entity.DisplayName) is string displayName && !string.IsNullOrWhiteSpace(displayName)
-            ? displayName
-            : entity.LogicalName;
-    }
-
-    private static string GetLabelText(Label? label)
-    {
-        return label?.UserLocalizedLabel?.Label
-            ?? label?.LocalizedLabels?.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l.Label))?.Label
-            ?? string.Empty;
-    }
-
-    private static string EscapeODataString(string value) => value.Replace("'", "''");
-
     private static TableGroupNode CreateTableGroupNode(TableNode table, string groupName, ImageMoniker imageMoniker)
     {
         return new TableGroupNode
@@ -502,39 +473,6 @@ internal sealed class ExplorerDataService(
         };
     }
 
-    private async Task<IEnumerable<SystemForm>> LoadTableFormsAsync(string logicalName, CancellationToken cancellationToken)
-    {
-        ODataQueryResponse<SystemForm>? queryResponse;
-        try
-        {
-            queryResponse = await webApi.RetrieveMultipleAsync<SystemForm>(
-                tableFormsQuery.FormatWith(EscapeODataString(logicalName)), cancellationToken: cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error loading forms for table {0}", logicalName);
-            throw;
-        }
-
-        return queryResponse.Value;
-    }
-
-    private async Task<IEnumerable<SavedQuery>> LoadTableViewsAsync(string logicalName, CancellationToken cancellationToken)
-    {
-        ODataQueryResponse<SavedQuery>? queryResponse;
-        try
-        {
-            queryResponse = await webApi.RetrieveMultipleAsync<SavedQuery>(
-                tableViewsQuery.FormatWith(EscapeODataString(logicalName)), cancellationToken: cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error loading views for table {0}", logicalName);
-            throw;
-        }
-
-        return queryResponse.Value;
-    }
 }
 
 #nullable restore
