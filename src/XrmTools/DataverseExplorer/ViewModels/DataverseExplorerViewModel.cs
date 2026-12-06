@@ -426,23 +426,35 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     {
         var active = !string.IsNullOrWhiteSpace(SearchText) || _updatedLast3Hours;
         var threshold = DateTimeOffset.UtcNow.AddHours(-3);
-        uint count = 0;
-        foreach (var root in RootNodes) count += Filter(root, active, threshold);
-        VisibleRoots.Refresh();
+        var count = FilterNodes(RootNodes, VisibleRoots, active, threshold);
         if (SelectedNode is { IsVisible: false }) SelectedNode = null;
         return count;
     }
 
-    private uint Filter(ExplorerNodeBase node, bool active, DateTimeOffset threshold)
+    private uint FilterNodes(IEnumerable<ExplorerNodeBase> nodes, ICollectionView view, bool active, DateTimeOffset threshold)
     {
-        uint descendants = 0;
-        foreach (var child in node.Children) descendants += Filter(child, active, threshold);
+        uint count = 0;
+        var visibilityChanged = false;
+        foreach (var node in nodes)
+        {
+            var wasVisible = node.IsVisible;
+            count += FilterNode(node, active, threshold);
+            visibilityChanged |= wasVisible != node.IsVisible;
+        }
+
+        // Refresh raises a Reset that can discard the TreeView's selection and scroll position.
+        if (visibilityChanged) view.Refresh();
+        return count;
+    }
+
+    private uint FilterNode(ExplorerNodeBase node, bool active, DateTimeOffset threshold)
+    {
+        var descendants = FilterNodes(node.Children, node.VisibleChildren, active, threshold);
         var comparison = _matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         var matchesText = string.IsNullOrWhiteSpace(SearchText) ||
             node.DisplayName.IndexOf(SearchText, comparison) >= 0 || node.Description.IndexOf(SearchText, comparison) >= 0;
         var matchesTime = !_updatedLast3Hours || node is ExplorerNodeBaseWithDates { ModifiedOn: { } modified } && modified >= threshold;
         node.IsVisible = !active || (matchesText && matchesTime) || descendants > 0;
-        node.VisibleChildren.Refresh();
         if (active && descendants > 0) node.IsExpanded = true;
         return descendants + (node.IsVisible ? 1u : 0u);
     }
