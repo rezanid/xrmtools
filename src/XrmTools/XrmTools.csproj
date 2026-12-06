@@ -66,6 +66,8 @@
     <Compile Include="OData\ODataClassifier.cs" />
     <Compile Include="OData\ODataDiagnosticProvider.cs" />
     <Compile Include="OData\ODataLanguageClient.cs" />
+    <Compile Include="OData\ODataRunClient.cs" />
+    <Compile Include="OData\ODataRemoteExecution.cs" />
     <Compile Include="OData\ODataExecutionCommands.cs" />
     <Compile Include="OData\ODataCompletionMiddleLayer.cs" />
     <Compile Include="OData\ODataEnvironmentFile.cs" />

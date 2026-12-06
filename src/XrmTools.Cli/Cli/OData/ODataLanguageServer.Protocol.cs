@@ -1,3 +1,4 @@
+using XrmTools.OData;
 using System.Buffers;
 using System.Text;
 using System.Text.Json;
@@ -82,6 +83,20 @@ internal sealed partial class ODataLanguageServer
     [JsonSerializable(typeof(TextEdit[]))]
     [JsonSerializable(typeof(DiagnosticsNotification))]
     [JsonSerializable(typeof(MessageNotification))]
+    [JsonSerializable(typeof(ODataRunDocument))]
+    [JsonSerializable(typeof(ODataStartRun))]
+    [JsonSerializable(typeof(ODataRunQuery))]
+    [JsonSerializable(typeof(ODataSessionKey))]
+    [JsonSerializable(typeof(ODataRunProgress))]
+    [JsonSerializable(typeof(ODataRunResponseQuery))]
+    [JsonSerializable(typeof(ODataRunResponse))]
+    [JsonSerializable(typeof(ODataRunExport))]
+    [JsonSerializable(typeof(ODataRunCompleteReference))]
+    [JsonSerializable(typeof(ODataRunInspect))]
+    [JsonSerializable(typeof(ODataInspectionPreview))]
+    [JsonSerializable(typeof(ODataCompletionItem[]))]
+    [JsonSerializable(typeof(ODataDiagnostic[]))]
+    [JsonSerializable(typeof(int))]
     // StreamJsonRpc uses these contracts for error responses and $/cancelRequest.
     [JsonSerializable(typeof(CommonErrorData))]
     [JsonSerializable(typeof(RequestId))]

@@ -4,6 +4,7 @@ namespace XrmTools.OData;
 using Microsoft.VisualStudio.Imaging.Interop;
 using Microsoft.VisualStudio.Language.Intellisense;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Threading;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
 using Microsoft.VisualStudio.Text.Editor;
@@ -24,31 +25,48 @@ using XrmTools.Environments;
 [TagType(typeof(IErrorTag))]
 internal sealed class ODataDiagnosticProvider : ITaggerProvider
 {
+    [Import] private ODataRunClient Execution { get; set; } = null!;
+
     public ITagger<T>? CreateTagger<T>(ITextBuffer buffer) where T : ITag
-        => ODataDiagnosticTagger.For(buffer) as ITagger<T>;
+        => ODataDiagnosticTagger.For(buffer, Execution) as ITagger<T>;
 }
 
 internal sealed class ODataDiagnosticTagger : ITagger<IErrorTag>
 {
     private readonly object gate = new();
     private readonly ITextBuffer buffer;
-    private ITextSnapshot? snapshot;
+    private readonly ODataRunClient execution;
+    private ODataRunDocument? requested;
+    private Task<ODataDiagnostic[]>? pending;
     private ODataBufferSession? session;
     private IReadOnlyList<ODataDiagnostic> diagnostics = [];
 
-    private ODataDiagnosticTagger(ITextBuffer buffer)
+    private ODataDiagnosticTagger(ITextBuffer buffer, ODataRunClient execution)
     {
         this.buffer = buffer;
+        this.execution = execution;
         buffer.Changed += (_, args) =>
             TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(args.After, 0, args.After.Length)));
     }
 
-    public static ODataDiagnosticTagger For(ITextBuffer buffer)
-        => buffer.Properties.GetOrCreateSingletonProperty(() => new ODataDiagnosticTagger(buffer));
+    public static ODataDiagnosticTagger For(ITextBuffer buffer, ODataRunClient execution)
+        => buffer.Properties.GetOrCreateSingletonProperty(() => new ODataDiagnosticTagger(buffer, execution));
 
     public event EventHandler<SnapshotSpanEventArgs>? TagsChanged;
 
     public IReadOnlyList<ODataDiagnostic> GetDiagnostics(ITextSnapshot current)
+    {
+        RequestDiagnostics(current);
+        lock (gate) return diagnostics;
+    }
+
+    public async Task EnsureDiagnosticsAsync(ITextSnapshot current, CancellationToken token)
+    {
+        if (RequestDiagnostics(current) is { } task)
+            await task.WithCancellation(token).ConfigureAwait(false);
+    }
+
+    private Task<ODataDiagnostic[]>? RequestDiagnostics(ITextSnapshot current)
     {
         lock (gate)
         {
@@ -58,22 +76,40 @@ internal sealed class ODataDiagnosticTagger : ITagger<IErrorTag>
                 if (session != null) session.VariablesChanged -= VariablesChanged;
                 session = currentSession;
                 if (session != null) session.VariablesChanged += VariablesChanged;
-                snapshot = null;
+                requested = null;
             }
-            if (snapshot != current)
+            if (session?.GetExecutionDocument(current.GetText()) is not { } document)
             {
-                string text = current.GetText();
-                var document = session?.CreateDocument(text);
-                diagnostics = ODataDiagnostics.Analyze(text, document?.EnvironmentVariables, session?.ConfigurationError);
-                snapshot = current;
+                diagnostics = [];
+                return null;
             }
-            return diagnostics;
+            if (requested == document) return pending;
+            requested = document;
+            diagnostics = [];
+            pending = LoadDiagnosticsAsync(session, document, current);
+            pending.Forget();
+            return pending;
         }
+    }
+
+    private async Task<ODataDiagnostic[]> LoadDiagnosticsAsync(ODataBufferSession source,
+        ODataRunDocument document, ITextSnapshot snapshot)
+    {
+        var items = await source.GetRemoteExecution(execution).DiagnosticsAsync(document, CancellationToken.None).ConfigureAwait(false);
+        lock (gate)
+        {
+            if (requested != document || !ReferenceEquals(snapshot, buffer.CurrentSnapshot) ||
+                !source.IsExecutionDocumentCurrent(document)) return [];
+            diagnostics = items;
+            // Another editor query may arrive before the language server has finished starting.
+            if (execution.Connection is null) { requested = null; return items; }
+        }
+        TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(snapshot, 0, snapshot.Length)));
+        return items;
     }
 
     private void VariablesChanged(object? sender, EventArgs args)
     {
-        lock (gate) snapshot = null;
         var current = buffer.CurrentSnapshot;
         TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(current, 0, current.Length)));
     }
@@ -96,11 +132,12 @@ internal sealed class ODataDiagnosticTagger : ITagger<IErrorTag>
 [ContentType(ODataContentType.Name)]
 internal sealed class ODataSuggestedActionsProvider : ISuggestedActionsSourceProvider
 {
+    [Import] private ODataRunClient Execution { get; set; } = null!;
     [Import] private IEnvironmentSelection Environments { get; set; } = null!;
     [Import] private ITextBufferUndoManagerProvider UndoManagers { get; set; } = null!;
 
     public ISuggestedActionsSource CreateSuggestedActionsSource(ITextView textView, ITextBuffer textBuffer)
-        => new ODataSuggestedActions(textBuffer, Environments, UndoManagers);
+        => new ODataSuggestedActions(textBuffer, Environments, UndoManagers, Execution);
 }
 
 internal sealed class ODataSuggestedActions : ISuggestedActionsSource
@@ -109,12 +146,12 @@ internal sealed class ODataSuggestedActions : ISuggestedActionsSource
     private readonly IEnvironmentSelection environments;
     private readonly ITextBufferUndoManagerProvider undoManagers;
     private readonly ODataDiagnosticTagger tagger;
-    public ODataSuggestedActions(ITextBuffer buffer, IEnvironmentSelection environments, ITextBufferUndoManagerProvider undoManagers)
+    public ODataSuggestedActions(ITextBuffer buffer, IEnvironmentSelection environments, ITextBufferUndoManagerProvider undoManagers, ODataRunClient execution)
     {
         this.buffer = buffer;
         this.environments = environments;
         this.undoManagers = undoManagers;
-        tagger = ODataDiagnosticTagger.For(buffer);
+        tagger = ODataDiagnosticTagger.For(buffer, execution);
         tagger.TagsChanged += Changed;
     }
 
@@ -185,8 +222,12 @@ internal sealed class ODataSuggestedActions : ISuggestedActionsSource
         return true;
     }
 
-    public Task<bool> HasSuggestedActionsAsync(ISuggestedActionCategorySet categories, SnapshotSpan range, CancellationToken token)
-        => Task.FromResult(Fixes(range, token).Any() || TryGetMoveDeclaration(range, out _, out _));
+    public async Task<bool> HasSuggestedActionsAsync(ISuggestedActionCategorySet categories, SnapshotSpan range, CancellationToken token)
+    {
+        if (TryGetMoveDeclaration(range, out _, out _)) return true;
+        await tagger.EnsureDiagnosticsAsync(range.Snapshot, token).ConfigureAwait(false);
+        return Fixes(range, token).Any();
+    }
 
     public IEnumerable<SuggestedActionSet> GetSuggestedActions(ISuggestedActionCategorySet categories, SnapshotSpan range, CancellationToken token)
     {

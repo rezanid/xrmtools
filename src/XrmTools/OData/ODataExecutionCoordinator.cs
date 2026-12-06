@@ -18,6 +18,8 @@ internal sealed class ODataExecutionRow
     public ODataResponse? Response { get; internal set; }
     public double ElapsedMilliseconds { get; internal set; }
     public bool BodyAvailable { get; internal set; }
+    internal bool DetailsLoaded { get; set; }
+    internal bool DetailsLoading { get; set; }
 }
 
 internal sealed class ODataExecutionResult : IDisposable
@@ -84,6 +86,11 @@ internal sealed class ODataExecutionCoordinator : IDisposable
                     files.Add(ODataResponseExport.Capture(item, tab));
             return files.ToArray();
         }
+    }
+
+    internal T ReadResult<T>(Func<ODataExecutionResult?, bool, T> read)
+    {
+        lock (gate) return read(result, executing);
     }
 
     public bool TryStartManual(ODataDocument document, ODataRequest request, DataverseEnvironment environment)

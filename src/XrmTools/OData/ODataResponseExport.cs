@@ -29,15 +29,24 @@ internal sealed class ODataResponseExport : IDisposable
     public static ODataResponseExport Capture(ODataExecutionRow row, ODataExportTab tab)
     {
         var response = row.Response!;
-        string name = SafeName(row.Request.RequestName, row.Request.Name, row.Id);
+        string name = GetFileName(row, tab);
         return tab switch
         {
-            ODataExportTab.Headers => new(name + ".headers.txt", response.Headers),
-            ODataExportTab.Raw => new(name + ".raw.txt", response.Raw),
-            ODataExportTab.Assertions => new(name + ".assertions.txt", ODataResponseFormatter.AssertionDetails(response)),
-            _ => new(name + BodyExtension(response), response.Body, response.BodyBytes, response.StoredBody)
+            ODataExportTab.Headers => new(name, response.Headers),
+            ODataExportTab.Raw => new(name, response.Raw),
+            ODataExportTab.Assertions => new(name, ODataResponseFormatter.AssertionDetails(response)),
+            _ => new(name, response.Body, response.BodyBytes, response.StoredBody)
         };
     }
+
+    internal static string GetFileName(ODataExecutionRow row, ODataExportTab tab) =>
+        SafeName(row.Request.RequestName, row.Request.Name, row.Id) + (tab switch
+        {
+            ODataExportTab.Headers => ".headers.txt",
+            ODataExportTab.Raw => ".raw.txt",
+            ODataExportTab.Assertions => ".assertions.txt",
+            _ => BodyExtension(row.Response!)
+        });
 
     internal static string SafeName(string requestName, string heading, int id)
     {
@@ -81,7 +90,8 @@ internal sealed class ODataResponseExport : IDisposable
         Task.Run(async () =>
         {
             bool overwrite = File.Exists(destination);
-            string temporary = Path.Combine(Path.GetDirectoryName(destination), $".xrmtools-{Guid.NewGuid():N}.tmp");
+            string directory = Path.GetDirectoryName(destination) ?? throw new ArgumentException("Choose a destination file.", nameof(destination));
+            string temporary = Path.Combine(directory, $".xrmtools-{Guid.NewGuid():N}.tmp");
             try
             {
                 using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true))

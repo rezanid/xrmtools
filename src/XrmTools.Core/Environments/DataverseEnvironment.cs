@@ -29,7 +29,7 @@ public record DataverseEnvironment
     public string? Url { get => _url; }
 
     [Browsable(false)]
-    public Uri? BaseServiceUrl => new(new Uri(Url), "/api/data/v9.2/");
+    public Uri? BaseServiceUrl => new(new Uri(Url!), "/api/data/v9.2/");
 
     [DisplayName("Connection String")]
     [Description("The connection string to the environment according to https://learn.microsoft.com/en-us/power-apps/developer/data-platform/xrm-tooling/use-connection-strings-xrm-tooling-connect.")]

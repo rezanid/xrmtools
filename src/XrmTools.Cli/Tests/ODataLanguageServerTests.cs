@@ -216,9 +216,13 @@ public sealed partial class ODataLanguageServerTests
         int closingKeyLine = document.Count(character => character == '\n') + 2;
         await SendAsync(client, new { jsonrpc = "2.0", method = "textDocument/didChange",
             @params = new { textDocument = new { uri, version = 2 },
-                contentChanges = new[] { new { text = document + "\n###\nGET /accounts(name='Ada')" } } } }, token);
+                contentChanges = new[] { new { text = document + "\n###\nGET /accounts(name='Ada')\n###\nGET /WhoAmI\n###\nGET /WhoAmI()\n###\nGET /GetBySize" } } } }, token);
         var beforeKeys = await ReadDiagnosticsAsync(client, uri, token);
         Assert.DoesNotContain(DiagnosticItems(beforeKeys), item => DiagnosticLine(item) == closingKeyLine);
+        Assert.DoesNotContain(DiagnosticItems(beforeKeys), item =>
+            DiagnosticLine(item) == closingKeyLine + 2 || DiagnosticLine(item) == closingKeyLine + 4);
+        var missingArguments = Assert.Single(DiagnosticItems(beforeKeys), item => DiagnosticLine(item) == closingKeyLine + 6);
+        Assert.Equal("A function call requires parentheses.", missingArguments.GetProperty("message").GetString());
         keysReady.SetResult(new(new() { ["accounts"] = [["name", "fax"]] }));
         var afterKeys = await ReadDiagnosticsAsync(client, uri, token);
         var keyWarning = Assert.Single(DiagnosticItems(afterKeys), item => DiagnosticLine(item) == closingKeyLine);

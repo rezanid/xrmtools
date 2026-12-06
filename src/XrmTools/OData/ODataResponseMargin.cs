@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 namespace XrmTools.OData;
 
 using Microsoft.VisualStudio.Shell;
@@ -33,6 +33,7 @@ using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Threading;
 using System.Collections.Generic;
+using XrmTools.Environments;
 using XrmTools.Options;
 using XrmTools.Shell.Styles;
 using Button = XrmTools.Shell.Controls.Button;
@@ -43,9 +44,9 @@ using ScrollViewer = XrmTools.Shell.Controls.ScrollViewer;
 internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
 {
     private readonly IWpfTextView view;
-    private readonly ODataExecutionService execution;
+    private readonly IEnvironmentSelection environments;
     private readonly ODataBufferSession session;
-    private readonly ODataExecutionCoordinator coordinator;
+    private readonly ODataRemoteExecution coordinator;
     private readonly JoinableTaskFactory tasks = ThreadHelper.JoinableTaskContext.CreateFactory(ThreadHelper.JoinableTaskContext.CreateCollection());
     private readonly TextBlock environmentText = new() { Margin = new Thickness(6), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock status = new() { Text = "Select a request and choose Send Request.", Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
@@ -116,14 +117,14 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     // Capture once per text view: both MEF providers and request adornments share this instance.
     internal bool IsRightLayout { get; private set; } = GeneralOptions.Instance.ODataResponseLayout == ODataResponseLayout.Right;
 
-    public ODataResponseMargin(IWpfTextView view, ODataExecutionService execution)
+    public ODataResponseMargin(IWpfTextView view, IEnvironmentSelection environments, ODataRunClient execution)
     {
         this.view = view;
-        this.execution = execution;
+        this.environments = environments;
         string? filePath = view.TextBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument textDocument)
             ? textDocument.FilePath : null;
         session = ODataBufferSession.Attach(view.TextBuffer, filePath);
-        coordinator = session.GetCoordinator(execution);
+        coordinator = session.GetRemoteExecution(execution);
         coordinator.Changed += CoordinatorChanged;
         Visibility = Visibility.Collapsed;
         if (IsRightLayout) { Width = 600; MinWidth = 320; }
@@ -346,19 +347,19 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         var document = ODataDocument.Parse(view.TextSnapshot.GetText());
         int line = view.Caret.Position.BufferPosition.GetContainingLine().LineNumber;
         var request = document.FindRequestAtLine(line);
-        if (request != null) Send(document, request);
+        if (request != null) Send(request);
         else ShowError("Error", "No request found. Start with GET /WhoAmI.");
     }
 
-    public void Send(ODataDocument document, ODataRequest request)
+    public void Send(ODataRequest request)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (disposed || coordinator.IsExecuting) return;
         Visibility = Visibility.Visible;
-        if (!TrySnapshot(out var captured, out var effectiveDocument)) return;
+        if (!TrySnapshot(out var captured, out var effectiveDocument, out var snapshot)) return;
         var effectiveRequest = effectiveDocument.FindRequestAtLine(request.Line);
         if (effectiveRequest == null) { ShowError("Error", "The request changed. Select it again and send."); return; }
-        if (coordinator.TryStartManual(effectiveDocument, effectiveRequest, captured))
+        if (coordinator.TryStart(snapshot, effectiveDocument, effectiveRequest, captured))
         {
             session.ClearRunNavigation();
             activeRequestPosition = view.TextSnapshot.CreateTrackingPoint(
@@ -374,7 +375,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         if (disposed || coordinator.IsExecuting) return;
         Visibility = Visibility.Visible;
         var sourceSnapshot = view.TextSnapshot;
-        if (!TrySnapshot(out var captured, out var document)) return;
+        if (!TrySnapshot(out var captured, out var document, out var snapshot)) return;
         if (document.Requests.Count == 0) { ShowError("Error", "No requests found. Start with GET /WhoAmI."); return; }
         var writes = document.Requests.Where(r => !string.Equals(r.Method, "GET", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(r.Method, "HEAD", StringComparison.OrdinalIgnoreCase) &&
@@ -382,24 +383,37 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         string writeList = writes.Length == 0 ? "No write methods." : string.Join(Environment.NewLine, writes.Select(r => $"{r.Method} {r.Target}"));
         var dialog = new ODataRunConfirmation(captured, document.Requests.Count, writeList);
         if (dialog.ShowModal() != true) return;
-        if (coordinator.TryStartDocument(document, captured) && coordinator.Result is ODataExecutionResult result)
+        if (!ReferenceEquals(sourceSnapshot, view.TextSnapshot) || !session.IsExecutionDocumentCurrent(snapshot))
+        {
+            ShowError("Error", "The document or environment changed. Review it and run again.");
+            return;
+        }
+        if (coordinator.TryStart(snapshot, document, null, captured) && coordinator.Result is ODataExecutionResult result)
         {
             session.SetRunNavigation(result, sourceSnapshot);
-            UpdateRunButtons();
+            UpdateExecution();
         }
     }
 
-    private bool TrySnapshot(out DataverseEnvironment environment, out ODataDocument document)
+    private bool TrySnapshot(out DataverseEnvironment environment, out ODataDocument document, out ODataRunDocument snapshot)
     {
         environment = displayedEnvironment!;
         document = null!;
+        snapshot = null!;
         if (displayedEnvironment?.IsValid != true)
         {
             ShowError("Error", "Select an environment in Xrm Tools, then refresh the environment.");
             return false;
         }
         environment = displayedEnvironment with { };
-        if (session.TryCreateDocument(view.TextSnapshot.GetText(), environment.Name, out document, out var error)) return true;
+        string source = view.TextSnapshot.GetText();
+        if (session.TryCreateDocument(source, environment.Name, out document, out var error) &&
+            session.GetExecutionDocument(source) is { } proposed && !proposed.Loading &&
+            proposed.Environment == environment.Name && proposed.OrganizationUrl == environment.Url)
+        {
+            snapshot = proposed;
+            return true;
+        }
         ShowError("Error", error ?? "Environment variables are not ready. Refresh and try again.");
         return false;
     }
@@ -504,6 +518,9 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         if (row == null) return;
         status.Visibility = result?.IsDocument == true ? Visibility.Collapsed : Visibility.Visible;
         var response = row.Response;
+        if (result is not null && response is not null && row.BodyAvailable && !row.DetailsLoaded &&
+            (!result.IsDocument || selectionPinned || !coordinator.IsExecuting) && !row.DetailsLoading)
+            tasks.RunAsync(() => LoadResponseAsync(result, row)).FileAndForget("XrmTools/OData/ResponsePreview");
         if (ReferenceEquals(renderedRow, row) && ReferenceEquals(renderedResponse, response) &&
             renderedBodyAvailable == row.BodyAvailable && renderedState == row.State && renderedMessage == row.Message) return;
         ResetCopyFeedback();
@@ -527,6 +544,11 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             if (result?.IsDocument == true) status.Visibility = Visibility.Collapsed;
             return;
         }
+        if (row.BodyAvailable && !row.DetailsLoaded)
+        {
+            ShowError(row.State, "Response preview is available when selected.");
+            return;
+        }
         ShowBadge(row.BodyAvailable ? response.Status : response.StatusCode.ToString(), response.StatusCode);
         time.Text = ODataResponseFormatter.Time(response.ElapsedMilliseconds);
         size.Text = ODataResponseFormatter.Size(response.ContentByteLength);
@@ -537,10 +559,25 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
                 : new KeyValuePair<string, string>(line, "")).ToArray();
         requestInfo.Text = row.BodyAvailable ? response.Raw : "The raw response is no longer available (retention limit reached).";
         SetPreviewWrapping(requestInfo, rawScroll, row.BodyAvailable &&
-            (response.StoredBody != null || response.Raw.Length > ODataTransport.PreviewLimit));
-        if (!row.BodyAvailable) { SetBody("The response body is no longer available (retention limit reached).", false, null); return; }
-        string preview = response.IsJson && response.StoredBody == null ? PrettyPrint(response.Body) : response.Body;
-        SetBody(preview.Length <= ODataTransport.PreviewLimit ? preview : response.Body, response.IsJson, response.StoredBody);
+            (response.IsTruncated || response.Raw.Length > ODataTransport.PreviewLimit));
+        if (!row.BodyAvailable) { SetBody("The response body is no longer available (retention limit reached).", false, false); return; }
+        string preview = response.IsJson && !response.IsTruncated ? PrettyPrint(response.Body) : response.Body;
+        SetBody(preview.Length <= ODataTransport.PreviewLimit ? preview : response.Body, response.IsJson, response.IsTruncated);
+    }
+
+    private async Task LoadResponseAsync(ODataExecutionResult result, ODataExecutionRow row)
+    {
+        try
+        {
+            await coordinator.LoadDetailsAsync(result, row);
+            if (!disposed && ReferenceEquals(displayedResult, result) && row.DetailsLoaded)
+                ShowSelectedResult();
+        }
+        catch (Exception error)
+        {
+            if (!disposed && ReferenceEquals(displayedResult, result) && ReferenceEquals(renderedRow, row))
+                ShowError("Error", error.Message);
+        }
     }
 
     private void RefreshEnvironment()
@@ -552,7 +589,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             int revision = ++environmentRevision;
             try
             {
-                var environment = await execution.GetEnvironmentAsync();
+                var environment = await environments.GetSelectedEnvironmentAsync();
                 var selected = environment is null ? null : environment with { };
                 await session.SetEnvironmentAsync(selected);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -786,7 +823,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         status.Text = message;
         status.Visibility = Visibility.Visible;
         headers.ItemsSource = null;
-        SetBody(message, false, null);
+        SetBody(message, false, false);
         SetPreviewWrapping(requestInfo, rawScroll, false);
         requestInfo.Text = "=== " + label.ToUpperInvariant() + " ===" + Environment.NewLine + message;
     }
@@ -825,10 +862,10 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private void OptionsSaved(GeneralOptions options) => RefreshEnvironment();
     private void Closed(object sender, EventArgs e) => Dispose();
 
-    private void SetBody(string text, bool json, ODataStoredBody? stored)
+    private void SetBody(string text, bool json, bool truncated)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        previewNotice.Visibility = stored != null ? Visibility.Visible : Visibility.Collapsed;
+        previewNotice.Visibility = truncated ? Visibility.Visible : Visibility.Collapsed;
         if (bodyPage.Children.Count > 1) bodyPage.Children.RemoveAt(1);
         jsonHost?.Close();
         jsonHost = null;
@@ -842,7 +879,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             var factory = services.GetService<ITextEditorFactoryService>();
             var roles = factory.CreateTextViewRoleSet(PredefinedTextViewRoles.Analyzable, PredefinedTextViewRoles.Interactive);
             jsonHost = factory.CreateTextViewHost(factory.CreateTextView(buffer, roles), setFocus: false);
-            if (stored != null)
+            if (truncated)
                 jsonHost.TextView.Options.SetOptionValue(DefaultTextViewOptions.WordWrapStyleId, WordWrapStyles.WordWrap);
             EnableJsonCopy(jsonHost.TextView, services.GetService<IEditorOperationsFactoryService>());
             bodyPage.Children.Add(jsonHost.HostControl);
@@ -851,7 +888,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         {
             body.Text = text;
             var scroll = ResponseScroll(body);
-            SetPreviewWrapping(body, scroll, stored != null);
+            SetPreviewWrapping(body, scroll, truncated);
             bodyPage.Children.Add(scroll);
         }
     }
@@ -956,7 +993,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         string saveLabel = $"Save {tabName}";
         saveTab.ToolTip = saveLabel;
         AutomationProperties.SetName(saveTab, saveLabel);
-        saveTab.IsEnabled = !saving && tab >= 0 && renderedRow is { BodyAvailable: true, Response: not null };
+        saveTab.IsEnabled = !saving && tab >= 0 && renderedRow is { BodyAvailable: true, DetailsLoaded: true, Response: not null };
         int executed = displayedResult?.Rows.Count(row => row.Response != null) ?? 0;
         saveAllBodies.Visibility = executed > 1 ? Visibility.Visible : Visibility.Collapsed;
         saveAllBodies.IsEnabled = !saving && !coordinator.IsExecuting && executed > 1 &&
@@ -1021,19 +1058,21 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         if (saving || disposed || result == null || (archive ? !saveAllBodies.IsEnabled : tab < 0 || !saveTab.IsEnabled)) return;
         string documentName = view.TextBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument doc)
             ? Path.GetFileNameWithoutExtension(doc.FilePath) ?? "" : "";
-        var files = coordinator.CaptureExports(result, archive ? null : renderedRow, archive ? ODataExportTab.Body : (ODataExportTab)tab);
-        if (files.Length == 0) return;
-        int unavailable = archive ? result.Rows.Count(row => row.Response != null) - files.Length : 0;
+        var row = archive ? null : renderedRow;
+        if (!archive && row is null) return;
+        var exportTab = archive ? ODataExportTab.Body : (ODataExportTab)tab;
         saving = true;
         UpdateExportButtons();
         try
         {
-            string name = archive ? ODataResponseExport.SafeName(documentName, "odata", 0) + "-responses.zip" : files[0].FileName;
+            string name = archive ? ODataResponseExport.SafeName(documentName, "odata", 0) + "-responses.zip" : ODataResponseExport.GetFileName(row!, exportTab);
             string extension = Path.GetExtension(name);
             var dialog = new SaveFileDialog { FileName = name, DefaultExt = extension, AddExtension = true,
                 Filter = $"*{extension}|*{extension}|All files (*.*)|*.*" };
             if (dialog.ShowDialog() != true) return;
-            await ODataResponseExport.SaveAsync(dialog.FileName, files, archive);
+            int saved = await coordinator.ExportAsync(result, row, exportTab, dialog.FileName);
+            if (saved == 0) throw new InvalidOperationException("The selected response is no longer available.");
+            int unavailable = archive ? result.Rows.Count(item => item.Response != null) - saved : 0;
             if (!disposed && unavailable > 0)
                 await Community.VisualStudio.Toolkit.VS.MessageBox.ShowWarningAsync("Save response bodies",
                     $"{unavailable} response bodies were no longer available and were omitted from the ZIP.");
@@ -1044,7 +1083,6 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         }
         finally
         {
-            foreach (var file in files) file.Dispose();
             saving = false;
             if (!disposed) UpdateExportButtons();
         }
