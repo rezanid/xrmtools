@@ -77,6 +77,19 @@
                 </HierarchicalDataTemplate>
             </ctrls:TreeView.ItemTemplate>
         </ctrls:TreeView>
+        <ctrls:Popup x:Name="SolutionPicker" PlacementTarget="{Binding ElementName=BrowseTree}"
+                     Placement="RelativePoint" AllowsTransparency="True" StaysOpen="False"
+                     FocusOnOpen="True" PreviewKeyDown="SolutionPicker_PreviewKeyDown">
+            <StackPanel Width="320" Margin="8">
+                <ctrls:TextBox x:Name="SolutionSearch" HintText="Filter solutions" AutomationProperties.Name="Filter solutions"
+                               ToolTip="Search by display name or unique name" TextChanged="SolutionSearch_TextChanged" />
+                <TextBlock x:Name="SolutionPickerStatus" Visibility="Collapsed" Margin="4,6,4,0"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                <ctrls:ListBox x:Name="SolutionList" DisplayMemberPath="Caption" MaxHeight="320" Margin="0,4,0,0"
+                               AutomationProperties.Name="Dataverse solutions" IsTextSearchEnabled="False"
+                               PreviewMouseLeftButtonUp="SolutionList_PreviewMouseLeftButtonUp" />
+            </StackPanel>
+        </ctrls:Popup>
         <ContentControl x:Name="CollectionHost" Grid.Row="1" Content="{Binding Collection}" ContentTemplate="{StaticResource CollectionWorkspaceTemplate}">
             <ContentControl.Style><Style TargetType="ContentControl"><Style.Triggers>
                 <DataTrigger Binding="{Binding Collection}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>

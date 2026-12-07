@@ -151,6 +151,9 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
     [ImportMany]
     IEnumerable<IExplorerCategoryProvider> ExplorerCategories { get; set; } = [];
 
+    [Import]
+    IExplorerDataService ExplorerData { get; set; } = null!;
+
     [ImportMany]
     IEnumerable<IExplorerCommandProvider> ExplorerCommands { get; set; } = [];
 
@@ -250,6 +253,7 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         await ShowDataverseExplorerCommand.InitializeAsync(this);
         await ShowPluginTraceExplorerCommand.InitializeAsync(this);
         await RefreshDataverseExplorerCommand.InitializeAsync(this);
+        await FilterExplorerTablesBySolutionCommand.InitializeAsync(this);
         await ExecuteExplorerCollectionCommand.InitializeAsync(this);
         await CancelExplorerCollectionCommand.InitializeAsync(this);
         await SelectMatchingExplorerCollectionCommand.InitializeAsync(this);
@@ -304,6 +308,7 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
             return new DataverseExplorer.Views.DataverseExplorerSource
             { 
                 Categories = ExplorerCategories,
+                Data = ExplorerData,
                 Commands = ExplorerCommands,
                 CollectionOperations = ExplorerCollectionOperations,
                 Registration = PluginRegistrationService,

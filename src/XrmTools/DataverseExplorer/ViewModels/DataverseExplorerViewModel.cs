@@ -15,6 +15,7 @@ using System.Windows.Data;
 using System.Windows.Input;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.Services;
+using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Services;
 using XrmTools.UI;
@@ -28,18 +29,92 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     private readonly Dictionary<ExplorerNodeBase, CancellationTokenSource> _lifetimes = [];
     private readonly IPluginRegistrationService? _registration;
     private readonly Func<Task<Uri?>>? _getEnvironmentUrl;
+    private readonly IExplorerDataService? _data;
     private Uri? _environmentUrl;
     private bool _disposed;
     private bool _matchCase;
-    private bool _updatedLast3Hours;
+    private TimeSpan? _updatedWithin;
     private bool _isLoading;
     private string _searchText = string.Empty;
     private ExplorerNodeBase? _selectedNode;
     private ExplorerCollectionSession? _collection;
     private string _workspaceNotice = string.Empty;
+    private ExplorerSolution? _solution;
+    private bool _isChangingSolution;
 
     public ExplorerCollectionSession? Collection { get => _collection; private set => SetProperty(ref _collection, value); }
     public string WorkspaceNotice { get => _workspaceNotice; private set => SetProperty(ref _workspaceNotice, value); }
+    public ExplorerSolution? Solution { get => _solution; private set => SetProperty(ref _solution, value); }
+    public bool CanPickSolution => !_disposed && !IsLoading && !_isChangingSolution && _data != null &&
+        _environmentUrl != null && Collection == null;
+
+    internal async Task<ExplorerSolution[]> ListSolutionsAsync(CancellationToken cancellationToken)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_session.Token, cancellationToken);
+        var solutions = _data == null ? [] : await _data.ListSolutionsAsync(lifetime.Token);
+        lifetime.Token.ThrowIfCancellationRequested();
+        return solutions;
+    }
+
+    internal async Task SetSolutionAsync(ExplorerSolution? solution)
+    {
+        if (!CanPickSolution || Solution?.SolutionId == solution?.SolutionId) return;
+        var token = _session.Token;
+        var operations = _operations;
+        try
+        {
+            await operations.WaitAsync(token);
+            try
+            {
+                if (!CanPickSolution || Solution?.SolutionId == solution?.SolutionId) return;
+                _isChangingSolution = true;
+                OnPropertyChanged(nameof(CanPickSolution));
+                try
+                {
+                    var roots = RootNodes.ToArray();
+                    var replacements = await Task.WhenAll(_categories.Select((provider, index) =>
+                        PrepareSolutionRootAsync(roots[index], provider, solution?.SolutionId, token)));
+                    token.ThrowIfCancellationRequested();
+                    if (Collection != null || replacements.Any(root => root == null)) return;
+                    for (var index = 0; index < roots.Length; index++)
+                        ReplaceNode(roots[index], replacements[index]);
+                    Solution = solution;
+                    ApplyFilter();
+                }
+                finally
+                {
+                    _isChangingSolution = false;
+                    OnPropertyChanged(nameof(CanPickSolution));
+                }
+            }
+            finally { operations.Release(); }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task<CategoryNode?> PrepareSolutionRootAsync(ExplorerNodeBase root, IExplorerCategoryProvider provider,
+        Guid? solutionId, CancellationToken token)
+    {
+        try
+        {
+            root.IsLoading = true;
+            root.LoadError = null;
+            var replacement = CreateRoot(provider, solutionId);
+            await LoadReplacementAsync(root, replacement, token);
+            return replacement;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                root.LoadError = "Unable to apply the solution filter. Select the solution again to retry.";
+                _logger.LogError(ex, "Error applying the solution filter to {0}", root.DisplayName);
+            }
+            return null;
+        }
+        finally { root.IsLoading = false; }
+    }
 
     internal async Task BeginCollectionAsync(IExplorerCollectionOperation operation, ExplorerNodeBase scope)
     {
@@ -69,10 +144,13 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         ? collection.IsBusy ? Task.CompletedTask : collection.LoadAsync()
         : RefreshAsync();
 
-    public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
+    public bool IsLoading
+    {
+        get => _isLoading;
+        private set { if (SetProperty(ref _isLoading, value)) OnPropertyChanged(nameof(CanPickSolution)); }
+    }
     public string SearchText { get => _searchText; set { if (SetProperty(ref _searchText, value)) ApplyFilter(); } }
     public bool MatchCase { get => _matchCase; set { if (SetProperty(ref _matchCase, value)) ApplyFilter(); } }
-    public bool UpdatedLast3Hours { get => _updatedLast3Hours; set { if (SetProperty(ref _updatedLast3Hours, value)) ApplyFilter(); } }
     public ObservableCollection<ExplorerNodeBase> RootNodes { get; } = [];
     public ICollectionView VisibleRoots { get; }
     public ExplorerNodeBase? SelectedNode
@@ -89,12 +167,14 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     public ICommand NodeExpandedCommand { get; }
 
     public DataverseExplorerViewModel(IEnumerable<IExplorerCategoryProvider> categories, ILogger logger,
-        IPluginRegistrationService? registration = null, Func<Task<Uri?>>? getEnvironmentUrl = null)
+        IPluginRegistrationService? registration = null, Func<Task<Uri?>>? getEnvironmentUrl = null,
+        IExplorerDataService? data = null)
     {
         _categories = categories.OrderBy(category => category.Order).ToList();
         _logger = logger;
         _registration = registration;
         _getEnvironmentUrl = getEnvironmentUrl;
+        _data = data;
         VisibleRoots = new ListCollectionView(RootNodes) { Filter = item => ((ExplorerNodeBase)item).IsVisible };
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         CollapseAllCommand = new RelayCommand(CollapseAll);
@@ -170,7 +250,6 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         _operations = new SemaphoreSlim(1, 1);
         foreach (var lifetime in _lifetimes.Values) lifetime.Dispose();
         _lifetimes.Clear();
-        _environmentUrl = null;
         var token = _session.Token;
         IsLoading = true;
         SelectedNode = null;
@@ -179,11 +258,11 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         {
             var environmentUrl = _getEnvironmentUrl == null ? null : await _getEnvironmentUrl();
             token.ThrowIfCancellationRequested();
+            if (environmentUrl == null || !SameEnvironment(_environmentUrl, environmentUrl)) Solution = null;
             _environmentUrl = environmentUrl;
             foreach (var provider in _categories)
             {
-                var root = provider.CreateRoot();
-                root.ReloadAsync = _ => Task.FromResult<ExplorerNodeBase?>(CreateRoot(provider));
+                var root = CreateRoot(provider, Solution?.SolutionId);
                 RootNodes.Add(root);
                 BindTree(root);
             }
@@ -220,10 +299,10 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         catch (OperationCanceledException) { }
     }
 
-    private CategoryNode CreateRoot(IExplorerCategoryProvider provider)
+    private static CategoryNode CreateRoot(IExplorerCategoryProvider provider, Guid? solutionId)
     {
-        var root = provider.CreateRoot();
-        root.ReloadAsync = _ => Task.FromResult<ExplorerNodeBase?>(CreateRoot(provider));
+        var root = provider.CreateRoot(solutionId);
+        root.ReloadAsync = _ => Task.FromResult<ExplorerNodeBase?>(CreateRoot(provider, solutionId));
         return root;
     }
 
@@ -270,59 +349,17 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
 
     private async Task RefreshNodeCoreAsync(ExplorerNodeBase node, CancellationToken token, string? changedId = null)
     {
-        if (_disposed || !IsAttached(node) || node.ReloadAsync == null) return;
+        if (_disposed || !IsAttached(node) || node.ReloadAsync is not { } reload) return;
         try
         {
             node.IsLoading = true;
             node.LoadError = null;
-            var replacement = await node.ReloadAsync(token);
+            var replacement = await reload(token);
             token.ThrowIfCancellationRequested();
-            if (replacement != null)
-            {
-                replacement.IsExpanded = node.IsExpanded;
-                if (replacement.LoadChildrenAsync != null)
-                {
-                    await replacement.LoadChildrenAsync(token);
-                    replacement.AreChildrenLoaded = true;
-                }
-                if (changedId != null)
-                {
-                    // Category membership is re-read for additions/deletions; unrelated branches keep their objects and loaded state.
-                    for (var i = 0; i < replacement.Children.Count; i++)
-                    {
-                        var child = replacement.Children[i];
-                        var previous = node.Children.FirstOrDefault(old => SameNode(old, child));
-                        if (previous != null && child.Id != changedId) replacement.Children[i] = previous;
-                    }
-                }
-                await RestoreChildrenAsync(node, replacement, token);
-            }
+            if (replacement != null) await LoadReplacementAsync(node, replacement, token, changedId);
             token.ThrowIfCancellationRequested();
             if (!IsAttached(node)) return;
-            var oldNodes = Descendants(node).ToList();
-            var newNodes = replacement == null ? [] : Descendants(replacement).ToList();
-            var selected = SelectedNode;
-            var selectionWasInside = selected != null && oldNodes.Contains(selected);
-            var restoredSelection = selectionWasInside && replacement != null ? FindReplacement(node, replacement, selected!) : null;
-            foreach (var retired in oldNodes.Except(newNodes))
-            {
-                if (_lifetimes.TryGetValue(retired, out var lifetime))
-                {
-                    lifetime.Cancel();
-                    lifetime.Dispose();
-                    _lifetimes.Remove(retired);
-                }
-            }
-            var siblings = node.Parent?.Children ?? RootNodes;
-            var index = siblings.IndexOf(node);
-            if (replacement == null) siblings.RemoveAt(index);
-            else
-            {
-                replacement.Parent = node.Parent;
-                BindTree(replacement);
-                siblings[index] = replacement;
-            }
-            if (selectionWasInside) SelectedNode = restoredSelection;
+            ReplaceNode(node, replacement);
             ApplyFilter();
         }
         catch (OperationCanceledException) { throw; }
@@ -335,6 +372,56 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
             }
         }
         finally { node.IsLoading = false; }
+    }
+
+    private static async Task LoadReplacementAsync(ExplorerNodeBase node, ExplorerNodeBase replacement,
+        CancellationToken token, string? changedId = null)
+    {
+        replacement.IsExpanded = node.IsExpanded;
+        if (replacement.LoadChildrenAsync != null)
+        {
+            await replacement.LoadChildrenAsync(token);
+            replacement.AreChildrenLoaded = true;
+        }
+        if (changedId != null)
+        {
+            // Category membership is re-read for additions/deletions; unrelated branches keep their objects and loaded state.
+            for (var index = 0; index < replacement.Children.Count; index++)
+            {
+                var child = replacement.Children[index];
+                var previous = node.Children.FirstOrDefault(old => SameNode(old, child));
+                if (previous != null && child.Id != changedId) replacement.Children[index] = previous;
+            }
+        }
+        await RestoreChildrenAsync(node, replacement, token);
+    }
+
+    private void ReplaceNode(ExplorerNodeBase node, ExplorerNodeBase? replacement)
+    {
+        var oldNodes = Descendants(node).ToList();
+        var newNodes = replacement == null ? [] : Descendants(replacement).ToList();
+        var selected = SelectedNode;
+        var selectionWasInside = selected != null && oldNodes.Contains(selected);
+        var restoredSelection = selectionWasInside && replacement != null ? FindReplacement(node, replacement, selected!) : null;
+        foreach (var retired in oldNodes.Except(newNodes))
+        {
+            if (_lifetimes.TryGetValue(retired, out var lifetime))
+            {
+                lifetime.Cancel();
+                lifetime.Dispose();
+                _lifetimes.Remove(retired);
+            }
+        }
+        var siblings = node.Parent?.Children ?? RootNodes;
+        var index = siblings.IndexOf(node);
+        if (replacement == null) siblings.RemoveAt(index);
+        else
+        {
+            replacement.Parent = node.Parent;
+            BindTree(replacement);
+            siblings[index] = replacement;
+        }
+        if (selectionWasInside) SelectedNode = restoredSelection;
     }
 
     private static async Task RestoreChildrenAsync(ExplorerNodeBase old, ExplorerNodeBase current, CancellationToken token)
@@ -411,27 +498,27 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         foreach (var child in node.Children) Collapse(child);
     }
 
-    public Task ClearSearchAsync() => ApplySearchAsync(string.Empty, false, false);
+    public Task ClearSearchAsync() => ApplySearchAsync(string.Empty, false, null);
 
-    public Task<uint> ApplySearchAsync(string searchText, bool matchCase, bool updatedLast3Hours)
+    public Task<uint> ApplySearchAsync(string searchText, bool matchCase, TimeSpan? updatedWithin)
     {
         SetProperty(ref _searchText, searchText, nameof(SearchText));
         SetProperty(ref _matchCase, matchCase, nameof(MatchCase));
-        SetProperty(ref _updatedLast3Hours, updatedLast3Hours, nameof(UpdatedLast3Hours));
+        _updatedWithin = updatedWithin;
         return Task.FromResult(ApplyFilter());
     }
 
     // Search intentionally covers loaded nodes. Views preserve node identity, parents and load state.
     private uint ApplyFilter()
     {
-        var active = !string.IsNullOrWhiteSpace(SearchText) || _updatedLast3Hours;
-        var threshold = DateTimeOffset.UtcNow.AddHours(-3);
+        var active = !string.IsNullOrWhiteSpace(SearchText) || _updatedWithin.HasValue;
+        var threshold = ExplorerSearch.Cutoff(_updatedWithin);
         var count = FilterNodes(RootNodes, VisibleRoots, active, threshold);
         if (SelectedNode is { IsVisible: false }) SelectedNode = null;
         return count;
     }
 
-    private uint FilterNodes(IEnumerable<ExplorerNodeBase> nodes, ICollectionView view, bool active, DateTimeOffset threshold)
+    private uint FilterNodes(IEnumerable<ExplorerNodeBase> nodes, ICollectionView view, bool active, DateTimeOffset? threshold)
     {
         uint count = 0;
         var visibilityChanged = false;
@@ -447,13 +534,13 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         return count;
     }
 
-    private uint FilterNode(ExplorerNodeBase node, bool active, DateTimeOffset threshold)
+    private uint FilterNode(ExplorerNodeBase node, bool active, DateTimeOffset? threshold)
     {
         var descendants = FilterNodes(node.Children, node.VisibleChildren, active, threshold);
         var comparison = _matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         var matchesText = string.IsNullOrWhiteSpace(SearchText) ||
             node.DisplayName.IndexOf(SearchText, comparison) >= 0 || node.Description.IndexOf(SearchText, comparison) >= 0;
-        var matchesTime = !_updatedLast3Hours || node is ExplorerNodeBaseWithDates { ModifiedOn: { } modified } && modified >= threshold;
+        var matchesTime = threshold == null || node is ExplorerNodeBaseWithDates { ModifiedOn: { } modified } && modified >= threshold;
         node.IsVisible = !active || (matchesText && matchesTime) || descendants > 0;
         if (active && descendants > 0) node.IsExpanded = true;
         return descendants + (node.IsVisible ? 1u : 0u);

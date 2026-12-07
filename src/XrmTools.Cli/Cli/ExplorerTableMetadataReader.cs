@@ -9,6 +9,8 @@ namespace XrmTools.Cli;
 internal static class ExplorerTableMetadataReader
 {
     private const string TableList = "EntityDefinitions?$select=MetadataId,LogicalName,SchemaName,EntitySetName,DisplayName,Description,TableType,PrimaryIdAttribute,PrimaryNameAttribute,OwnershipType,ModifiedOn";
+    private const string SolutionList = "solutions?$select=solutionid,friendlyname,uniquename&$filter=isvisible eq true";
+    private const string SolutionTables = "solutioncomponents?$select=objectid&$filter=componenttype eq 1 and _solutionid_value eq ";
     private const string Forms = "systemforms?$select=formid,name,description,type,formactivationstate,formpresentation,isdefault,publishedon,uniquename&$filter=objecttypecode eq ";
     private const string Views = "savedqueries?$select=savedqueryid,name,description,querytype,isquickfindquery,isdefault,modifiedon&$filter=returnedtypecode eq ";
     private const string Expansion =
@@ -48,28 +50,22 @@ internal static class ExplorerTableMetadataReader
     }
 
     public static async Task<ExplorerTable[]> ListAsync(BackendConnections connections, EnvironmentProfile profile,
-        string? table, CancellationToken token)
+        string? table, Guid? solutionId, CancellationToken token)
     {
         if (table is not null) ValidateLogicalName(table);
         string query = TableList + (table is null ? "" : $"&$filter=LogicalName eq '{table}'");
-        using var request = new HttpRequestMessage(HttpMethod.Get, DataverseWebApi.ApiRoot + query);
-        using var response = await connections.SendAsync(profile, request, token, expectedPrincipal: null, readyToSend: null);
-        if (!response.IsSuccessStatusCode)
-            throw new ConnectionException($"Dataverse could not load the table list (HTTP {(int)response.StatusCode}).");
-
-        await using var body = await response.Content.ReadAsStreamAsync(token);
-        TableSummary[] tables;
-        try
+        HashSet<Guid?>? memberIds = null;
+        if (solutionId is { } id)
         {
-            tables = (await JsonSerializer.DeserializeAsync(body, DataverseMetadataJson.Default.TableListResponse, token))?.Value
-                ?? throw new JsonException();
-        }
-        catch (JsonException)
-        {
-            throw new ConnectionException("Dataverse returned an invalid table list.");
+            var members = await ListPagesAsync(connections, profile, SolutionTables + id.ToString("D"), "solution tables",
+                DataverseMetadataJson.Default.PageOfSolutionComponent, token);
+            memberIds = members.Select(member => member.ObjectId).Where(id => id.HasValue).ToHashSet();
+            if (memberIds.Count == 0) return [];
         }
 
-        return tables.Where(table => !string.IsNullOrWhiteSpace(table.LogicalName))
+        var tables = await ListPagesAsync(connections, profile, query, "table list", DataverseMetadataJson.Default.PageOfTableSummary, token);
+        return tables.Where(table => !string.IsNullOrWhiteSpace(table.LogicalName) &&
+                (memberIds == null || memberIds.Contains(table.MetadataId)))
             .Select(table =>
             {
                 token.ThrowIfCancellationRequested();
@@ -79,6 +75,49 @@ internal static class ExplorerTableMetadataReader
             })
             .OrderBy(table => table.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    public static async Task<ExplorerSolution[]> ListSolutionsAsync(BackendConnections connections, EnvironmentProfile profile,
+        CancellationToken token)
+    {
+        var solutions = await ListPagesAsync(connections, profile, SolutionList, "solutions",
+            DataverseMetadataJson.Default.PageOfExplorerSolution, token);
+        return solutions.OrderBy(solution => solution.FriendlyName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(solution => solution.UniqueName, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static async Task<List<T>> ListPagesAsync<T>(BackendConnections connections, EnvironmentProfile profile, string query,
+        string description, JsonTypeInfo<Page<T>> type, CancellationToken token)
+    {
+        var results = new List<T>();
+        string? path = DataverseWebApi.ApiRoot + query;
+        while (path != null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(path, UriKind.Relative));
+            using var response = await connections.SendAsync(profile, request, token, expectedPrincipal: null, readyToSend: null);
+            if (!response.IsSuccessStatusCode)
+                throw new ConnectionException($"Dataverse could not load {description} (HTTP {(int)response.StatusCode}).");
+
+            await using var body = await response.Content.ReadAsStreamAsync(token);
+            try
+            {
+                var page = await JsonSerializer.DeserializeAsync(body, type, token);
+                results.AddRange(page?.Value ?? throw new JsonException());
+                path = null;
+                if (!string.IsNullOrEmpty(page!.NextLink))
+                {
+                    if (!Uri.TryCreate(profile.OrganizationUrl, page.NextLink, out var next) ||
+                        next.GetLeftPart(UriPartial.Authority) != profile.OrganizationUrl.GetLeftPart(UriPartial.Authority) || next.Fragment.Length != 0)
+                        throw new JsonException();
+                    path = next.PathAndQuery;
+                }
+            }
+            catch (JsonException)
+            {
+                throw new ConnectionException($"Dataverse returned invalid {description}.");
+            }
+        }
+        return results;
     }
 
     public static async Task<ExplorerTableMetadata> ReadAsync(BackendConnections connections, EnvironmentProfile profile,
@@ -144,7 +183,8 @@ internal static class ExplorerTableMetadataReader
             throw new ConnectionConfigurationException("Expected a Dataverse table logical name.");
     }
 
-    internal sealed record TableListResponse([property: JsonPropertyName("value")] TableSummary[]? Value);
+    internal sealed record Page<T>(T[]? Value, [property: JsonPropertyName("@odata.nextLink")] string? NextLink);
+    internal sealed record SolutionComponent(Guid? ObjectId);
     internal sealed record SummaryList<T>(T[]? Value);
     internal sealed record TableSummary(Guid? MetadataId, string? LogicalName, string? SchemaName, string? EntitySetName,
         Label? DisplayName, Label? Description, string? TableType, string? PrimaryIdAttribute,
@@ -165,7 +205,9 @@ internal static class ExplorerTableMetadataReader
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.TableMetadata))]
-[JsonSerializable(typeof(ExplorerTableMetadataReader.TableListResponse))]
+[JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.TableSummary>), TypeInfoPropertyName = "PageOfTableSummary")]
+[JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.SolutionComponent>), TypeInfoPropertyName = "PageOfSolutionComponent")]
+[JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerSolution>), TypeInfoPropertyName = "PageOfExplorerSolution")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.SummaryList<ExplorerForm>))]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.SummaryList<ExplorerView>))]
 internal sealed partial class DataverseMetadataJson : JsonSerializerContext;

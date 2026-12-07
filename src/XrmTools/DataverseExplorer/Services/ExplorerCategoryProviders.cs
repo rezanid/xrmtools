@@ -3,6 +3,7 @@ namespace XrmTools.DataverseExplorer.Services;
 
 using Microsoft.VisualStudio.Imaging;
 using Microsoft.VisualStudio.Imaging.Interop;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Threading;
@@ -13,7 +14,7 @@ using XrmTools.DataverseExplorer.Models;
 internal interface IExplorerCategoryProvider
 {
     int Order { get; }
-    CategoryNode CreateRoot();
+    CategoryNode CreateRoot(Guid? solutionId);
 }
 
 internal static class ExplorerCategory
@@ -43,8 +44,8 @@ internal static class ExplorerCategory
 internal sealed class PluginPackagesCategoryProvider(IExplorerDataService data) : IExplorerCategoryProvider
 {
     public int Order => 0;
-    public CategoryNode CreateRoot() => ExplorerCategory.Create("Packages", "Plugin Packages", KnownMonikers.NuGet,
-        async token => await data.LoadPackagesAsync(token));
+    public CategoryNode CreateRoot(Guid? solutionId) => ExplorerCategory.Create("Packages", "Plugin Packages", KnownMonikers.NuGet,
+        async token => await data.LoadPackagesAsync(token, solutionId));
 }
 
 [Export(typeof(IExplorerCategoryProvider))]
@@ -52,8 +53,8 @@ internal sealed class PluginPackagesCategoryProvider(IExplorerDataService data) 
 internal sealed class PluginAssembliesCategoryProvider(IExplorerDataService data) : IExplorerCategoryProvider
 {
     public int Order => 10;
-    public CategoryNode CreateRoot() => ExplorerCategory.Create("Assemblies", "Plugin Assemblies", KnownMonikers.Assembly,
-        async token => await data.LoadAssembliesAsync(token));
+    public CategoryNode CreateRoot(Guid? solutionId) => ExplorerCategory.Create("Assemblies", "Plugin Assemblies", KnownMonikers.Assembly,
+        async token => await data.LoadAssembliesAsync(token, solutionId: solutionId));
 }
 
 [Export(typeof(IExplorerCategoryProvider))]
@@ -61,6 +62,6 @@ internal sealed class PluginAssembliesCategoryProvider(IExplorerDataService data
 internal sealed class TablesCategoryProvider(IExplorerDataService data) : IExplorerCategoryProvider
 {
     public int Order => 20;
-    public CategoryNode CreateRoot() => ExplorerCategory.Create("Tables", "Tables", KnownMonikers.Table,
-        async token => await data.LoadTablesAsync(token));
+    public CategoryNode CreateRoot(Guid? solutionId) => ExplorerCategory.Create("Tables", "Tables", KnownMonikers.Table,
+        async token => await data.LoadTablesAsync(token, solutionId));
 }

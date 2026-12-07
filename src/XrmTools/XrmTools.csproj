@@ -175,6 +175,7 @@
     <Compile Include="CodeRefactoringProviders\WebApiServiceHelper.cs" />
     <Compile Include="Commands\AddDataverseSolutionProjectCommand.cs" />
     <Compile Include="Commands\RefreshDataverseExplorerCommand.cs" />
+    <Compile Include="Commands\FilterExplorerTablesBySolutionCommand.cs" />
     <Compile Include="Commands\ExplorerCollectionToolbarCommands.cs" />
     <Compile Include="Commands\RecloneDataverseSolutionCommand.cs" />
     <Compile Include="Commands\ShowDataverseExplorerCommand.cs" />
@@ -201,6 +202,7 @@
     <Compile Include="DataverseExplorer\Services\ExplorerCollectionOperation.cs" />
     <Compile Include="DataverseExplorer\Services\CustomApiOpenApiCollectionOperation.cs" />
     <Compile Include="DataverseExplorer\ViewModels\ExplorerCollectionSession.cs" />
+    <Compile Include="DataverseExplorer\ViewModels\ExplorerSearch.cs" />
     <Compile Include="DataverseExplorer\Views\ExplorerCollectionControl.xaml.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiSchemaComposer.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiEnvironment.cs" />

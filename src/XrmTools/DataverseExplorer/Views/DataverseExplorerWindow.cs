@@ -27,6 +27,7 @@ internal class DataverseExplorerSource
 {
     public required ILogger Logger { get; init; }
     public required IEnumerable<IExplorerCategoryProvider> Categories { get; init; }
+    public required IExplorerDataService Data { get; init; }
     public required IEnumerable<IExplorerCommandProvider> Commands { get; init; }
     public IEnumerable<IExplorerCollectionOperation> CollectionOperations { get; init; } = [];
     public required IPluginRegistrationService Registration { get; init; }
@@ -50,6 +51,10 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
 
     internal static DataverseExplorerWindow? Current { get; private set; }
     internal ExplorerCollectionSession? Collection => _viewModel?.Collection;
+    internal bool CanPickSolution => _viewModel?.CanPickSolution == true;
+    internal string SolutionCaption => ((DataverseExplorerWindowControl)Content)
+        .GetSolutionToolbarCaption(_viewModel?.Solution?.FriendlyName);
+    internal Task ToggleSolutionPickerAsync() => ((DataverseExplorerWindowControl)Content).ToggleSolutionPickerAsync();
     private ExplorerCollectionSession? _toolbarSession;
 
     private string _browseQuery = string.Empty;
@@ -70,12 +75,14 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         Logger = source.Logger;
 
         var control = new DataverseExplorerWindowControl();
-        _viewModel = new DataverseExplorerViewModel(source.Categories, Logger, source.Registration, source.GetEnvironmentUrl);
+        _viewModel = new DataverseExplorerViewModel(source.Categories, Logger, source.Registration, source.GetEnvironmentUrl, source.Data);
         _viewModel.SelectedNodeChanged += OnSelectedNodeChanged;
         control.CommandProviders = source.Commands;
         control.CollectionOperations = source.CollectionOperations;
+        control.Logger = Logger;
         control.DataContext = _viewModel;
         control.FocusSearchRequested += () => SearchHost?.Activate();
+        control.SizeChanged += (_, e) => { if (e.WidthChanged) UpdateToolbar(); };
         _viewModel.PropertyChanged += OnWorkspaceChanged;
         Content = control;
     }
@@ -158,8 +165,8 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         ThreadHelper.JoinableTaskFactory.Run(async () =>
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (_viewModel.Collection is { } collection) collection.ApplySearch(string.Empty, MatchCaseOption.Value, false);
-            else await _viewModel.ApplySearchAsync(string.Empty, MatchCaseOption.Value, false);
+            if (_viewModel.Collection is { } collection) collection.ApplySearch(string.Empty, MatchCaseOption.Value, null);
+            else await _viewModel.ApplySearchAsync(string.Empty, MatchCaseOption.Value, null);
         });
     }
 
@@ -293,19 +300,18 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
             return 0;
         }
 
-        var updatedFilter = "updated:\"3h\"";
-        var filterIndex = searchQuery.IndexOf(updatedFilter, StringComparison.OrdinalIgnoreCase);
-        var updatedLastThreeHours = filterIndex >= 0;
-        var searchText = updatedLastThreeHours
-            ? (searchQuery.Remove(filterIndex, updatedFilter.Length)).Trim()
-            : searchQuery;
-
-        if (_viewModel.Collection is { } collection) return collection.ApplySearch(searchText, MatchCaseOption.Value, updatedLastThreeHours);
-        return await _viewModel.ApplySearchAsync(searchText, MatchCaseOption.Value, updatedLastThreeHours);
+        var (searchText, updatedWithin) = ExplorerSearch.Parse(searchQuery);
+        if (_viewModel.Collection is { } collection) return collection.ApplySearch(searchText, MatchCaseOption.Value, updatedWithin);
+        return await _viewModel.ApplySearchAsync(searchText, MatchCaseOption.Value, updatedWithin);
     }
 
     private void OnWorkspaceChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(DataverseExplorerViewModel.Solution) or nameof(DataverseExplorerViewModel.CanPickSolution))
+        {
+            UpdateToolbar();
+            return;
+        }
         if (e.PropertyName != nameof(DataverseExplorerViewModel.Collection)) return;
         if (_toolbarSession != null) _toolbarSession.PropertyChanged -= OnCollectionStateChanged;
         _toolbarSession = _viewModel?.Collection;

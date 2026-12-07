@@ -94,7 +94,7 @@ try
     async Task<ExplorerTableChildren> RelaysAsync()
     {
         var metadata = readMetadata("explorer.tableMetadata", environment, Table,
-            ExplorerMetadataJson.Default.ExplorerTableMetadata, token);
+            ExplorerMetadataJson.Default.ExplorerTableMetadata, token, null);
         var forms = ReadSummaryAsync(Forms, SummaryJson.Default.SummaryExplorerForm);
         var views = ReadSummaryAsync(Views, SummaryJson.Default.SummaryExplorerView);
         await Task.WhenAll(metadata, forms, views);
@@ -153,7 +153,7 @@ finally
 }
 
 internal delegate Task<ExplorerTableMetadata> ReadExplorerMetadata(string operation, DataverseEnvironment environment,
-    string table, JsonTypeInfo<ExplorerTableMetadata> type, CancellationToken token);
+    string table, JsonTypeInfo<ExplorerTableMetadata> type, CancellationToken token, Guid? solutionId);
 
 internal readonly record struct Allocation(long Framework, long Cli)
 {

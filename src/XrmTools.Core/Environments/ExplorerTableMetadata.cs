@@ -8,6 +8,8 @@ internal sealed record ExplorerTable(Guid? MetadataId, string LogicalName, strin
     string DisplayName, string Description, string? TableType, string? PrimaryIdAttribute, string? PrimaryNameAttribute,
     string? OwnershipType, DateTime? ModifiedOn);
 
+internal sealed record ExplorerSolution(Guid SolutionId, string FriendlyName, string UniqueName);
+
 internal sealed record ExplorerTableMetadata(ExplorerColumn[] Columns, ExplorerRelation[] Relations, ExplorerKey[] Keys);
 
 internal sealed record ExplorerTableChildren(ExplorerTableMetadata Metadata, ExplorerForm[] Forms, ExplorerView[] Views);
@@ -32,5 +34,6 @@ internal sealed record ExplorerKey(string? LogicalName, string? SchemaName, stri
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ExplorerTableMetadata))]
 [JsonSerializable(typeof(ExplorerTable[]))]
+[JsonSerializable(typeof(ExplorerSolution[]))]
 [JsonSerializable(typeof(ExplorerTableChildren))]
 internal sealed partial class ExplorerMetadataJson : JsonSerializerContext;

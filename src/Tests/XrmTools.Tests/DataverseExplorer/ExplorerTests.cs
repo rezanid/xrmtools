@@ -13,6 +13,7 @@ using Xunit;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.ViewModels;
+using XrmTools.DataverseExplorer.Views;
 using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.CodeGen.CustomApi;
@@ -24,6 +25,104 @@ using XrmTools.Services;
 public sealed class ExplorerTests
 {
     [Fact]
+    public void SolutionFlyoutFiltersChoicesAndAppliesScopeToEveryRoot() => OnSta(() =>
+    {
+        var data = new Mock<IExplorerDataService>(MockBehavior.Strict);
+        var solution = new ExplorerSolution(Guid.NewGuid(), "Contoso", "contoso");
+        data.Setup(service => service.ListSolutionsAsync(It.IsAny<CancellationToken>())).ReturnsAsync([solution]);
+        data.Setup(service => service.LoadTablesAsync(It.IsAny<CancellationToken>(), null)).ReturnsAsync(Array.Empty<TableNode>());
+        data.Setup(service => service.LoadTablesAsync(It.IsAny<CancellationToken>(), solution.SolutionId))
+            .ReturnsAsync([new TableNode { DisplayName = "Account" }]);
+        data.Setup(service => service.LoadPackagesAsync(It.IsAny<CancellationToken>(), null)).ReturnsAsync(Array.Empty<PackageNode>());
+        data.SetupSequence(service => service.LoadPackagesAsync(It.IsAny<CancellationToken>(), solution.SolutionId))
+            .ThrowsAsync(new InvalidOperationException("Request failed"))
+            .ReturnsAsync([new PackageNode { DisplayName = "Contoso package" }]);
+        data.Setup(service => service.LoadAssembliesAsync(It.IsAny<CancellationToken>(), null, null)).ReturnsAsync(Array.Empty<AssemblyNode>());
+        data.Setup(service => service.LoadAssembliesAsync(It.IsAny<CancellationToken>(), null, solution.SolutionId))
+            .ReturnsAsync([new AssemblyNode { DisplayName = "Contoso assembly" }]);
+        using var vm = new DataverseExplorerViewModel(
+            [new PluginPackagesCategoryProvider(data.Object), new PluginAssembliesCategoryProvider(data.Object), new TablesCategoryProvider(data.Object)],
+            Mock.Of<ILogger>(),
+            getEnvironmentUrl: () => Task.FromResult<Uri?>(new Uri("https://contoso.crm.dynamics.com")), data: data.Object);
+        var view = new DataverseExplorerWindowControl { DataContext = vm };
+        var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(view.FindName("SolutionPicker"));
+        var search = Assert.IsType<XrmTools.Shell.Controls.TextBox>(view.FindName("SolutionSearch"));
+        var choices = Assert.IsType<XrmTools.Shell.Controls.ListBox>(view.FindName("SolutionList"));
+
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        Assert.False(picker.IsOpen);
+        view.ToggleSolutionPickerAsync().GetAwaiter().GetResult();
+        Assert.Equal(2, choices.Items.Count);
+        search.Text = "other";
+        Assert.Single(choices.Items);
+        search.Text = "contoso";
+        Assert.Equal(2, choices.Items.Count);
+        view.ApplySolutionAsync(solution).GetAwaiter().GetResult();
+        Assert.Null(vm.Solution);
+        Assert.All(vm.RootNodes, root => Assert.Empty(root.Children));
+        view.ApplySolutionAsync(solution).GetAwaiter().GetResult();
+        Assert.False(picker.IsOpen);
+        Assert.Same(solution, vm.Solution);
+        Assert.Equal(new[] { "Contoso package", "Contoso assembly", "Account" },
+            vm.RootNodes.Select(root => Assert.Single(root.Children).DisplayName));
+        view.ApplySolutionAsync(null).GetAwaiter().GetResult();
+        Assert.Null(vm.Solution);
+        Assert.All(vm.RootNodes, root => Assert.Empty(root.Children));
+    });
+
+    [Fact]
+    public void SolutionToolbarCaptionShortensWithPaneWidth() => OnSta(() =>
+    {
+        const string solutionName = "Research & Development Solution With a Long Display Name";
+        var view = new DataverseExplorerWindowControl();
+        view.Arrange(new System.Windows.Rect(0, 0, 180, 400));
+        var compact = view.GetSolutionToolbarCaption(solutionName);
+        Assert.EndsWith("… ▾", compact);
+        Assert.True(compact.Length < solutionName.Length);
+        view.Arrange(new System.Windows.Rect(0, 0, 900, 400));
+        Assert.Equal("Research && Development Solution With a Long Display Name ▾", view.GetSolutionToolbarCaption(solutionName));
+    });
+
+    [Fact]
+    public void SolutionPickerAcceptsUniqueNamesAndLeavesAmbiguousDisplayNamesUnselected()
+    {
+        var core = new ExplorerSolution(Guid.NewGuid(), "Contoso", "contoso_core");
+        var sales = new ExplorerSolution(Guid.NewGuid(), "Contoso", "contoso_sales");
+        ExplorerSolution[] solutions = [core, sales];
+
+        Assert.Equal(core, Assert.Single(DataverseExplorerWindowControl.FindSolutions(solutions, "CONTOSO_CORE")));
+        Assert.Equal(sales, Assert.Single(DataverseExplorerWindowControl.FindSolutions(solutions, "sales")));
+        Assert.Equal(sales, Assert.Single(DataverseExplorerWindowControl.FindSolutions(solutions, "Contoso (contoso_sales)")));
+        Assert.Equal(solutions, DataverseExplorerWindowControl.FindSolutions(solutions, "Contoso"));
+        Assert.Empty(DataverseExplorerWindowControl.FindSolutions(solutions, "Other"));
+    }
+
+    [Theory]
+    [InlineData("updated:3h", "", 180)]
+    [InlineData("updated:\"3h\"", "", 180)]
+    [InlineData("account UPDATED:30M", "account", 30)]
+    [InlineData("updated:\"15m\" contact", "contact", 15)]
+    [InlineData("sales updated:3h account updated:30m", "sales account", 30)]
+    [InlineData("updated:0m", "", 0)]
+    [InlineData("updated:-3h", "updated:-3h", null)]
+    [InlineData("updated:3h30m", "updated:3h30m", null)]
+    [InlineData("updated:\"3h", "updated:\"3h", null)]
+    public void SearchParsesOptionalQuotesAndPreservesText(string query, string text, int? minutes)
+    {
+        var parsed = ExplorerSearch.Parse(query);
+        Assert.Equal(text, parsed.Text);
+        Assert.Equal(minutes.HasValue ? TimeSpan.FromMinutes(minutes.Value) : (TimeSpan?)null, parsed.UpdatedWithin);
+    }
+
+    [Fact]
+    public void LargeSearchDurationsDoNotOverflowTheCutoff()
+    {
+        var search = ExplorerSearch.Parse("updated:99999999999999999999h");
+        Assert.Equal(string.Empty, search.Text);
+        Assert.Equal(DateTimeOffset.MinValue, ExplorerSearch.Cutoff(search.UpdatedWithin));
+    }
+
+    [Fact]
     public void SearchPreservesIdentityAndSupportsNewNodeTypes() => OnSta(() =>
     {
         var root = new CategoryNode { DisplayName = "Root" };
@@ -33,7 +132,7 @@ public sealed class ExplorerTests
         root.Children.Add(sibling);
         using var vm = Create(root);
         vm.RefreshAsync().GetAwaiter().GetResult();
-        vm.ApplySearchAsync("Needle", false, false).GetAwaiter().GetResult();
+        vm.ApplySearchAsync("Needle", false, null).GetAwaiter().GetResult();
         Assert.Same(root, vm.VisibleRoots.Cast<ExplorerNodeBase>().Single());
         Assert.Same(child, root.VisibleChildren.Cast<ExplorerNodeBase>().Single());
         Assert.Same(root, child.Parent);
@@ -57,7 +156,7 @@ public sealed class ExplorerTests
         };
         using var vm = Create(root);
         vm.RefreshAsync().GetAwaiter().GetResult();
-        vm.ApplySearchAsync("Needle", false, false).GetAwaiter().GetResult();
+        vm.ApplySearchAsync("Needle", false, null).GetAwaiter().GetResult();
         vm.LoadNodeAsync(child).GetAwaiter().GetResult();
         vm.LoadNodeAsync(child).GetAwaiter().GetResult();
         vm.ClearSearchAsync().GetAwaiter().GetResult();
@@ -86,7 +185,7 @@ public sealed class ExplorerTests
         };
         using var vm = Create(root);
         vm.RefreshAsync().GetAwaiter().GetResult();
-        vm.ApplySearchAsync(searchText, false, false).GetAwaiter().GetResult();
+        vm.ApplySearchAsync(searchText, false, null).GetAwaiter().GetResult();
         vm.SelectedNode = table;
         var ancestorChanges = new List<NotifyCollectionChangedAction>();
         vm.VisibleRoots.CollectionChanged += (_, e) => ancestorChanges.Add(e.Action);
@@ -224,9 +323,9 @@ public sealed class ExplorerTests
         var data = new Mock<IExplorerDataService>();
         var package = new PackageNode { PackageId = Guid.NewGuid() };
         var assembly = new AssemblyNode { AssemblyId = Guid.NewGuid() };
-        data.Setup(service => service.LoadPackagesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { package });
-        data.Setup(service => service.LoadAssembliesAsync(It.IsAny<CancellationToken>(), null)).ReturnsAsync(new[] { assembly });
-        data.Setup(service => service.LoadTablesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<TableNode>());
+        data.Setup(service => service.LoadPackagesAsync(It.IsAny<CancellationToken>(), null)).ReturnsAsync(new[] { package });
+        data.Setup(service => service.LoadAssembliesAsync(It.IsAny<CancellationToken>(), null, null)).ReturnsAsync(new[] { assembly });
+        data.Setup(service => service.LoadTablesAsync(It.IsAny<CancellationToken>(), null)).ReturnsAsync(Array.Empty<TableNode>());
         using var vm = new DataverseExplorerViewModel(
             [new TablesCategoryProvider(data.Object), new PluginAssembliesCategoryProvider(data.Object), new PluginPackagesCategoryProvider(data.Object)], Mock.Of<ILogger>());
         vm.RefreshAsync().GetAwaiter().GetResult();
@@ -238,6 +337,49 @@ public sealed class ExplorerTests
     });
 
     private static DataverseExplorerViewModel Create(CategoryNode root) => new([new Provider(() => root)], Mock.Of<ILogger>());
+
+    [Fact]
+    public void TableSolutionScopeCombinesWithSearchAndSurvivesRefreshInTheSameEnvironment() => OnSta(() =>
+    {
+        var data = new Mock<IExplorerDataService>(MockBehavior.Strict);
+        var solution = new ExplorerSolution(Guid.NewGuid(), "Contoso Core", "contoso_core");
+        data.Setup(service => service.ListSolutionsAsync(It.IsAny<CancellationToken>())).ReturnsAsync([solution]);
+        data.Setup(service => service.LoadTablesAsync(It.IsAny<CancellationToken>(), null)).ReturnsAsync(() =>
+            new[] { new TableNode { DisplayName = "Account" }, new TableNode { DisplayName = "External order" } });
+        data.Setup(service => service.LoadTablesAsync(It.IsAny<CancellationToken>(), solution.SolutionId)).ReturnsAsync(() =>
+            new[]
+            {
+                new TableNode { DisplayName = "Account", ModifiedOn = DateTimeOffset.UtcNow.AddHours(-1) },
+                new TableNode { DisplayName = "Legacy account", ModifiedOn = DateTimeOffset.UtcNow.AddHours(-4) }
+            });
+        Uri environment = new("https://contoso.crm.dynamics.com");
+        using var vm = new DataverseExplorerViewModel([new TablesCategoryProvider(data.Object)], Mock.Of<ILogger>(),
+            getEnvironmentUrl: () => Task.FromResult<Uri?>(environment), data: data.Object);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        Assert.Same(solution, Assert.Single(vm.ListSolutionsAsync(CancellationToken.None).GetAwaiter().GetResult()));
+
+        vm.ApplySearchAsync("order", false, null).GetAwaiter().GetResult();
+        vm.SetSolutionAsync(solution).GetAwaiter().GetResult();
+        Assert.Same(solution, vm.Solution);
+        Assert.Empty(vm.VisibleRoots);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        Assert.Same(solution, vm.Solution);
+        Assert.Equal("order", vm.SearchText);
+        Assert.Empty(vm.VisibleRoots);
+
+        var (searchText, updatedWithin) = ExplorerSearch.Parse("account updated:120m");
+        vm.ApplySearchAsync(searchText, false, updatedWithin).GetAwaiter().GetResult();
+        Assert.Equal("Account", Assert.Single(Assert.Single(vm.RootNodes).VisibleChildren.Cast<ExplorerNodeBase>()).DisplayName);
+        vm.ClearSearchAsync().GetAwaiter().GetResult();
+        Assert.Equal(2, Assert.Single(vm.RootNodes).VisibleChildren.Cast<ExplorerNodeBase>().Count());
+        vm.SetSolutionAsync(null).GetAwaiter().GetResult();
+        Assert.Equal(2, Assert.Single(vm.RootNodes).Children.Count);
+        vm.SetSolutionAsync(solution).GetAwaiter().GetResult();
+        environment = new Uri("https://other.crm.dynamics.com");
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        Assert.Null(vm.Solution);
+        Assert.Equal(2, Assert.Single(vm.RootNodes).Children.Count);
+    });
 
     [Fact]
     public void PackageLoaderUsesMetadataOnlyAndLoadsAssembliesForTheSelectedPackage() => OnSta(() =>
@@ -261,6 +403,16 @@ public sealed class ExplorerTests
         data.LoadAssembliesAsync(CancellationToken.None).GetAwaiter().GetResult();
         Assert.Contains("_packageid_value eq " + packageId, requests[1]);
         Assert.Contains("_packageid_value eq null", requests[2]);
+        var solutionId = Guid.NewGuid();
+        data.LoadPackagesAsync(CancellationToken.None, solutionId).GetAwaiter().GetResult();
+        data.LoadAssembliesAsync(CancellationToken.None, solutionId: solutionId).GetAwaiter().GetResult();
+        var packageQuery = Uri.UnescapeDataString(requests[3]);
+        var assemblyQuery = Uri.UnescapeDataString(requests[4]);
+        Assert.Contains("from='objectid' to='pluginpackageid' link-type='exists'", packageQuery);
+        Assert.Contains("from='objectid' to='pluginassemblyid' link-type='exists'", assemblyQuery);
+        Assert.Contains("attribute='packageid' operator='null'", assemblyQuery);
+        Assert.All(new[] { packageQuery, assemblyQuery }, query =>
+            Assert.Contains($"attribute='solutionid' operator='eq' value='{solutionId}'", query));
         Assert.All(requests, request => Assert.DoesNotContain("content", request));
     });
 
@@ -270,8 +422,8 @@ public sealed class ExplorerTests
         var metadata = new Mock<IExplorerTableMetadataClient>(MockBehavior.Strict);
         var account = new ExplorerTable(Guid.NewGuid(), "account", "Account", "accounts", "Account", "Customer account",
             "Standard", "accountid", "name", "UserOwned", null);
-        metadata.Setup(client => client.ListAsync(null, CancellationToken.None)).ReturnsAsync([account]);
-        metadata.SetupSequence(client => client.ListAsync("account", CancellationToken.None))
+        metadata.Setup(client => client.ListAsync(null, CancellationToken.None, null)).ReturnsAsync([account]);
+        metadata.SetupSequence(client => client.ListAsync("account", CancellationToken.None, null))
             .ReturnsAsync([account with { DisplayName = "Renamed account" }])
             .ReturnsAsync([]);
         var service = new ExplorerDataService(new Mock<IWebApiService>(MockBehavior.Strict).Object,
@@ -366,7 +518,7 @@ public sealed class ExplorerTests
         vm.RefreshAsync().GetAwaiter().GetResult();
         old.IsExpanded = true;
         vm.SelectedNode = old.Children[0];
-        vm.ApplySearchAsync("Needle", false, false).GetAwaiter().GetResult();
+        vm.ApplySearchAsync("Needle", false, null).GetAwaiter().GetResult();
         var oldToken = old.Children[0].SessionToken;
         vm.RefreshNodeAsync(old).GetAwaiter().GetResult();
         Assert.Same(replacement, root.Children[0]);
@@ -568,7 +720,7 @@ public sealed class ExplorerTests
     private sealed class Provider(Func<CategoryNode> create) : IExplorerCategoryProvider
     {
         public int Order => 0;
-        public CategoryNode CreateRoot() => create();
+        public CategoryNode CreateRoot(Guid? solutionId) => create();
     }
     private sealed class FutureNode : ExplorerNodeBase
     {

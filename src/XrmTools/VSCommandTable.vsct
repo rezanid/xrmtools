@@ -406,6 +406,17 @@
           <CanonicalName>.XrmTools.DataverseExplorer.Refresh</CanonicalName>
         </Strings>
       </Button>
+      <Button guid="XrmToolsCmdSetId" id="FilterExplorerTablesBySolutionCmdId" priority="0x0110" type="Button">
+        <Parent guid="XrmToolsCmdSetId" id="DataverseExplorerToolbarGroup" />
+        <CommandFlag>TextOnly</CommandFlag>
+        <CommandFlag>TextChanges</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>All components &#x25BE;</ButtonText>
+          <ToolTipText>Filter Explorer by Dataverse solution</ToolTipText>
+          <CanonicalName>.XrmTools.DataverseExplorer.FilterTablesBySolution</CanonicalName>
+        </Strings>
+      </Button>
       <Button guid="XrmToolsCmdSetId" id="ExecuteExplorerCollectionCmdId" priority="0x0200" type="Button">
         <Parent guid="XrmToolsCmdSetId" id="DataverseExplorerToolbarGroup" />
         <Icon guid="ImageCatalogGuid" id="GenerateFile" />
@@ -574,6 +585,7 @@
       <IDSymbol name="ShowDataverseExplorerCmdId" value="0x2001"/>
       <IDSymbol name="ShowPluginTraceExplorerCmdId" value="0x2003"/>
       <IDSymbol name="RefreshDataverseExplorerCmdId" value="0x2002"/>
+      <IDSymbol name="FilterExplorerTablesBySolutionCmdId" value="0x2027"/>
       <IDSymbol name="DataverseExplorerToolbar" value="0x2020"/>
       <IDSymbol name="DataverseExplorerToolbarGroup" value="0x2021"/>
       <IDSymbol name="ExecuteExplorerCollectionCmdId" value="0x2022"/>
