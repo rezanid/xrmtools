@@ -153,6 +153,57 @@ public sealed class BackendTests
     }
 
     [Fact]
+    public async Task ExplorerListsSolutionsAndKeepsOnlyMemberTablesAcrossPages()
+    {
+        const string solutionId = "776c6eb5-0041-426c-9075-e21ced857957";
+        const string accountId = "356c6eb5-0041-426c-9075-e21ced857957";
+        const string contactId = "886c6eb5-0041-426c-9075-e21ced857957";
+        const string excludedId = "456c6eb5-0041-426c-9075-e21ced857957";
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var query = Uri.UnescapeDataString(uri.Query);
+            string json;
+            switch (uri.AbsolutePath)
+            {
+                case DataverseWebApi.ApiRoot + "solutions":
+                    Assert.Contains("$filter=isvisible eq true", query);
+                    json = $$"""{"value":[{"solutionid":"{{solutionId}}","friendlyname":"Contoso Core","uniquename":"contoso_core"}]}""";
+                    break;
+                case DataverseWebApi.ApiRoot + "solutioncomponents" when query.Contains("$skiptoken=second"):
+                    json = $$"""{"value":[{"objectid":"{{contactId}}"}]}""";
+                    break;
+                case DataverseWebApi.ApiRoot + "solutioncomponents":
+                    Assert.Contains($"componenttype eq 1 and _solutionid_value eq {solutionId}", query);
+                    var next = new Uri(uri, DataverseWebApi.ApiRoot + "solutioncomponents?$skiptoken=second");
+                    json = $$"""{"value":[{"objectid":"{{accountId}}"}],"@odata.nextLink":"{{next}}"}""";
+                    break;
+                case DataverseWebApi.ApiRoot + "EntityDefinitions":
+                    json = $$"""{"value":[{"MetadataId":"{{contactId}}","LogicalName":"contact"},{"MetadataId":"{{excludedId}}","LogicalName":"outside"},{"MetadataId":"{{accountId}}","LogicalName":"account"}]}""";
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unexpected request: {uri}.");
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+        });
+        using var solutionDownload = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new()
+        {
+            Operation = "explorer.solutions", Environment = Fakes.Profile.Name
+        }, null, solutionDownload));
+        var solution = Assert.Single(JsonSerializer.Deserialize(solutionDownload.ToArray(), ExplorerMetadataJson.Default.ExplorerSolutionArray)!);
+        Assert.Equal(new ExplorerSolution(Guid.Parse(solutionId), "Contoso Core", "contoso_core"), solution);
+
+        using var tableDownload = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new()
+        {
+            Operation = "explorer.tables", Environment = Fakes.Profile.Name, SolutionId = solution.SolutionId
+        }, null, tableDownload));
+        var tables = JsonSerializer.Deserialize(tableDownload.ToArray(), ExplorerMetadataJson.Default.ExplorerTableArray)!;
+        Assert.Equal(new[] { "account", "contact" }, tables.Select(table => table.LogicalName));
+    }
+
+    [Fact]
     public async Task ExplorerTableListRejectsInvalidRefreshNamesBeforeHttp()
     {
         await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Unexpected HTTP request."));

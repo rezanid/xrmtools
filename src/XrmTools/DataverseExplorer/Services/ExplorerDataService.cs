@@ -29,7 +29,8 @@ internal sealed class ExplorerDataService(
     [Import] ILogger<ExplorerDataService> logger,
     [Import] IExplorerTableMetadataClient tableMetadata) : IExplorerDataService
 {
-    private const string assembliesQuery = "pluginassemblies?$select=name,version,isolationmode,publickeytoken,sourcetype,description,modifiedon";
+    private const string assemblyColumns = "name,version,isolationmode,publickeytoken,sourcetype,description,modifiedon";
+    private const string packageColumns = "pluginpackageid,name,version,modifiedon";
     private const string plugintypesQuery = "plugintypes?" +
         "$filter=_pluginassemblyid_value eq '{0}'" +
         "&$select=name,typename,friendlyname,description,workflowactivitygroupname,modifiedon&" +
@@ -42,13 +43,16 @@ internal sealed class ExplorerDataService(
             "CustomAPIResponseProperties($select=displayname,uniquename,name,statecode,statuscode,logicalentityname,description,type))";
 
     private readonly ILogger _logger = logger;
-    public Task<IEnumerable<PackageNode>> LoadPackagesAsync(CancellationToken cancellationToken) => LoadPackagesAsync(cancellationToken, null);
+    public Task<IEnumerable<PackageNode>> LoadPackagesAsync(CancellationToken cancellationToken, Guid? solutionId = null) =>
+        LoadPackagesAsync(cancellationToken, solutionId, null);
 
-    private async Task<IEnumerable<PackageNode>> LoadPackagesAsync(CancellationToken cancellationToken, Guid? id)
+    private async Task<IEnumerable<PackageNode>> LoadPackagesAsync(CancellationToken cancellationToken, Guid? solutionId, Guid? id)
     {
-        var response = await webApi.RetrieveMultipleAsync<PluginPackage>(
-            "pluginpackages?$select=pluginpackageid,name,version,modifiedon&$orderby=name" +
-            (id.HasValue ? "&$filter=pluginpackageid eq " + id : ""), cancellationToken: cancellationToken);
+        var query = solutionId is { } solution
+            ? BuildSolutionQuery("pluginpackages", "pluginpackage", packageColumns, solution, id)
+            : $"pluginpackages?$select={packageColumns}&$orderby=name" +
+                (id.HasValue ? "&$filter=pluginpackageid eq " + id : "");
+        var response = await webApi.RetrieveMultipleAsync<PluginPackage>(query, cancellationToken: cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return response.Value.Select(package =>
         {
@@ -58,7 +62,7 @@ internal sealed class ExplorerDataService(
                 DisplayName = package.Name ?? "Unknown Package", Version = package.Version,
                 ModifiedOn = package.ModifiedOn, ImageMoniker = KnownMonikers.NuGet,
             };
-            node.ReloadAsync = async token => (await LoadPackagesAsync(token, node.PackageId)).SingleOrDefault();
+            node.ReloadAsync = async token => (await LoadPackagesAsync(token, solutionId, node.PackageId)).SingleOrDefault();
             node.LoadChildrenAsync = async token =>
             {
                 var assemblies = await LoadAssembliesAsync(token, node.PackageId);
@@ -74,16 +78,19 @@ internal sealed class ExplorerDataService(
         }).ToList();
     }
 
-    public Task<IEnumerable<AssemblyNode>> LoadAssembliesAsync(CancellationToken cancellationToken, Guid? packageId = null) => LoadAssembliesAsync(cancellationToken, packageId, null);
+    public Task<IEnumerable<AssemblyNode>> LoadAssembliesAsync(CancellationToken cancellationToken, Guid? packageId = null, Guid? solutionId = null) =>
+        LoadAssembliesAsync(cancellationToken, packageId, solutionId, null);
 
-    private async Task<IEnumerable<AssemblyNode>> LoadAssembliesAsync(CancellationToken cancellationToken, Guid? packageId, Guid? id)
+    private async Task<IEnumerable<AssemblyNode>> LoadAssembliesAsync(CancellationToken cancellationToken, Guid? packageId, Guid? solutionId, Guid? id)
     {
         ODataQueryResponse<PluginAssembly>? queryResponse;
         try
         {
-            queryResponse = await webApi.RetrieveMultipleAsync<PluginAssembly>(
-                assembliesQuery + "&$filter=_packageid_value eq " + (packageId?.ToString() ?? "null") +
-                (id.HasValue ? " and pluginassemblyid eq " + id : "") + "&$orderby=name", cancellationToken: cancellationToken);
+            var query = solutionId is { } solution
+                ? BuildSolutionQuery("pluginassemblies", "pluginassembly", "pluginassemblyid," + assemblyColumns, solution, id, standaloneAssembly: true)
+                : $"pluginassemblies?$select={assemblyColumns}&$filter=_packageid_value eq {packageId?.ToString() ?? "null"}" +
+                    (id.HasValue ? " and pluginassemblyid eq " + id : "") + "&$orderby=name";
+            queryResponse = await webApi.RetrieveMultipleAsync<PluginAssembly>(query, cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
@@ -111,11 +118,25 @@ internal sealed class ExplorerDataService(
                 AreChildrenLoaded = false
             };
             node.LoadChildrenAsync = token => LoadAssemblyChildrenAsync(node, token);
-            node.ReloadAsync = async token => (await LoadAssembliesAsync(token, packageId, assemblyId)).SingleOrDefault();
+            node.ReloadAsync = async token => (await LoadAssembliesAsync(token, packageId, solutionId, assemblyId)).SingleOrDefault();
             assemblies.Add(node);
         }
 
         return assemblies;
+    }
+
+    private static string BuildSolutionQuery(string entitySet, string entity, string columns, Guid solutionId,
+        Guid? id, bool standaloneAssembly = false)
+    {
+        var primaryKey = entity + "id";
+        var attributes = string.Concat(columns.Split(',').Select(column => $"<attribute name='{column}'/>"));
+        var conditions = id.HasValue ? $"<condition attribute='{primaryKey}' operator='eq' value='{id}'/>" : "";
+        if (standaloneAssembly) conditions += "<condition attribute='packageid' operator='null'/>";
+        var filter = conditions.Length == 0 ? "" : $"<filter>{conditions}</filter>";
+        var membership = $"<link-entity name='solutioncomponent' from='objectid' to='{primaryKey}' link-type='exists'>" +
+            $"<filter><condition attribute='solutionid' operator='eq' value='{solutionId}'/></filter></link-entity>";
+        return entitySet + "?fetchXml=" + Uri.EscapeDataString(
+            $"<fetch><entity name='{entity}'>{attributes}<order attribute='name'/>{filter}{membership}</entity></fetch>");
     }
 
     public async Task<IEnumerable<ExplorerNodeBase>> LoadAssemblyChildrenAsync(AssemblyNode assembly, CancellationToken cancellationToken)
@@ -151,14 +172,18 @@ internal sealed class ExplorerDataService(
         return assembly.Children;
     }
 
-    public Task<IEnumerable<TableNode>> LoadTablesAsync(CancellationToken cancellationToken) => LoadTablesAsync(cancellationToken, null);
+    public Task<IEnumerable<TableNode>> LoadTablesAsync(CancellationToken cancellationToken, Guid? solutionId = null) =>
+        LoadTablesAsync(cancellationToken, null, solutionId);
 
-    private async Task<IEnumerable<TableNode>> LoadTablesAsync(CancellationToken cancellationToken, string? logicalName)
+    public Task<ExplorerSolution[]> ListSolutionsAsync(CancellationToken cancellationToken) =>
+        tableMetadata.ListSolutionsAsync(cancellationToken);
+
+    private async Task<IEnumerable<TableNode>> LoadTablesAsync(CancellationToken cancellationToken, string? logicalName, Guid? solutionId)
     {
         ExplorerTable[] result;
         try
         {
-            result = await tableMetadata.ListAsync(logicalName, cancellationToken);
+            result = await tableMetadata.ListAsync(logicalName, cancellationToken, solutionId);
         }
         catch (Exception ex)
         {
@@ -188,7 +213,7 @@ internal sealed class ExplorerDataService(
             };
 
             tableNode.LoadChildrenAsync = token => LoadTableChildrenAsync(tableNode, token);
-            tableNode.ReloadAsync = async token => (await LoadTablesAsync(token, tableNode.LogicalName)).SingleOrDefault();
+            tableNode.ReloadAsync = async token => (await LoadTablesAsync(token, tableNode.LogicalName, solutionId)).SingleOrDefault();
             tables.Add(tableNode);
         }
 

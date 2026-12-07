@@ -1,7 +1,6 @@
 #nullable enable
 namespace XrmTools.DataverseExplorer.Views;
 
-using System.ComponentModel.Design;
 using System.ComponentModel;
 using Microsoft.Internal.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.PlatformUI;
@@ -13,8 +12,12 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.ViewModels;
@@ -27,6 +30,7 @@ internal class DataverseExplorerSource
 {
     public required ILogger Logger { get; init; }
     public required IEnumerable<IExplorerCategoryProvider> Categories { get; init; }
+    public required IExplorerDataService Data { get; init; }
     public required IEnumerable<IExplorerCommandProvider> Commands { get; init; }
     public IEnumerable<IExplorerCollectionOperation> CollectionOperations { get; init; } = [];
     public required IPluginRegistrationService Registration { get; init; }
@@ -47,9 +51,15 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
     private IVsEnumWindowSearchOptions? _searchOptions;
     private IVsEnumWindowSearchFilters? _searchFilters;
     private WindowSearchBooleanOption? _matchCaseOption;
+    private IVsWindowSearchHost? _contentSearchHost;
+    private bool _useFrameSearch;
+    private IVsWindowSearchHost? ExplorerSearchHost => _contentSearchHost ?? (_useFrameSearch ? SearchHost : null);
 
     internal static DataverseExplorerWindow? Current { get; private set; }
     internal ExplorerCollectionSession? Collection => _viewModel?.Collection;
+    internal bool CanPickSolution => _viewModel?.CanPickSolution == true;
+    internal string SolutionCaption => _viewModel?.SolutionCaption ?? DataverseExplorerViewModel.AllComponents;
+    internal Task ToggleSolutionPickerAsync() => ((DataverseExplorerWindowControl)Content).ToggleSolutionPickerAsync();
     private ExplorerCollectionSession? _toolbarSession;
 
     private string _browseQuery = string.Empty;
@@ -64,18 +74,17 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
 
         BitmapImageMoniker = KnownMonikers.Search;
         Caption = WindowCaption;
-        ToolBar = new CommandID(PackageGuids.XrmToolsCmdSetId, PackageIds.DataverseExplorerToolbar);
-        ToolBarLocation = (int)VSTWT_LOCATION.VSTWT_TOP;
 
         Logger = source.Logger;
 
         var control = new DataverseExplorerWindowControl();
-        _viewModel = new DataverseExplorerViewModel(source.Categories, Logger, source.Registration, source.GetEnvironmentUrl);
+        _viewModel = new DataverseExplorerViewModel(source.Categories, Logger, source.Registration, source.GetEnvironmentUrl, source.Data);
         _viewModel.SelectedNodeChanged += OnSelectedNodeChanged;
         control.CommandProviders = source.Commands;
         control.CollectionOperations = source.CollectionOperations;
+        control.Logger = Logger;
         control.DataContext = _viewModel;
-        control.FocusSearchRequested += () => SearchHost?.Activate();
+        control.FocusSearchRequested += () => ExplorerSearchHost?.Activate();
         _viewModel.PropertyChanged += OnWorkspaceChanged;
         Content = control;
     }
@@ -85,7 +94,7 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         return _viewModel?.RefreshWorkspaceAsync() ?? Task.CompletedTask;
     }
 
-    public override bool SearchEnabled => true;
+    public override bool SearchEnabled => _useFrameSearch;
 
     public WindowSearchBooleanOption MatchCaseOption
     {
@@ -158,8 +167,8 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         ThreadHelper.JoinableTaskFactory.Run(async () =>
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (_viewModel.Collection is { } collection) collection.ApplySearch(string.Empty, MatchCaseOption.Value, false);
-            else await _viewModel.ApplySearchAsync(string.Empty, MatchCaseOption.Value, false);
+            if (_viewModel.Collection is { } collection) collection.ApplySearch(string.Empty, MatchCaseOption.Value, null);
+            else await _viewModel.ApplySearchAsync(string.Empty, MatchCaseOption.Value, null);
         });
     }
 
@@ -178,16 +187,68 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         base.OnToolWindowCreated();
-        // The shell assigns Frame after OnCreate; configure search once it is available.
-        ErrorHandler.ThrowOnFailure(((IVsWindowFrame)Frame).SetProperty(
-            (int)__VSFPROPID5.VSFPROPID_SearchPlacement,
-            (int)__VSSEARCHPLACEMENT.SP_STRETCH));
+        if (_contentSearchHost != null) return;
+        var container = ((DataverseExplorerWindowControl)Content).ExplorerSearchContainer;
+        if (GetService(typeof(SVsWindowSearchHostFactory)) is IVsWindowSearchHostFactory factory)
+        {
+            try
+            {
+                _contentSearchHost = factory.CreateWindowSearchHost(container, null);
+                if (_contentSearchHost != null)
+                {
+                    ApplySearchStyle(container);
+                    _contentSearchHost.SetupSearch(new ExplorerSearchProvider(this));
+                    _contentSearchHost.IsEnabled = true;
+                    _contentSearchHost.IsVisible = true;
+                    return;
+                }
+            }
+            catch (COMException ex)
+            {
+                Logger.LogError(ex, "Unable to initialize the embedded Dataverse Explorer search control.");
+                _contentSearchHost?.TerminateSearch();
+                _contentSearchHost = null;
+                container.Content = null;
+            }
+        }
+
+        _useFrameSearch = true;
+        if (Frame is IVsWindowFrame frame)
+            frame.SetProperty((int)__VSFPROPID5.VSFPROPID_SearchPlacement, (int)__VSSEARCHPLACEMENT.SP_STRETCH);
+    }
+
+    private void ApplySearchStyle(ContentControl container)
+    {
+        if (container.Content is not SearchControl searchControl) return;
+
+        // The frame applies this style to its own search control. Use its resource
+        // dictionary here so the embedded control also picks up newer shell templates.
+        try
+        {
+            var source = new Uri("/Microsoft.VisualStudio.Platform.WindowManagement;component/Themes/SearchControlStyle.xaml", UriKind.Relative);
+            container.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = source });
+        }
+        catch (Exception ex) when (ex is IOException or XamlParseException)
+        {
+            Logger.LogWarning(ex, "Unable to load the Visual Studio frame search style. Using the available search toolbar style.");
+        }
+
+        searchControl.SetResourceReference(FrameworkElement.StyleProperty, SearchControl.ToolBarStyleKey);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing && _viewModel != null)
         {
+            if (_contentSearchHost is { } contentSearchHost)
+            {
+                _contentSearchHost = null;
+                ThreadHelper.JoinableTaskFactory.Run(async () =>
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    contentSearchHost.TerminateSearch();
+                });
+            }
             _viewModel.SelectedNodeChanged -= OnSelectedNodeChanged;
             _viewModel.PropertyChanged -= OnWorkspaceChanged;
             if (_toolbarSession != null) _toolbarSession.PropertyChanged -= OnCollectionStateChanged;
@@ -293,38 +354,37 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
             return 0;
         }
 
-        var updatedFilter = "updated:\"3h\"";
-        var filterIndex = searchQuery.IndexOf(updatedFilter, StringComparison.OrdinalIgnoreCase);
-        var updatedLastThreeHours = filterIndex >= 0;
-        var searchText = updatedLastThreeHours
-            ? (searchQuery.Remove(filterIndex, updatedFilter.Length)).Trim()
-            : searchQuery;
-
-        if (_viewModel.Collection is { } collection) return collection.ApplySearch(searchText, MatchCaseOption.Value, updatedLastThreeHours);
-        return await _viewModel.ApplySearchAsync(searchText, MatchCaseOption.Value, updatedLastThreeHours);
+        var (searchText, updatedWithin) = ExplorerSearch.Parse(searchQuery);
+        if (_viewModel.Collection is { } collection) return collection.ApplySearch(searchText, MatchCaseOption.Value, updatedWithin);
+        return await _viewModel.ApplySearchAsync(searchText, MatchCaseOption.Value, updatedWithin);
     }
 
     private void OnWorkspaceChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(DataverseExplorerViewModel.Solution) or nameof(DataverseExplorerViewModel.CanPickSolution))
+        {
+            UpdateToolbar();
+            return;
+        }
         if (e.PropertyName != nameof(DataverseExplorerViewModel.Collection)) return;
         if (_toolbarSession != null) _toolbarSession.PropertyChanged -= OnCollectionStateChanged;
         _toolbarSession = _viewModel?.Collection;
         if (_toolbarSession != null) _toolbarSession.PropertyChanged += OnCollectionStateChanged;
         UpdateToolbar();
-        if (SearchHost == null) return;
+        if (ExplorerSearchHost is not { } searchHost) return;
         ThreadHelper.ThrowIfNotOnUIThread();
         if (_viewModel?.Collection != null)
         {
-            _browseQuery = SearchHost.SearchQuery?.SearchString ?? string.Empty;
+            _browseQuery = searchHost.SearchQuery?.SearchString ?? string.Empty;
             _browseMatchCase = MatchCaseOption.Value;
-            SearchHost.SearchAsync(null!);
+            searchHost.SearchAsync(null!);
             MatchCaseOption.Value = false;
         }
         else
         {
-            SearchHost.SearchAsync(null!);
+            searchHost.SearchAsync(null!);
             MatchCaseOption.Value = _browseMatchCase;
-            if (!string.IsNullOrEmpty(_browseQuery)) SearchHost.SearchAsync(SearchUtilities.CreateSearchQuery(_browseQuery));
+            if (!string.IsNullOrEmpty(_browseQuery)) searchHost.SearchAsync(SearchUtilities.CreateSearchQuery(_browseQuery));
         }
         UpdateToolbar();
     }
@@ -335,6 +395,21 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (GetService(typeof(SVsUIShell)) is IVsUIShell shell) shell.UpdateCommandUI(0);
+    }
+
+    // The embedded host uses the same search implementation without requesting a shell search row.
+    private sealed class ExplorerSearchProvider(DataverseExplorerWindow window) : IVsWindowSearch
+    {
+        public bool SearchEnabled => true;
+        public Guid Category => new(WindowGuidString);
+        public IVsEnumWindowSearchOptions SearchOptionsEnum => window.SearchOptionsEnum;
+        public IVsEnumWindowSearchFilters SearchFiltersEnum => window.SearchFiltersEnum;
+        public void ProvideSearchSettings(IVsUIDataSource settings) => window.ProvideSearchSettings(settings);
+        public IVsSearchTask? CreateSearch(uint cookie, IVsSearchQuery query, IVsSearchCallback callback) =>
+            window.CreateSearch(cookie, query, callback);
+        public void ClearSearch() => window.ClearSearch();
+        public bool OnNavigationKeyDown(uint key, uint modifiers) =>
+            ((IVsWindowSearch)window).OnNavigationKeyDown(key, modifiers);
     }
 
     private sealed class DataverseExplorerSearchTask(

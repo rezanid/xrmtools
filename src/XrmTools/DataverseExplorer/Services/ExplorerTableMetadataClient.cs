@@ -11,7 +11,8 @@ using XrmTools.WebApi;
 internal interface IExplorerTableMetadataClient
 {
     Task<ExplorerTableChildren> ReadChildrenAsync(string logicalName, CancellationToken cancellationToken);
-    Task<ExplorerTable[]> ListAsync(string? logicalName, CancellationToken cancellationToken);
+    Task<ExplorerTable[]> ListAsync(string? logicalName, CancellationToken cancellationToken, Guid? solutionId = null);
+    Task<ExplorerSolution[]> ListSolutionsAsync(CancellationToken cancellationToken);
 }
 
 [Export(typeof(IExplorerTableMetadataClient))]
@@ -24,10 +25,16 @@ internal sealed class ExplorerTableMetadataClient(IEnvironmentProvider environme
         return await transport.ReadTableChildrenAsync(environment, logicalName, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<ExplorerTable[]> ListAsync(string? logicalName, CancellationToken cancellationToken)
+    public async Task<ExplorerTable[]> ListAsync(string? logicalName, CancellationToken cancellationToken, Guid? solutionId = null)
     {
         var environment = await GetEnvironmentAsync().ConfigureAwait(false);
-        return await transport.ListTablesAsync(environment, logicalName, cancellationToken).ConfigureAwait(false);
+        return await transport.ListTablesAsync(environment, logicalName, cancellationToken, solutionId).ConfigureAwait(false);
+    }
+
+    public async Task<ExplorerSolution[]> ListSolutionsAsync(CancellationToken cancellationToken)
+    {
+        var environment = await GetEnvironmentAsync().ConfigureAwait(false);
+        return await transport.ListSolutionsAsync(environment, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<DataverseEnvironment> GetEnvironmentAsync() =>

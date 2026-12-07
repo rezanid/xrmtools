@@ -26,6 +26,7 @@ internal sealed record BackendRequest
     public string? Method { get; init; }
     public string? Path { get; init; }
     public string? Table { get; init; }
+    public Guid? SolutionId { get; init; }
     public Dictionary<string, string[]>? Headers { get; init; }
     public bool Upload { get; init; }
     public long? ContentLength { get; init; }
@@ -220,7 +221,12 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
             case "explorer.tables":
                 var listProfile = await FindAsync(request, token);
                 await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableArray,
-                    ct => ExplorerTableMetadataReader.ListAsync(connections, listProfile, request.Table, ct), emit, token);
+                    ct => ExplorerTableMetadataReader.ListAsync(connections, listProfile, request.Table, request.SolutionId, ct), emit, token);
+                return result;
+            case "explorer.solutions":
+                var solutionProfile = await FindAsync(request, token);
+                await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerSolutionArray,
+                    ct => ExplorerTableMetadataReader.ListSolutionsAsync(connections, solutionProfile, ct), emit, token);
                 return result;
             default: throw new ConnectionConfigurationException("Unknown backend operation.");
         }

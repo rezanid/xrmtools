@@ -70,17 +70,21 @@ internal sealed class CliWebApiTransport
     public Task<ExplorerTableChildren> ReadTableChildrenAsync(DataverseEnvironment environment, string logicalName, CancellationToken token) =>
         ReadExplorerAsync("explorer.tableChildren", environment, logicalName, ExplorerMetadataJson.Default.ExplorerTableChildren, token);
 
-    public Task<ExplorerTable[]> ListTablesAsync(DataverseEnvironment environment, string? logicalName, CancellationToken token) =>
-        ReadExplorerAsync("explorer.tables", environment, logicalName, ExplorerMetadataJson.Default.ExplorerTableArray, token);
+    public Task<ExplorerTable[]> ListTablesAsync(DataverseEnvironment environment, string? logicalName, CancellationToken token, Guid? solutionId = null) =>
+        ReadExplorerAsync("explorer.tables", environment, logicalName, ExplorerMetadataJson.Default.ExplorerTableArray, token, solutionId);
+
+    public Task<ExplorerSolution[]> ListSolutionsAsync(DataverseEnvironment environment, CancellationToken token) =>
+        ReadExplorerAsync("explorer.solutions", environment, null, ExplorerMetadataJson.Default.ExplorerSolutionArray, token);
 
     private async Task<T> ReadExplorerAsync<T>(string operation, DataverseEnvironment environment, string? logicalName,
-        JsonTypeInfo<T> type, CancellationToken token) where T : class
+        JsonTypeInfo<T> type, CancellationToken token, Guid? solutionId = null) where T : class
     {
         using var response = await RelayAsync(operation, new
         {
             environment = environment.Name,
             organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
-            table = logicalName
+            table = logicalName,
+            solutionId
         }, request: null, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);

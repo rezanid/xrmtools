@@ -8,11 +8,17 @@ using System.Collections.Generic;
 using System.Linq;
 using CommunityToolkit.Mvvm.Input;
 using System.ComponentModel;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.ViewModels;
+using XrmTools.Environments;
+using XrmTools.Logging.Compatibility;
 using ContextMenu = XrmTools.Shell.Controls.ContextMenu;
 using MenuItem = XrmTools.Shell.Controls.MenuItem;
 
@@ -24,6 +30,11 @@ public partial class DataverseExplorerWindowControl : UserControl
     internal IEnumerable<IExplorerCommandProvider> CommandProviders { get; set; } = [];
     internal IEnumerable<IExplorerCollectionOperation> CollectionOperations { get; set; } = [];
     private FrameworkElement? _returnFocus;
+    private ExplorerSolution[]? _solutions;
+    private bool _loadingSolutions;
+    private ListCollectionView? _solutionChoices;
+    private int _solutionListVersion;
+    internal ILogger? Logger { get; set; }
     internal event System.Action? FocusSearchRequested;
 
     private void TreeViewItem_ContextMenuOpening(object sender, ContextMenuEventArgs e)
@@ -62,6 +73,8 @@ public partial class DataverseExplorerWindowControl : UserControl
     public DataverseExplorerWindowControl()
     {
         InitializeComponent();
+        SolutionPickerContent.SetBinding(WidthProperty, new Binding(nameof(ActualWidth)) { Source = SolutionButton });
+        Unloaded += (_, _) => SolutionPicker.IsOpen = false;
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
@@ -71,16 +84,166 @@ public partial class DataverseExplorerWindowControl : UserControl
         {
             if (e.OldValue is DataverseExplorerViewModel oldModel) oldModel.PropertyChanged -= WorkspaceChanged;
             if (e.NewValue is DataverseExplorerViewModel newModel) newModel.PropertyChanged += WorkspaceChanged;
+            ResetSolutionList();
         };
     }
 
     private void WorkspaceChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(DataverseExplorerViewModel.IsLoading) && sender is DataverseExplorerViewModel { IsLoading: true })
+            ResetSolutionList();
+        if (sender is DataverseExplorerViewModel { CanPickSolution: false }) SolutionPicker.IsOpen = false;
         if (e.PropertyName != nameof(DataverseExplorerViewModel.Collection) || sender is not DataverseExplorerViewModel { Collection: null }) return;
         // Restore keyboard focus on cancellation, but do not steal it from a newly opened document.
         if (Keyboard.FocusedElement is DependencyObject focused && IsAncestorOf(focused))
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new System.Action(() => _returnFocus?.Focus()));
     }
+
+    private void ResetSolutionList()
+    {
+        _solutionListVersion++;
+        _solutions = null;
+        _loadingSolutions = false;
+        SolutionPicker.IsOpen = false;
+        _solutionChoices = null;
+        SolutionList.ItemsSource = null;
+    }
+
+    private async void SolutionButton_Click(object sender, RoutedEventArgs e) => await ToggleSolutionPickerAsync();
+
+    internal async Task ToggleSolutionPickerAsync()
+    {
+        if (SolutionPicker.IsOpen)
+        {
+            SolutionPicker.IsOpen = false;
+            return;
+        }
+        if (DataContext is not DataverseExplorerViewModel { CanPickSolution: true }) return;
+        SolutionSearch.Clear();
+        SetSolutionStatus(_solutions == null ? "Loading solutions..." : null);
+        PopulateSolutionChoices();
+        SolutionPicker.IsOpen = true;
+        await LoadSolutionListAsync();
+    }
+
+    private async Task LoadSolutionListAsync()
+    {
+        if (DataContext is not DataverseExplorerViewModel { CanPickSolution: true } viewModel || _solutions != null || _loadingSolutions) return;
+        _loadingSolutions = true;
+        var version = _solutionListVersion;
+        try
+        {
+            var solutions = await viewModel.ListSolutionsAsync(CancellationToken.None);
+            if (version != _solutionListVersion) return;
+            _solutions = solutions;
+            PopulateSolutionChoices();
+            UpdateSolutionSearchStatus();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Logger?.LogError(ex, "Could not load Dataverse solutions.");
+            if (version == _solutionListVersion) SetSolutionStatus("Could not load solutions. Reopen the picker to retry.");
+        }
+        finally
+        {
+            if (version == _solutionListVersion) _loadingSolutions = false;
+        }
+    }
+
+    private void PopulateSolutionChoices()
+    {
+        var selected = (DataContext as DataverseExplorerViewModel)?.Solution;
+        var choices = new List<SolutionChoice> { new(DataverseExplorerViewModel.AllComponents, null) };
+        if (_solutions != null) choices.AddRange(_solutions.Select(solution => new SolutionChoice(SolutionLabel(solution), solution)));
+        _solutionChoices = new ListCollectionView(choices) { Filter = MatchesSolutionQuery };
+        SolutionList.ItemsSource = _solutionChoices;
+        SolutionList.SelectedItem = choices.FirstOrDefault(choice => choice.Solution?.SolutionId == selected?.SolutionId);
+        if (SolutionList.SelectedItem is { } current) SolutionList.ScrollIntoView(current);
+    }
+
+    private bool MatchesSolutionQuery(object item)
+    {
+        var query = SolutionSearch.Text.Trim();
+        return item is SolutionChoice choice && (choice.Solution == null || choice.Caption.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    private void SolutionSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _solutionChoices?.Refresh();
+        UpdateSolutionSearchStatus();
+    }
+
+    private void UpdateSolutionSearchStatus()
+    {
+        if (_solutions != null)
+            SetSolutionStatus(SolutionList.Items.Count == 1 && SolutionSearch.Text.Trim().Length != 0 ? "No matching solutions." : null);
+    }
+
+    private async void SolutionList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(SolutionList, source) is ListBoxItem { DataContext: SolutionChoice choice })
+            await ApplySolutionAsync(choice.Solution);
+    }
+
+    private async void SolutionPicker_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Down && SolutionSearch.IsKeyboardFocusWithin)
+        {
+            e.Handled = true;
+            var first = SolutionList.Items.Cast<SolutionChoice>().FirstOrDefault(choice => choice.Solution != null)
+                ?? SolutionList.Items.Cast<SolutionChoice>().FirstOrDefault();
+            if (first != null)
+            {
+                SolutionList.SelectedItem = first;
+                SolutionList.ScrollIntoView(first);
+                if (SolutionList.ItemContainerGenerator.ContainerFromItem(first) is ListBoxItem item) item.Focus();
+                else SolutionList.Focus();
+            }
+            return;
+        }
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        var input = SolutionSearch.Text.Trim();
+        if ((SolutionList.IsKeyboardFocusWithin || input.Length == 0) && SolutionList.SelectedItem is SolutionChoice selected)
+            await ApplySolutionAsync(selected.Solution);
+        else if (input.Equals(DataverseExplorerViewModel.AllComponents, StringComparison.OrdinalIgnoreCase))
+            await ApplySolutionAsync(null);
+        else if (_solutions != null && input.Length != 0)
+        {
+            var matches = FindSolutions(_solutions, input);
+            if (matches.Length == 1) await ApplySolutionAsync(matches[0]);
+            else SetSolutionStatus(matches.Length == 0 ? "No matching solutions." : "Several solutions match. Select one from the list.");
+        }
+    }
+
+    internal async Task ApplySolutionAsync(ExplorerSolution? solution)
+    {
+        SolutionPicker.IsOpen = false;
+        if (DataContext is not DataverseExplorerViewModel { CanPickSolution: true } viewModel) return;
+        await viewModel.SetSolutionAsync(solution);
+    }
+
+    private void SetSolutionStatus(string? message)
+    {
+        SolutionPickerStatus.Text = message ?? string.Empty;
+        SolutionPickerStatus.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal static ExplorerSolution[] FindSolutions(ExplorerSolution[] solutions, string name)
+    {
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var exact = solutions.FirstOrDefault(solution => SolutionLabel(solution).Equals(name, comparison) || solution.UniqueName.Equals(name, comparison));
+        if (exact != null) return [exact];
+        var names = solutions.Where(solution => solution.FriendlyName.Equals(name, comparison)).ToArray();
+        return names.Length != 0 ? names : solutions.Where(solution => solution.FriendlyName.IndexOf(name, comparison) >= 0 ||
+            solution.UniqueName.IndexOf(name, comparison) >= 0).ToArray();
+    }
+
+    private static string SolutionLabel(ExplorerSolution solution) => $"{solution.FriendlyName} ({solution.UniqueName})";
+
+    private sealed record SolutionChoice(string Caption, ExplorerSolution? Solution);
 
     private void TreeViewItem_Expanded(object sender, System.Windows.RoutedEventArgs e)
     {

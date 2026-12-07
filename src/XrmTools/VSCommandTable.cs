@@ -105,6 +105,7 @@ namespace XrmTools
         public const int SelectMatchingExplorerCollectionCmdId = 0x2024;
         public const int ClearExplorerCollectionSelectionCmdId = 0x2025;
         public const int ToggleExplorerCollectionDocumentationCmdId = 0x2026;
+        public const int FilterExplorerTablesBySolutionCmdId = 0x2027;
         public const int ExecuteODataRequestCmdId = 0x2030;
         public const int ExecuteODataDocumentCmdId = 0x2031;
         public const int DataverseExplorerToolbar = 0x2020;

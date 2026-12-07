@@ -109,7 +109,7 @@ public sealed class CollectionSessionTests
         var control = new ExplorerCollectionControl { DataContext = session };
         control.Resources.MergedDictionaries.Add(DefaultStyles.Instance);
         control.Measure(new Size(300, 600)); control.Arrange(new Rect(0, 0, 300, 600)); control.UpdateLayout();
-        session.ApplySearch("new_B", false, false);
+        session.ApplySearch("new_B", false, null);
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         var tree = (XrmTools.Shell.Controls.TreeView)control.FindName("CandidateTree");
         Assert.Single(tree.Items);
@@ -148,17 +148,40 @@ public sealed class CollectionSessionTests
         var child = new CustomApiNode { Id = "a", DisplayName = "API", Parent = root }; root.Children.Add(child);
         using var vm = new DataverseExplorerViewModel([new Provider(root)], Mock.Of<ILogger>(), getEnvironmentUrl: () => Task.FromResult<Uri?>(Environment));
         vm.InitializeAsync().GetAwaiter().GetResult(); vm.SelectedNode = child;
-        vm.ApplySearchAsync("API", false, false).GetAwaiter().GetResult();
+        vm.ApplySearchAsync("API", false, null).GetAwaiter().GetResult();
         var control = new DataverseExplorerWindowControl { DataContext = vm };
         control.Measure(new Size(300, 600)); control.Arrange(new Rect(0, 0, 300, 600)); control.UpdateLayout();
-        vm.BeginCollectionAsync(new Operation(), root).GetAwaiter().GetResult();
+        vm.BeginCollectionAsync(new DocumentationOperation(), root).GetAwaiter().GetResult();
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Equal(Visibility.Collapsed, ((FrameworkElement)control.FindName("BrowseTree")).Visibility);
-        Assert.NotNull(vm.Collection); vm.Collection!.CancelCommand.Execute(null);
+        Assert.Equal(Visibility.Collapsed, ((FrameworkElement)control.FindName("SolutionButton")).Visibility);
+        Assert.Equal(Visibility.Visible, ((FrameworkElement)control.FindName("CollectionHeader")).Visibility);
+        var session = Assert.IsType<ExplorerCollectionSession>(vm.Collection);
+        var execute = Assert.IsType<XrmTools.Shell.Controls.Button>(control.FindName("ExecuteCollectionButton"));
+        var cancel = Assert.IsType<XrmTools.Shell.Controls.Button>(control.FindName("CancelCollectionButton"));
+        var select = Assert.IsType<XrmTools.Shell.Controls.Button>(control.FindName("SelectMatchingButton"));
+        var clear = Assert.IsType<XrmTools.Shell.Controls.Button>(control.FindName("ClearSelectionButton"));
+        var docs = Assert.IsType<XrmTools.Shell.Controls.ToggleButton>(control.FindName("DocumentationButton"));
+        Assert.Same(session.ExecuteCommand, execute.Command);
+        Assert.Same(session.CancelCommand, cancel.Command);
+        Assert.Same(session.SelectMatchingCommand, select.Command);
+        Assert.Same(session.ClearSelectionCommand, clear.Command);
+        Assert.Same(session.ToggleDocumentationCommand, docs.Command);
+        Assert.Equal(Visibility.Visible, docs.Visibility);
+        Assert.False(execute.IsEnabled);
+        select.Command.Execute(null);
+        Assert.True(execute.IsEnabled);
+        clear.Command.Execute(null);
+        Assert.False(execute.IsEnabled);
+        docs.Command.Execute(null);
+        Assert.True(docs.IsChecked == true);
+        cancel.Command.Execute(null);
         Assert.Null(vm.Collection); Assert.Same(root, vm.RootNodes[0]); Assert.Same(child, vm.SelectedNode);
         Assert.True(root.IsExpanded); Assert.Equal("API", vm.SearchText);
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Equal(Visibility.Visible, ((FrameworkElement)control.FindName("BrowseTree")).Visibility);
+        Assert.Equal(Visibility.Visible, ((FrameworkElement)control.FindName("SolutionButton")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((FrameworkElement)control.FindName("CollectionHeader")).Visibility);
         Assert.Null(control.FindName("BrowseSearch"));
     });
 
@@ -169,15 +192,16 @@ public sealed class CollectionSessionTests
     {
         var op = new Operation { Candidates = [
             Candidate("a", "API A", "new_A") with { ModifiedOn = DateTimeOffset.UtcNow },
-            Candidate("b", "API B", "new_B") with { ModifiedOn = DateTimeOffset.UtcNow.AddDays(-1) },
+            Candidate("b", "API B", "new_B") with { ModifiedOn = DateTimeOffset.UtcNow.AddMinutes(-45) },
         ] };
         using var session = Session(op); session.LoadAsync().GetAwaiter().GetResult();
         session.SelectMatchingCommand.Execute(null);
-        Assert.Equal(0u, session.ApplySearch("NEW_A", true, false));
-        Assert.Equal(1u, session.ApplySearch("NEW_A", false, false));
-        Assert.Equal(1u, session.ApplySearch("", false, true));
+        Assert.Equal(0u, session.ApplySearch("NEW_A", true, null));
+        Assert.Equal(1u, session.ApplySearch("NEW_A", false, null));
+        Assert.Equal(1u, session.ApplySearch("", false, TimeSpan.FromMinutes(30)));
         Assert.Equal("2 selected · 1 matching", session.SelectionSummary);
-        Assert.Equal(2u, session.ApplySearch("", false, false));
+        Assert.Equal(2u, session.ApplySearch("", false, TimeSpan.FromHours(3)));
+        Assert.Equal(2u, session.ApplySearch("", false, null));
     });
     [Fact]
     public Task DocumentationChoiceIsOffByDefaultAndIsolatedToEachSession() => OnSta(() =>
@@ -236,7 +260,7 @@ public sealed class CollectionSessionTests
     }
 
     private static ExplorerCollectionCandidate Candidate(string id, string label, string name) => new(id, label, name, "assembly", "Assembly", id);
-    private sealed class Provider(CategoryNode root) : IExplorerCategoryProvider { public int Order => 0; public CategoryNode CreateRoot() => root; }
+    private sealed class Provider(CategoryNode root) : IExplorerCategoryProvider { public int Order => 0; public CategoryNode CreateRoot(Guid? solutionId) => root; }
     private class Operation : IExplorerCollectionOperation
     {
         public string Title => "Generate OpenAPI specification"; public string ActionLabel => "Generate";

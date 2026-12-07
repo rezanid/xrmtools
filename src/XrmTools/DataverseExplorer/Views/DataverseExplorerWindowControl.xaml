@@ -21,6 +21,15 @@
              Foreground="{DynamicResource {x:Static p:ThemedDialogColors.WindowPanelTextBrushKey}}">
              <!--toolkit:Themes.UseVsTheme="True" -->
     <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanVisibility"/>
+        <Style x:Key="HeaderIconButton" TargetType="{x:Type ctrls:Button}" BasedOn="{StaticResource {x:Type ctrls:Button}}">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0,0,3,0"/>
+            <Setter Property="Kind" Value="Subtle"/>
+        </Style>
         <DataTemplate x:Key="CollectionWorkspaceTemplate">
             <local:ExplorerCollectionControl/>
         </DataTemplate>
@@ -32,6 +41,95 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
+            <Grid x:Name="ExplorerHeader" Margin="6,3,6,3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <ctrls:Button x:Name="RefreshButton" Command="{Binding RefreshCommand}" ToolTip="Refresh"
+                              VerticalAlignment="Top" AutomationProperties.Name="Refresh">
+                    <ctrls:Button.Style>
+                        <Style TargetType="{x:Type ctrls:Button}" BasedOn="{StaticResource HeaderIconButton}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Collection.IsBusy}" Value="True">
+                                    <Setter Property="IsEnabled" Value="False"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ctrls:Button.Style>
+                    <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Refresh}"/>
+                </ctrls:Button>
+                <ctrls:Button x:Name="SolutionButton" Grid.Column="1" MinWidth="0" Padding="6,1"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsEnabled="{Binding CanPickSolution}"
+                              ToolTip="{Binding SolutionCaption}" AutomationProperties.Name="{Binding SolutionCaption, StringFormat='Solution filter: {0}'}"
+                              Click="SolutionButton_Click">
+                    <ctrls:Button.Style>
+                        <Style TargetType="{x:Type ctrls:Button}" BasedOn="{StaticResource {x:Type ctrls:Button}}">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Collection}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ctrls:Button.Style>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding SolutionCaption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" StrokeThickness="1" Margin="6,0,0,0"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ctrls:Button}}}"
+                              VerticalAlignment="Center"/>
+                    </Grid>
+                </ctrls:Button>
+                <WrapPanel x:Name="CollectionHeader" Grid.Column="1" DataContext="{Binding Collection}">
+                    <WrapPanel.Style>
+                        <Style TargetType="WrapPanel">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </WrapPanel.Style>
+                    <ctrls:Button x:Name="ExecuteCollectionButton" Style="{StaticResource HeaderIconButton}" Command="{Binding ExecuteCommand}"
+                                  ToolTip="{Binding ActionLabel}" AutomationProperties.Name="{Binding ActionLabel}">
+                        <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.GenerateFile}"/>
+                    </ctrls:Button>
+                    <ctrls:Button x:Name="CancelCollectionButton" Style="{StaticResource HeaderIconButton}" Command="{Binding CancelCommand}"
+                                  ToolTip="Cancel collection operation" AutomationProperties.Name="Cancel collection operation">
+                        <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Cancel}"/>
+                    </ctrls:Button>
+                    <ctrls:Button x:Name="SelectMatchingButton" Style="{StaticResource HeaderIconButton}" Command="{Binding SelectMatchingCommand}"
+                                  ToolTip="Select matching items" AutomationProperties.Name="Select matching items">
+                        <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.SelectAll}"/>
+                    </ctrls:Button>
+                    <ctrls:Button x:Name="ClearSelectionButton" Style="{StaticResource HeaderIconButton}" Command="{Binding ClearSelectionCommand}"
+                                  ToolTip="Clear selection" AutomationProperties.Name="Clear selection">
+                        <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.ClearCollection}"/>
+                    </ctrls:Button>
+                    <ctrls:ToggleButton x:Name="DocumentationButton" Width="28" MinWidth="0" Height="24" Padding="0"
+                                        Command="{Binding ToggleDocumentationCommand}" IsChecked="{Binding IncludeDocumentation, Mode=OneWay}"
+                                        Visibility="{Binding SupportsDocumentation, Converter={StaticResource BooleanVisibility}}"
+                                        ToolTip="Generate Scalar HTML documentation" AutomationProperties.Name="Generate Scalar HTML documentation">
+                        <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Web}"/>
+                    </ctrls:ToggleButton>
+                </WrapPanel>
+            </Grid>
+            <ContentControl x:Name="ExplorerSearchContainer" Margin="6,0,6,3" Focusable="False"
+                            HorizontalContentAlignment="Stretch">
+                <ContentControl.Style>
+                    <Style TargetType="ContentControl">
+                        <Style.Triggers>
+                            <Trigger Property="HasContent" Value="False">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ContentControl.Style>
+            </ContentControl>
             <TextBlock Text="{Binding WorkspaceNotice}" TextWrapping="Wrap" Margin="6,2">
                 <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
                     <DataTrigger Binding="{Binding WorkspaceNotice}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -77,6 +175,21 @@
                 </HierarchicalDataTemplate>
             </ctrls:TreeView.ItemTemplate>
         </ctrls:TreeView>
+        <ctrls:Popup x:Name="SolutionPicker" PlacementTarget="{Binding ElementName=SolutionButton}"
+                     Placement="Bottom" AllowsTransparency="True" StaysOpen="False"
+                     FocusOnOpen="True" PreviewKeyDown="SolutionPicker_PreviewKeyDown">
+            <Border x:Name="SolutionPickerContent" MinWidth="240" Padding="8">
+                <StackPanel>
+                    <ctrls:TextBox x:Name="SolutionSearch" HintText="Filter solutions" AutomationProperties.Name="Filter solutions"
+                                   ToolTip="Search by display name or unique name" TextChanged="SolutionSearch_TextChanged" />
+                    <TextBlock x:Name="SolutionPickerStatus" Visibility="Collapsed" Margin="4,6,4,0"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    <ctrls:ListBox x:Name="SolutionList" DisplayMemberPath="Caption" MaxHeight="320" Margin="0,4,0,0"
+                                   AutomationProperties.Name="Dataverse solutions" IsTextSearchEnabled="False"
+                                   PreviewMouseLeftButtonUp="SolutionList_PreviewMouseLeftButtonUp" />
+                </StackPanel>
+            </Border>
+        </ctrls:Popup>
         <ContentControl x:Name="CollectionHost" Grid.Row="1" Content="{Binding Collection}" ContentTemplate="{StaticResource CollectionWorkspaceTemplate}">
             <ContentControl.Style><Style TargetType="ContentControl"><Style.Triggers>
                 <DataTrigger Binding="{Binding Collection}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
