@@ -6,7 +6,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Collections.Generic;
 using System.Linq;
-using System.Globalization;
 using CommunityToolkit.Mvvm.Input;
 using System.ComponentModel;
 using System;
@@ -14,7 +13,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Data;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Threading;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.Models;
@@ -29,8 +27,6 @@ using MenuItem = XrmTools.Shell.Controls.MenuItem;
 /// </summary>
 public partial class DataverseExplorerWindowControl : UserControl
 {
-    private const string AllComponents = "All components";
-    private const string SolutionArrow = " \u25BE";
     internal IEnumerable<IExplorerCommandProvider> CommandProviders { get; set; } = [];
     internal IEnumerable<IExplorerCollectionOperation> CollectionOperations { get; set; } = [];
     private FrameworkElement? _returnFocus;
@@ -77,6 +73,7 @@ public partial class DataverseExplorerWindowControl : UserControl
     public DataverseExplorerWindowControl()
     {
         InitializeComponent();
+        SolutionPickerContent.SetBinding(WidthProperty, new Binding(nameof(ActualWidth)) { Source = SolutionButton });
         Unloaded += (_, _) => SolutionPicker.IsOpen = false;
         PreviewKeyDown += (_, e) =>
         {
@@ -112,53 +109,7 @@ public partial class DataverseExplorerWindowControl : UserControl
         SolutionList.ItemsSource = null;
     }
 
-    internal string GetSolutionToolbarCaption(string? solutionName)
-    {
-        var availableWidth = ActualWidth > 0 ? ActualWidth - 80 : 120;
-        var caption = solutionName ?? AllComponents;
-        if (Fits(caption + SolutionArrow)) return EscapeAccessKeys(caption + SolutionArrow);
-        if (!Fits("…" + SolutionArrow)) return "\u25BE";
-
-        var characters = StringInfo.ParseCombiningCharacters(caption);
-        var min = 0;
-        var max = characters.Length;
-        while (min + 1 < max)
-        {
-            var middle = (min + max) / 2;
-            if (Fits(caption.Substring(0, characters[middle]) + "…" + SolutionArrow)) min = middle;
-            else max = middle;
-        }
-        return EscapeAccessKeys(caption.Substring(0, characters[min]).TrimEnd() + "…" + SolutionArrow);
-
-        bool Fits(string value) => new FormattedText(value, CultureInfo.CurrentUICulture, FlowDirection,
-            new Typeface(FontFamily, FontStyle, FontWeight, FontStretch), FontSize,
-            Brushes.Transparent, VisualTreeHelper.GetDpi(this).PixelsPerDip).Width <= availableWidth;
-        static string EscapeAccessKeys(string value) => value.Replace("&", "&&");
-    }
-
-    private void PositionSolutionPicker()
-    {
-        // The shell owns the toolbar. Use its WPF command bounds when invoked from the toolbar.
-        var position = FindButtonEdge(Mouse.DirectlyOver as DependencyObject)
-            ?? FindButtonEdge(Keyboard.FocusedElement as DependencyObject)
-            ?? new Point(32, -26);
-        SolutionPicker.PlacementRectangle = new Rect(position, new Size(0, 0));
-
-        Point? FindButtonEdge(DependencyObject? element)
-        {
-            for (var visual = element as Visual; visual != null; visual = VisualTreeHelper.GetParent(visual) as Visual)
-            {
-                if (visual is not FrameworkElement button ||
-                    visual is not (ButtonBase or System.Windows.Controls.MenuItem)) continue;
-                if (PresentationSource.FromVisual(button) != PresentationSource.FromVisual(BrowseTree)) return null;
-                var edge = button.TranslatePoint(new Point(0, button.ActualHeight), BrowseTree);
-                // Ignore commands from other windows or overflow menus.
-                if (edge.X >= -1 && edge.X < BrowseTree.ActualWidth && edge.Y is >= -70 and <= 0)
-                    return edge;
-            }
-            return null;
-        }
-    }
+    private async void SolutionButton_Click(object sender, RoutedEventArgs e) => await ToggleSolutionPickerAsync();
 
     internal async Task ToggleSolutionPickerAsync()
     {
@@ -168,7 +119,6 @@ public partial class DataverseExplorerWindowControl : UserControl
             return;
         }
         if (DataContext is not DataverseExplorerViewModel { CanPickSolution: true }) return;
-        PositionSolutionPicker();
         SolutionSearch.Clear();
         SetSolutionStatus(_solutions == null ? "Loading solutions..." : null);
         PopulateSolutionChoices();
@@ -204,7 +154,7 @@ public partial class DataverseExplorerWindowControl : UserControl
     private void PopulateSolutionChoices()
     {
         var selected = (DataContext as DataverseExplorerViewModel)?.Solution;
-        var choices = new List<SolutionChoice> { new(AllComponents, null) };
+        var choices = new List<SolutionChoice> { new(DataverseExplorerViewModel.AllComponents, null) };
         if (_solutions != null) choices.AddRange(_solutions.Select(solution => new SolutionChoice(SolutionLabel(solution), solution)));
         _solutionChoices = new ListCollectionView(choices) { Filter = MatchesSolutionQuery };
         SolutionList.ItemsSource = _solutionChoices;
@@ -258,7 +208,7 @@ public partial class DataverseExplorerWindowControl : UserControl
         var input = SolutionSearch.Text.Trim();
         if ((SolutionList.IsKeyboardFocusWithin || input.Length == 0) && SolutionList.SelectedItem is SolutionChoice selected)
             await ApplySolutionAsync(selected.Solution);
-        else if (input.Equals(AllComponents, StringComparison.OrdinalIgnoreCase))
+        else if (input.Equals(DataverseExplorerViewModel.AllComponents, StringComparison.OrdinalIgnoreCase))
             await ApplySolutionAsync(null);
         else if (_solutions != null && input.Length != 0)
         {

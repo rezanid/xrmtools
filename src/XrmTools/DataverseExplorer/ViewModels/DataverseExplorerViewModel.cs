@@ -22,6 +22,7 @@ using XrmTools.UI;
 
 internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
 {
+    internal const string AllComponents = "All components";
     private readonly IReadOnlyList<IExplorerCategoryProvider> _categories;
     private readonly ILogger _logger;
     private CancellationTokenSource _session = new();
@@ -44,7 +45,13 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
 
     public ExplorerCollectionSession? Collection { get => _collection; private set => SetProperty(ref _collection, value); }
     public string WorkspaceNotice { get => _workspaceNotice; private set => SetProperty(ref _workspaceNotice, value); }
-    public ExplorerSolution? Solution { get => _solution; private set => SetProperty(ref _solution, value); }
+    public ExplorerSolution? Solution
+    {
+        get => _solution;
+        private set { if (SetProperty(ref _solution, value)) OnPropertyChanged(nameof(SolutionCaption)); }
+    }
+
+    public string SolutionCaption => Solution?.FriendlyName ?? AllComponents;
     public bool CanPickSolution => !_disposed && !IsLoading && !_isChangingSolution && _data != null &&
         _environmentUrl != null && Collection == null;
 
@@ -176,7 +183,7 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         _getEnvironmentUrl = getEnvironmentUrl;
         _data = data;
         VisibleRoots = new ListCollectionView(RootNodes) { Filter = item => ((ExplorerNodeBase)item).IsVisible };
-        RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        RefreshCommand = new AsyncRelayCommand(RefreshWorkspaceAsync);
         CollapseAllCommand = new RelayCommand(CollapseAll);
         NodeExpandedCommand = new AsyncRelayCommand<ExplorerNodeBase>(LoadNodeAsync, AsyncRelayCommandOptions.AllowConcurrentExecutions);
         DataverseEnvironmentProvider.EnvironmentChanged += OnEnvironmentChanged;

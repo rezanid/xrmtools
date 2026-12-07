@@ -71,16 +71,27 @@ public sealed class ExplorerTests
     });
 
     [Fact]
-    public void SolutionToolbarCaptionShortensWithPaneWidth() => OnSta(() =>
+    public void SolutionButtonFillsHeaderAndAnchorsTheFlyout() => OnSta(() =>
     {
-        const string solutionName = "Research & Development Solution With a Long Display Name";
-        var view = new DataverseExplorerWindowControl();
-        view.Arrange(new System.Windows.Rect(0, 0, 180, 400));
-        var compact = view.GetSolutionToolbarCaption(solutionName);
-        Assert.EndsWith("… ▾", compact);
-        Assert.True(compact.Length < solutionName.Length);
-        view.Arrange(new System.Windows.Rect(0, 0, 900, 400));
-        Assert.Equal("Research && Development Solution With a Long Display Name ▾", view.GetSolutionToolbarCaption(solutionName));
+        using var vm = new DataverseExplorerViewModel([], Mock.Of<ILogger>());
+        var view = new DataverseExplorerWindowControl { DataContext = vm };
+        var header = Assert.IsType<System.Windows.Controls.Grid>(view.FindName("ExplorerHeader"));
+        var button = Assert.IsType<XrmTools.Shell.Controls.Button>(view.FindName("SolutionButton"));
+        var refresh = Assert.IsType<XrmTools.Shell.Controls.Button>(view.FindName("RefreshButton"));
+        var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(view.FindName("SolutionPicker"));
+        var search = Assert.IsType<System.Windows.Controls.ContentControl>(view.FindName("ExplorerSearchContainer"));
+        Assert.Equal(System.Windows.Visibility.Collapsed, search.Visibility);
+        search.Content = new System.Windows.Controls.Border { Height = 24 };
+        Assert.Same(button, picker.PlacementTarget);
+        Assert.Equal(System.Windows.Controls.Primitives.PlacementMode.Bottom, picker.Placement);
+        foreach (var width in new[] { 180d, 900d })
+        {
+            view.Measure(new System.Windows.Size(width, 400));
+            view.Arrange(new System.Windows.Rect(0, 0, width, 400));
+            Assert.Equal(header.ActualWidth - refresh.ActualWidth - refresh.Margin.Right, button.ActualWidth, 1);
+            Assert.True(search.TranslatePoint(new System.Windows.Point(), view).Y >=
+                header.TranslatePoint(new System.Windows.Point(0, header.ActualHeight), view).Y);
+        }
     });
 
     [Fact]

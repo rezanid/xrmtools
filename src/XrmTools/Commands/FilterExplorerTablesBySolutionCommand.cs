@@ -15,7 +15,7 @@ internal sealed class FilterExplorerTablesBySolutionCommand : BaseCommand<Filter
         var explorer = DataverseExplorerWindow.Current;
         Command.Visible = explorer?.Collection == null;
         Command.Enabled = explorer?.CanPickSolution == true;
-        Command.Text = explorer?.SolutionCaption ?? "All components \u25BE";
+        Command.Text = explorer == null ? "Filter by solution" : explorer.SolutionCaption.Replace("&", "&&");
     }
 
     protected override async Task ExecuteAsync(OleMenuCmdEventArgs e)
