@@ -29,6 +29,7 @@ using XrmTools.Environments;
 using XrmTools.Helpers;
 using XrmTools.Logging;
 using XrmTools.Logging.Compatibility;
+using XrmTools.OData;
 using XrmTools.Options;
 using XrmTools.Settings;
 using XrmTools.UI.InfoBars;
@@ -55,6 +56,9 @@ using Task = System.Threading.Tasks.Task;
 [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
 [Guid(PackageGuids.XrmToolsPackageIdString)]
 [ProvideAutoLoad(UIContextGuids80.SolutionExists, PackageAutoLoadFlags.BackgroundLoad)]
+[ProvideAutoLoad(ODataContentType.ActiveEditorContext, PackageAutoLoadFlags.BackgroundLoad)]
+[ProvideUIContextRule(ODataContentType.ActiveEditorContext, "OData editor", "OData",
+    new[] { "OData" }, new[] { "ActiveEditorContentType:" + ODataContentType.Name })]
 [ProvideCodeGenerator(typeof(EntityCodeGenerator), EntityCodeGenerator.Name, EntityCodeGenerator.Description, true, ProjectSystem = ProvideCodeGeneratorAttribute.CSharpProjectGuid, RegisterCodeBase = true)]
 [ProvideCodeGeneratorExtension(EntityCodeGenerator.Name, ".entity.yaml")]
 [ProvideCodeGenerator(typeof(PluginCodeGenerator), PluginCodeGenerator.Name, PluginCodeGenerator.Description, true, ProjectSystem = ProvideCodeGeneratorAttribute.CSharpProjectGuid, RegisterCodeBase = true)]
@@ -261,6 +265,8 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         await ToggleExplorerCollectionDocumentationCommand.InitializeAsync(this);
         await ExecuteODataRequestCommand.InitializeAsync(this);
         await ExecuteODataDocumentCommand.InitializeAsync(this);
+        await CopyODataRelativeUrlCommand.InitializeAsync(this);
+        await CopyODataAbsoluteUrlCommand.InitializeAsync(this);
 
         VS.Events.SolutionEvents.OnAfterOpenSolution += (solution) => OnAfterOpenSolution(solution, cancellationToken);
         VS.Events.SolutionEvents.OnAfterCloseSolution += () => OnAfterCloseSolution(cancellationToken);

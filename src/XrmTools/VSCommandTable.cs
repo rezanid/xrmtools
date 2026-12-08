@@ -108,6 +108,8 @@ namespace XrmTools
         public const int FilterExplorerTablesBySolutionCmdId = 0x2027;
         public const int ExecuteODataRequestCmdId = 0x2030;
         public const int ExecuteODataDocumentCmdId = 0x2031;
+        public const int CopyODataRelativeUrlCmdId = 0x2032;
+        public const int CopyODataAbsoluteUrlCmdId = 0x2033;
         public const int DataverseExplorerToolbar = 0x2020;
         public const int DataverseExplorerToolbarGroup = 0x2021;
     }

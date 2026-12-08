@@ -5,26 +5,14 @@ using System;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.RegularExpressions;
 
 internal static class ODataRequestBuilder
 {
     public static HttpRequestMessage Build(ODataRequest request, Uri serviceRoot, string? token = null)
     {
-        if (serviceRoot.Scheme != Uri.UriSchemeHttps) throw new InvalidOperationException("The environment must use HTTPS.");
-        // A leading slash is relative to the Dataverse Web API root, not the host root.
-        Uri target;
-        if (request.Target.StartsWith("//", StringComparison.Ordinal) || request.Target.Contains("\\"))
-            throw new FormatException("Network-path URLs and backslashes are not supported.");
-        var encodedTarget = EncodeQuery(request.Target);
-        if (encodedTarget.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)) target = new Uri(new Uri(serviceRoot.GetLeftPart(UriPartial.Authority)), encodedTarget);
-        else if (encodedTarget.StartsWith("/", StringComparison.Ordinal)) target = new Uri(serviceRoot, encodedTarget.TrimStart('/'));
-        else if (!Uri.TryCreate(encodedTarget, UriKind.Absolute, out target!)) target = new Uri(serviceRoot, encodedTarget);
-        if (!string.Equals(target.Scheme, serviceRoot.Scheme, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(target.Host, serviceRoot.Host, StringComparison.OrdinalIgnoreCase) || target.Port != serviceRoot.Port ||
-            target.UserInfo.Length != 0 || target.Fragment.Length != 0 ||
-            !target.AbsolutePath.StartsWith(serviceRoot.AbsolutePath, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Requests must target the selected environment's Web API root.");
-
+        ValidateTarget(request.Target);
+        Uri target = ResolveUri(EncodeQuery(request.Target), serviceRoot);
         var message = new HttpRequestMessage(new HttpMethod(request.Method), target);
         try
         {
@@ -52,6 +40,52 @@ internal static class ODataRequestBuilder
             return message;
         }
         catch { message.Dispose(); throw; }
+    }
+
+    internal static string FormatUrlForCopy(string target, bool absolute, Uri? serviceRoot)
+    {
+        target = target.Trim();
+        if (target.Length == 0) throw new FormatException("The request URL is empty.");
+        ValidateTarget(target);
+        string encoded = EncodeQuery(Regex.Replace(target, @"\s", match => Uri.EscapeDataString(match.Value)));
+
+        if (!encoded.StartsWith("/", StringComparison.Ordinal) && Uri.TryCreate(encoded, UriKind.Absolute, out var url))
+        {
+            if (url.Scheme != Uri.UriSchemeHttps || url.UserInfo.Length != 0 || url.Fragment.Length != 0)
+                throw new FormatException("Use an HTTPS request URL without credentials or a fragment.");
+            return absolute ? url.AbsoluteUri : url.PathAndQuery;
+        }
+
+        if (!absolute) return encoded;
+        if (serviceRoot == null)
+            throw new InvalidOperationException("Select an Xrm Tools environment to copy the absolute URL.");
+        return ResolveUri(encoded, serviceRoot).AbsoluteUri;
+    }
+
+    private static void ValidateTarget(string target)
+    {
+        if (target.StartsWith("//", StringComparison.Ordinal) || target.Contains("\\"))
+            throw new FormatException("Network-path URLs and backslashes are not supported.");
+    }
+
+    private static Uri ResolveUri(string encodedTarget, Uri serviceRoot)
+    {
+        if (serviceRoot.Scheme != Uri.UriSchemeHttps) throw new InvalidOperationException("The environment must use HTTPS.");
+        // A leading slash is relative to the Dataverse Web API root, except for explicit /api/ paths.
+        Uri target;
+        if (encodedTarget.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+            target = new Uri(new Uri(serviceRoot.GetLeftPart(UriPartial.Authority)), encodedTarget);
+        else if (encodedTarget.StartsWith("/", StringComparison.Ordinal))
+            target = new Uri(serviceRoot, encodedTarget.TrimStart('/'));
+        else if (!Uri.TryCreate(encodedTarget, UriKind.Absolute, out target!))
+            target = new Uri(serviceRoot, encodedTarget);
+
+        if (!string.Equals(target.Scheme, serviceRoot.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(target.Host, serviceRoot.Host, StringComparison.OrdinalIgnoreCase) || target.Port != serviceRoot.Port ||
+            target.UserInfo.Length != 0 || target.Fragment.Length != 0 ||
+            !target.AbsolutePath.StartsWith(serviceRoot.AbsolutePath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Requests must target the selected environment's Web API root.");
+        return target;
     }
 
     // Uri escapes spaces and Unicode in paths, but leaves query characters such as +

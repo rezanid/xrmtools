@@ -475,6 +475,25 @@
           <LocCanonicalName>.XrmTools.ExecuteODataDocument</LocCanonicalName>
         </Strings>
       </Button>
+      <!-- The native editor places Copy at 0x0300 and Paste at 0x0500 in this group. -->
+      <Button guid="XrmToolsCmdSetId" id="CopyODataRelativeUrlCmdId" priority="0x0301" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_CODEWIN_TEXTEDIT" />
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>Copy relative URL</ButtonText>
+          <CanonicalName>.XrmTools.CopyODataRelativeUrl</CanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="XrmToolsCmdSetId" id="CopyODataAbsoluteUrlCmdId" priority="0x0302" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_CODEWIN_TEXTEDIT" />
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>Copy absolute URL</ButtonText>
+          <CanonicalName>.XrmTools.CopyODataAbsoluteUrl</CanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -595,6 +614,8 @@
       <IDSymbol name="ToggleExplorerCollectionDocumentationCmdId" value="0x2026"/>
       <IDSymbol name="ExecuteODataRequestCmdId" value="0x2030" />
       <IDSymbol name="ExecuteODataDocumentCmdId" value="0x2031" />
+      <IDSymbol name="CopyODataRelativeUrlCmdId" value="0x2032" />
+      <IDSymbol name="CopyODataAbsoluteUrlCmdId" value="0x2033" />
 
     </GuidSymbol>
   </Symbols> 

@@ -30,6 +30,39 @@ public class ODataDocumentTests
     }
 
     [Fact]
+    public void CopiesMultilineUrlWithoutChangingFilterValues()
+    {
+        const string text = """
+            @company = Contoso & Sons
+            GET /accounts
+              ?$select=name
+              &$filter=name eq '{{company}}'
+              &$top=1
+            """;
+        var document = ODataDocument.Parse(text);
+        string target = document.ResolveTarget(Assert.Single(document.Requests), _ => null, _ => { },
+            TestContext.Current.CancellationToken);
+        const string expected = "/accounts?$select=name&$filter=name%20eq%20'Contoso%20%26%20Sons'&$top=1";
+
+        Assert.Equal(expected, ODataRequestBuilder.FormatUrlForCopy(target, absolute: false, serviceRoot: null));
+        Assert.Equal(Root.AbsoluteUri.TrimEnd('/') + expected,
+            ODataRequestBuilder.FormatUrlForCopy(target, absolute: true, serviceRoot: Root));
+    }
+
+    [Fact]
+    public void CopiesExplicitUrlsWithoutDuplicatingTheWebApiPath()
+    {
+        const string path = "/api/data/v9.2/accounts?$filter=name%20eq%20'A%20B'";
+        string absolute = Root.GetLeftPart(UriPartial.Authority) + path;
+
+        Assert.Equal(path, ODataRequestBuilder.FormatUrlForCopy(absolute, absolute: false, serviceRoot: null));
+        Assert.Equal(absolute, ODataRequestBuilder.FormatUrlForCopy(path, absolute: true, serviceRoot: Root));
+        Assert.Equal(absolute, ODataRequestBuilder.FormatUrlForCopy(absolute, absolute: true, serviceRoot: null));
+        Assert.Throws<InvalidOperationException>(() =>
+            ODataRequestBuilder.FormatUrlForCopy("/accounts", absolute: true, serviceRoot: null));
+    }
+
+    [Fact]
     public void PreservesSlashPrefixInAnExplicitNonJsonBody()
     {
         var document = ODataDocument.Parse("POST /accounts\nContent-Type: text/plain\n\n// literal");
