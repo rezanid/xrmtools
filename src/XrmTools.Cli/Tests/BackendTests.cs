@@ -226,9 +226,12 @@ public sealed class BackendTests
             Assert.Equal(Fakes.Profile.OrganizationUrl.Host, request.RequestUri!.Host);
             Assert.Equal(DataverseWebApi.ApiRoot + "EntityDefinitions(LogicalName='account')", request.RequestUri.AbsolutePath);
             Assert.Contains("$expand=Attributes(", request.RequestUri.Query);
+            Assert.Contains("AttributeOf", request.RequestUri.Query);
             Assert.Contains("ManyToOneRelationships(", request.RequestUri.Query);
             Assert.Contains("OneToManyRelationships(", request.RequestUri.Query);
             Assert.Contains("ManyToManyRelationships(", request.RequestUri.Query);
+            Assert.Contains("ReferencingEntityNavigationPropertyName", request.RequestUri.Query);
+            Assert.Contains("Entity2NavigationPropertyName", request.RequestUri.Query);
             Assert.Contains("Keys(", request.RequestUri.Query);
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -240,15 +243,18 @@ public sealed class BackendTests
                         { "LogicalName": "accountid", "AttributeType": "Uniqueidentifier", "IsPrimaryId": true,
                           "IsCustomAttribute": false, "ModifiedOn": "2026-01-02T03:04:05Z",
                           "DisplayName": { "UserLocalizedLabel": { "Label": "Account ID" } },
-                          "Description": { "LocalizedLabels": [{ "Label": " " }, { "Label": "Unique account ID" }] } }
+                          "Description": { "LocalizedLabels": [{ "Label": " " }, { "Label": "Unique account ID" }] } },
+                        { "LogicalName": "parentaccountidname", "AttributeType": "String", "AttributeOf": "parentaccountid" }
                       ],
                       "ManyToOneRelationships": [
-                        { "SchemaName": "z_owner", "ReferencedEntity": "systemuser", "ReferencingAttribute": "ownerid" },
+                        { "SchemaName": "z_owner", "ReferencedEntity": "systemuser", "ReferencingAttribute": "ownerid",
+                          "ReferencedEntityNavigationPropertyName": "user_accounts", "ReferencingEntityNavigationPropertyName": "owninguser" },
                         { "SchemaName": "A_parent" }
                       ],
                       "OneToManyRelationships": [{ "SchemaName": "z_contacts", "ReferencingEntity": "contact" }],
                       "ManyToManyRelationships": [{ "SchemaName": "account_tags", "Entity1LogicalName": "account",
-                        "Entity2LogicalName": "tag", "IntersectEntityName": "account_tag" }],
+                        "Entity2LogicalName": "tag", "IntersectEntityName": "account_tag",
+                        "Entity1NavigationPropertyName": "account_tags", "Entity2NavigationPropertyName": "tag_accounts" }],
                       "Keys": [{ "LogicalName": "account_key", "SchemaName": "Account_Key", "KeyAttributes": ["name"] }]
                     }
                     """, Encoding.UTF8, "application/json")
@@ -275,11 +281,20 @@ public sealed class BackendTests
             Assert.Equal("name", column.DisplayName);
             Assert.Equal("String", column.ColumnType);
             Assert.True(column.IsPrimaryName);
+            Assert.Null(column.AttributeOf);
+        }, column =>
+        {
+            Assert.Equal("parentaccountidname", column.LogicalName);
+            Assert.Equal("parentaccountid", column.AttributeOf);
         });
         Assert.Equal(["A_parent", "z_owner", "z_contacts", "account_tags"], metadata.Relations.Select(relation => relation.SchemaName));
         Assert.Equal("ownerid", metadata.Relations[1].ReferencingAttribute);
+        Assert.Equal("user_accounts", metadata.Relations[1].ReferencedNavigationProperty);
+        Assert.Equal("owninguser", metadata.Relations[1].ReferencingNavigationProperty);
         Assert.Equal(ExplorerRelationKind.ManyToMany, metadata.Relations[3].Kind);
         Assert.Equal("account_tag", metadata.Relations[3].IntersectEntityName);
+        Assert.Equal("account_tags", metadata.Relations[3].ReferencedNavigationProperty);
+        Assert.Equal("tag_accounts", metadata.Relations[3].ReferencingNavigationProperty);
         Assert.Equal("name", Assert.Single(Assert.IsType<string[]>(Assert.Single(metadata.Keys).KeyAttributes)));
     }
 

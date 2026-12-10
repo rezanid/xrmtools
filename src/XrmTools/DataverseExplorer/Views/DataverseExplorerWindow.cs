@@ -168,7 +168,7 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             if (_viewModel.Collection is { } collection) collection.ApplySearch(string.Empty, MatchCaseOption.Value, null);
-            else await _viewModel.ApplySearchAsync(string.Empty, MatchCaseOption.Value, null);
+            else await ((DataverseExplorerWindowControl)Content).ClearBrowseSearchAsync(MatchCaseOption.Value);
         });
     }
 
@@ -354,9 +354,14 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
             return 0;
         }
 
-        var (searchText, updatedWithin) = ExplorerSearch.Parse(searchQuery);
-        if (_viewModel.Collection is { } collection) return collection.ApplySearch(searchText, MatchCaseOption.Value, updatedWithin);
-        return await _viewModel.ApplySearchAsync(searchText, MatchCaseOption.Value, updatedWithin);
+        if (_viewModel.Collection is { } collection)
+        {
+            var (searchText, updatedWithin) = ExplorerSearch.Parse(searchQuery);
+            return collection.ApplySearch(searchText, MatchCaseOption.Value, updatedWithin);
+        }
+        return string.IsNullOrWhiteSpace(searchQuery)
+            ? await ((DataverseExplorerWindowControl)Content).ClearBrowseSearchAsync(MatchCaseOption.Value)
+            : await _viewModel.ApplySearchAsync(searchQuery, MatchCaseOption.Value, null);
     }
 
     private void OnWorkspaceChanged(object? sender, PropertyChangedEventArgs e)

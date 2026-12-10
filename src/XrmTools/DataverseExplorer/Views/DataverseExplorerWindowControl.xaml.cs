@@ -13,12 +13,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.ViewModels;
 using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
+using XrmTools.OData;
 using ContextMenu = XrmTools.Shell.Controls.ContextMenu;
 using MenuItem = XrmTools.Shell.Controls.MenuItem;
 
@@ -34,8 +36,54 @@ public partial class DataverseExplorerWindowControl : UserControl
     private bool _loadingSolutions;
     private ListCollectionView? _solutionChoices;
     private int _solutionListVersion;
+    private (FrameworkElement Header, ExplorerNodeBase Node, Point Start)? _browseDrag;
+    private bool _restoringBrowseSelection;
     internal ILogger? Logger { get; set; }
     internal event System.Action? FocusSearchRequested;
+
+    private void BrowseHeader_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _browseDrag = null;
+        if (e.ClickCount == 1 && sender is FrameworkElement { DataContext: ExplorerNodeBase node } header &&
+            node is TableNode or TableColumnNode or TableRelationshipNode { ODataRelationship: not null } or
+                TableKeyNode { ODataKeyColumns.Length: > 0 })
+            _browseDrag = (header, node, e.GetPosition(BrowseTree));
+    }
+
+    private void BrowseTree_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e) => _browseDrag = null;
+
+    private void BrowseTree_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            _browseDrag = null;
+            return;
+        }
+        if (_browseDrag is not { } drag) return;
+        var current = e.GetPosition(BrowseTree);
+        if (Math.Abs(current.X - drag.Start.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(current.Y - drag.Start.Y) < SystemParameters.MinimumVerticalDragDistance)
+            return;
+
+        _browseDrag = null;
+        if (drag.Node.SessionToken.IsCancellationRequested || !ReferenceEquals(drag.Header.DataContext, drag.Node)) return;
+        var item = drag.Node switch
+        {
+            TableNode { EntitySetName: { Length: > 0 } set } => new ExplorerODataDragItem(set, null),
+            TableColumnNode { LogicalName.Length: > 0, Parent.Parent: TableNode { EntitySetName: { Length: > 0 } set } } column
+                => new ExplorerODataDragItem(set, column.LogicalName),
+            TableRelationshipNode { ODataRelationship: { } relationship,
+                Parent.Parent: TableNode { EntitySetName: { Length: > 0 } set } }
+                => new ExplorerODataDragItem(set, null, relationship),
+            TableKeyNode { ODataKeyColumns: { Length: > 0 } keys,
+                Parent.Parent: TableNode { EntitySetName: { Length: > 0 } set } }
+                => new ExplorerODataDragItem(set, null, KeyColumns: keys),
+            _ => null
+        };
+        if (item is null) return;
+        e.Handled = true;
+        DragDrop.DoDragDrop(drag.Header, item.CreateDataObject(), DragDropEffects.Copy);
+    }
 
     private void TreeViewItem_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
@@ -256,10 +304,68 @@ public partial class DataverseExplorerWindowControl : UserControl
 
     private void TreeView_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (DataContext is DataverseExplorerViewModel viewModel)
+        if (!_restoringBrowseSelection && DataContext is DataverseExplorerViewModel viewModel)
         {
             viewModel.SelectedNode = e.NewValue as ExplorerNodeBase;
         }
+    }
+
+    internal async Task<uint> ClearBrowseSearchAsync(bool matchCase)
+    {
+        if (DataContext is not DataverseExplorerViewModel viewModel) return 0;
+        if (BrowseTree.SelectedItem is not ExplorerNodeBase selected)
+            return await viewModel.ApplySearchAsync(string.Empty, matchCase, null);
+
+        // Refreshing filtered views resets item containers and can temporarily change the tree selection.
+        _restoringBrowseSelection = true;
+        try
+        {
+            var count = await viewModel.ApplySearchAsync(string.Empty, matchCase, null);
+            var path = new Stack<ExplorerNodeBase>();
+            for (var node = selected; node != null; node = node.Parent)
+                path.Push(node);
+
+            ItemsControl owner = BrowseTree;
+            while (path.Count > 0)
+            {
+                var node = path.Pop();
+                BrowseTree.UpdateLayout();
+                if (owner.ItemContainerGenerator.ContainerFromItem(node) is not XrmTools.Shell.Controls.TreeViewItem item)
+                {
+                    var index = owner.Items.IndexOf(node);
+                    if (index < 0 || FindItemsPanel(owner, owner) is not { } panel) break;
+                    panel.BringIndexIntoViewPublic(index);
+                    BrowseTree.UpdateLayout();
+                    if (owner.ItemContainerGenerator.ContainerFromItem(node) is not XrmTools.Shell.Controls.TreeViewItem realizedItem) break;
+                    item = realizedItem;
+                }
+
+                if (path.Count > 0) item.SetCurrentValue(TreeViewItem.IsExpandedProperty, true);
+                else
+                {
+                    item.SetCurrentValue(TreeViewItem.IsSelectedProperty, true);
+                    item.BringIntoView(new Rect(0, 0, 1, Math.Max(1, item.HeaderHeight)));
+                }
+                owner = item;
+            }
+            return count;
+        }
+        finally
+        {
+            _restoringBrowseSelection = false;
+            viewModel.SelectedNode = BrowseTree.SelectedItem as ExplorerNodeBase;
+        }
+    }
+
+    private static VirtualizingPanel? FindItemsPanel(DependencyObject visual, ItemsControl owner)
+    {
+        if (visual is Panel { IsItemsHost: true } panel)
+            return ItemsControl.GetItemsOwner(panel) == owner ? panel as VirtualizingPanel : null;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(visual); index++)
+        {
+            if (FindItemsPanel(VisualTreeHelper.GetChild(visual, index), owner) is { } found) return found;
+        }
+        return null;
     }
 }
 

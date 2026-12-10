@@ -14,10 +14,10 @@ internal static class ExplorerTableMetadataReader
     private const string Forms = "systemforms?$select=formid,name,description,type,formactivationstate,formpresentation,isdefault,publishedon,uniquename&$filter=objecttypecode eq ";
     private const string Views = "savedqueries?$select=savedqueryid,name,description,querytype,isquickfindquery,isdefault,modifiedon&$filter=returnedtypecode eq ";
     private const string Expansion =
-        "Attributes($select=LogicalName,SchemaName,AttributeType,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn)," +
-        "ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute)," +
-        "OneToManyRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute)," +
-        "ManyToManyRelationships($select=SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName)," +
+        "Attributes($select=LogicalName,SchemaName,AttributeType,AttributeOf,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn)," +
+        "ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName)," +
+        "OneToManyRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName)," +
+        "ManyToManyRelationships($select=SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1NavigationPropertyName,Entity2NavigationPropertyName)," +
         "Keys($select=LogicalName,SchemaName,EntityLogicalName,KeyAttributes)";
 
     public static async Task<ExplorerTableChildren> ReadChildrenAsync(BackendConnections connections, EnvironmentProfile profile,
@@ -149,13 +149,14 @@ internal static class ExplorerTableMetadataReader
             return new ExplorerColumn(column.LogicalName, column.SchemaName,
                 DisplayName(column.DisplayName, column.LogicalName ?? "Column"),
                 LabelText(column.Description), column.AttributeTypeName?.Value ?? column.AttributeType ?? "Boolean",
-                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn);
+                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn, column.AttributeOf);
         }).OrderBy(column => column.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
 
         var relations = (metadata.ManyToOneRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.ManyToOne))
             .Concat((metadata.OneToManyRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.OneToMany)))
             .Concat((metadata.ManyToManyRelationships ?? []).Select(relation => new ExplorerRelation(ExplorerRelationKind.ManyToMany,
-                relation.SchemaName, relation.Entity1LogicalName, null, relation.Entity2LogicalName, null, relation.IntersectEntityName)))
+                relation.SchemaName, relation.Entity1LogicalName, null, relation.Entity2LogicalName, null, relation.IntersectEntityName,
+                relation.Entity1NavigationPropertyName, relation.Entity2NavigationPropertyName)))
             .OrderBy(relation => relation.Kind).ThenBy(relation => relation.SchemaName ?? "", StringComparer.OrdinalIgnoreCase).ToArray();
 
         var keys = (metadata.Keys ?? []).OrderBy(key => key.LogicalName ?? "", StringComparer.OrdinalIgnoreCase)
@@ -166,7 +167,8 @@ internal static class ExplorerTableMetadataReader
 
     private static ExplorerRelation ToRelation(Relationship relation, ExplorerRelationKind kind) =>
         new(kind, relation.SchemaName, relation.ReferencedEntity, relation.ReferencedAttribute,
-            relation.ReferencingEntity, relation.ReferencingAttribute, null);
+            relation.ReferencingEntity, relation.ReferencingAttribute, null,
+            relation.ReferencedEntityNavigationPropertyName, relation.ReferencingEntityNavigationPropertyName);
 
     private static string LabelText(Label? label) => label?.UserLocalizedLabel?.Label ??
         label?.LocalizedLabels?.FirstOrDefault(localized => !string.IsNullOrWhiteSpace(localized.Label))?.Label ?? "";
@@ -192,14 +194,16 @@ internal static class ExplorerTableMetadataReader
     internal sealed record TableMetadata(Column[]? Attributes, Relationship[]? ManyToOneRelationships,
         Relationship[]? OneToManyRelationships, ManyToManyRelationship[]? ManyToManyRelationships, Key[]? Keys);
     internal sealed record Column(string? LogicalName, string? SchemaName, string? AttributeType, TypeName? AttributeTypeName,
-        Label? DisplayName, Label? Description, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustomAttribute, DateTime? ModifiedOn);
+        Label? DisplayName, Label? Description, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustomAttribute,
+        DateTime? ModifiedOn, string? AttributeOf);
     internal sealed record TypeName(string? Value);
     internal sealed record Label(LocalizedLabel? UserLocalizedLabel, LocalizedLabel[]? LocalizedLabels);
     internal sealed record LocalizedLabel(string? Label);
     internal sealed record Relationship(string? SchemaName, string? ReferencedEntity, string? ReferencedAttribute,
-        string? ReferencingEntity, string? ReferencingAttribute);
+        string? ReferencingEntity, string? ReferencingAttribute, string? ReferencedEntityNavigationPropertyName,
+        string? ReferencingEntityNavigationPropertyName);
     internal sealed record ManyToManyRelationship(string? SchemaName, string? Entity1LogicalName, string? Entity2LogicalName,
-        string? IntersectEntityName);
+        string? IntersectEntityName, string? Entity1NavigationPropertyName, string? Entity2NavigationPropertyName);
     internal sealed record Key(string? LogicalName, string? SchemaName, Label? DisplayName, string[]? KeyAttributes);
 }
 

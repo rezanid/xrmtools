@@ -69,6 +69,7 @@
     <Compile Include="OData\ODataRunClient.cs" />
     <Compile Include="OData\ODataRemoteExecution.cs" />
     <Compile Include="OData\ODataExecutionCommands.cs" />
+    <Compile Include="OData\ODataExplorerDropHandler.cs" />
     <Compile Include="OData\ODataCompletionMiddleLayer.cs" />
     <Compile Include="OData\ODataEnvironmentFile.cs" />
     <Compile Include="OData\ODataExecutionCoordinator.cs" />
@@ -115,6 +116,7 @@
     <Compile Include="Analyzers\CSharpXrmMetaParser.cs" />
     <Compile Include="OData\ODataEditor.cs" />
     <Compile Include="OData\ODataCommentCommands.cs" />
+    <Compile Include="OData\ODataSmartIndent.cs" />
     <Compile Include="Commands\ShowPluginTraceExplorerCommand.cs" />
     <Compile Include="PluginTrace\TraceExplorerService.cs" />
     <Compile Include="PluginTrace\TraceDefinitionNavigator.cs" />

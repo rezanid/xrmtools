@@ -9,6 +9,64 @@ namespace XrmTools.Cli.Tests;
 
 public sealed partial class ODataLanguageServerTests
 {
+    [Fact]
+    public async Task ExplorerDropReturnsAnEditUsingTheSelectedEnvironmentMetadata()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var (client, server) = FullDuplexStream.CreatePair();
+        using var clientStream = client;
+        using var serverStream = server;
+        var schema = await DataverseODataSchemaTests.ReadSchemaAsync("accounts");
+        var running = ODataLanguageServer.RunAsync(server, server, token, (_, _) => Task.FromResult(schema));
+        const string organization = "https://dev.example.invalid";
+        const string uri = "file:///drop.odata";
+        const string target = "/accounts?$select=name";
+        await CallAsync("initialize", new { });
+        await SendAsync(client, new { jsonrpc = "2.0", method = "xrmtools/odata/setEnvironment",
+            @params = new { name = "dev", organizationUrl = organization } }, token);
+        await SendAsync(client, new { jsonrpc = "2.0", method = "textDocument/didOpen",
+            @params = new { textDocument = new { uri, version = 1, text = "GET " + target + MetadataReadyProbe } } }, token);
+        await WaitForMetadataAsync(client, uri, token);
+
+        var drop = new ODataExplorerDrop(target, target.Length, "accounts", "accountnumber", organization);
+        var edit = Assert.Single((await CallAsync("xrmtools/odata/explorerDrop", drop)).EnumerateArray());
+        Assert.Equal(target.Length, edit.GetProperty("offset").GetInt32());
+        Assert.Equal(",accountnumber", edit.GetProperty("text").GetString());
+        var bare = drop with { Target = "accounts", Offset = 4, Column = "name" };
+        var select = Assert.Single((await CallAsync("xrmtools/odata/explorerDrop", bare)).EnumerateArray());
+        Assert.Equal(bare.Target.Length, select.GetProperty("offset").GetInt32());
+        Assert.Equal("?$select=name", select.GetProperty("text").GetString());
+        var key = Assert.Single((await CallAsync("xrmtools/odata/explorerDrop",
+            bare with { Column = null, KeyColumns = ["accountnumber"] })).EnumerateArray());
+        Assert.Equal(bare.Target.Length, key.GetProperty("offset").GetInt32());
+        Assert.Equal("(accountnumber='{{accountnumber}}')", key.GetProperty("text").GetString());
+        var navigation = drop with
+        {
+            Target = "/accounts({{accountId}})", Offset = 5, Column = null,
+            Relationship = new("ownerid", null, null), Navigate = true
+        };
+        var path = Assert.Single((await CallAsync("xrmtools/odata/explorerDrop", navigation)).EnumerateArray());
+        Assert.Equal(navigation.Target.Length, path.GetProperty("offset").GetInt32());
+        Assert.Equal("/ownerid", path.GetProperty("text").GetString());
+        Assert.Empty((await CallAsync("xrmtools/odata/explorerDrop", drop with
+        {
+            OrganizationUrl = "https://other.example.invalid"
+        })).EnumerateArray());
+        await CallAsync("shutdown", null);
+        await SendAsync(client, new { jsonrpc = "2.0", method = "exit" }, token);
+        await running.WaitAsync(token);
+
+        async Task<JsonElement> CallAsync(string method, object? parameters)
+        {
+            await SendAsync(client, new { jsonrpc = "2.0", id = 1, method, @params = parameters }, token);
+            var reply = await ReceiveAsync(client, token);
+            Assert.False(reply.TryGetProperty("error", out _), reply.GetRawText());
+            return reply.GetProperty("result");
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -587,6 +645,8 @@ public sealed partial class ODataLanguageServerTests
             Assert.True(capabilities.GetProperty("textDocumentSync").GetProperty("openClose").GetBoolean());
             Assert.Equal(1, capabilities.GetProperty("textDocumentSync").GetProperty("change").GetInt32());
             Assert.True(capabilities.GetProperty("documentFormattingProvider").GetBoolean());
+            Assert.Equal("\n", capabilities.GetProperty("documentOnTypeFormattingProvider")
+                .GetProperty("firstTriggerCharacter").GetString());
             Assert.Contains("=", capabilities.GetProperty("completionProvider").GetProperty("triggerCharacters").EnumerateArray()
                 .Select(character => character.GetString()));
             await SendAsync(input, new { jsonrpc = "2.0", method = "initialized", @params = new { } }, token);
@@ -692,6 +752,18 @@ public sealed partial class ODataLanguageServerTests
             Assert.Empty((await FormatAsync()).EnumerateArray());
             var tabEdit = Assert.Single((await FormatAsync(insertSpaces: false)).EnumerateArray());
             Assert.Contains("\r\n\t\t\tand contains", tabEdit.GetProperty("newText").GetString());
+
+            await ChangeAsync(12, "GET /accounts\r\n?$select=name");
+            await ReadDiagnosticsAsync(output, uri, token);
+            await SendAsync(input, new
+            {
+                jsonrpc = "2.0", id = "indent", method = "textDocument/onTypeFormatting",
+                @params = new { textDocument = new { uri }, position = new { line = 1, character = 0 },
+                    ch = "\n", options = new { tabSize = 2, insertSpaces = true } }
+            }, token);
+            var indentEdit = Assert.Single((await ReceiveAsync(output, token)).GetProperty("result").EnumerateArray());
+            Assert.Equal("  ", indentEdit.GetProperty("newText").GetString());
+            Assert.Equal(1, indentEdit.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
 
             static void AssertExpandDiagnostic(JsonElement response, int column)
             {

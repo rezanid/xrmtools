@@ -25,6 +25,7 @@
                       ../../XrmTools.Core/OData/ODataResponseReferences.cs;
                       ../../XrmTools.Core/OData/ODataStoredBody.cs;
                       ../../XrmTools.Core/OData/ODataSyntax.cs;
+                      ../../XrmTools.Core/OData/ODataContinuationIndent.cs;
                       ../../XrmTools.Core/OData/ODataUrlLexer.cs"
              Link="OData/Shared/%(Filename)%(Extension)" />
     <Compile Include="../../XrmTools.Core/Environments/DataverseEnvironment.cs;

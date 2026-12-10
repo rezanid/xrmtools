@@ -104,6 +104,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
             PositionEncoding: "utf-16",
             TextDocumentSync: new(OpenClose: true, Change: 1),
             DocumentFormattingProvider: true,
+            DocumentOnTypeFormattingProvider: new("\n"),
             RenameProvider: prepareRename ? new RenameOptions(PrepareProvider: true) : true,
             HoverProvider: true,
             SignatureHelpProvider: new(["(", ",", "="]),
@@ -215,6 +216,24 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
             edits.Add(new(new(new(first.Line, first.Column), new(last.Line, last.Column + last.Length)), formatted));
         }
         return edits.ToArray();
+    }
+
+    [JsonRpcMethod("textDocument/onTypeFormatting", UseSingleObjectParameterDeserialization = true)]
+    public TextEdit[] FormatOnType(OnTypeFormattingRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (request.Ch != "\n" || !TryGetOpenDocument(request.TextDocument, out var document)) return [];
+        var lines = DocumentLines(document.Text);
+        int line = request.Position.Line;
+        if (line <= 0 || line >= lines.Length) return [];
+
+        string source = lines[line];
+        int leading = source.Length - source.AsSpan().TrimStart().Length;
+        if ((uint)request.Position.Character > (uint)leading) return [];
+        string unit = request.Options.InsertSpaces ? new string(' ', Math.Clamp(request.Options.TabSize, 1, 16)) : "\t";
+        string? indent = ODataContinuationIndent.GetIndentation(number => lines[number], line, unit);
+        return indent is null || source.AsSpan(0, leading).SequenceEqual(indent) ? [] :
+            [new(new(new(line, 0), new(line, leading)), indent)];
     }
 
     [JsonRpcMethod("textDocument/completion", UseSingleObjectParameterDeserialization = true)]
@@ -476,6 +495,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     public sealed record EnvironmentSelection(string? Name, string? OrganizationUrl);
     public sealed record CompletionRequest(DocumentIdentifier TextDocument, Position Position);
     public sealed record FormattingRequest(DocumentIdentifier TextDocument, FormattingOptions Options);
+    public sealed record OnTypeFormattingRequest(DocumentIdentifier TextDocument, Position Position, string Ch, FormattingOptions Options);
     public sealed record FormattingOptions(int TabSize, bool InsertSpaces);
     public readonly record struct Position(int Line, int Character);
 

@@ -122,7 +122,7 @@ internal readonly record struct ODataOrderByCompletion(ODataUrlSyntax Syntax, in
         return [];
     }
 
-    private static ODataExpression SortExpression(ODataExpression item, string text) =>
+    internal static ODataExpression SortExpression(ODataExpression item, string text) =>
         item is { Kind: ODataExpressionKind.Unary, Left: { } term } &&
         (ODataUrlSyntax.TextEquals(item.Head.Slice(text), "asc") || ODataUrlSyntax.TextEquals(item.Head.Slice(text), "desc"))
             ? term : item;

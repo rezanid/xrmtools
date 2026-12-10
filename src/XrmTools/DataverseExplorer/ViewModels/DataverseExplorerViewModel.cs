@@ -518,39 +518,62 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     // Search intentionally covers loaded nodes. Views preserve node identity, parents and load state.
     private uint ApplyFilter()
     {
-        var active = !string.IsNullOrWhiteSpace(SearchText) || _updatedWithin.HasValue;
-        var threshold = ExplorerSearch.Cutoff(_updatedWithin);
-        var count = FilterNodes(RootNodes, VisibleRoots, active, threshold);
+        var (text, updatedWithin, names) = ExplorerSearch.ParseBrowseQuery(SearchText);
+        var threshold = ExplorerSearch.Cutoff(updatedWithin ?? _updatedWithin);
+        var hasText = !string.IsNullOrWhiteSpace(text);
+        var hasGeneralFilters = hasText || threshold.HasValue;
+        var required = ExplorerSearchKind.None;
+        foreach (var kind in names.Keys) required |= kind;
+        var active = hasGeneralFilters || required != ExplorerSearchKind.None;
+        var comparison = _matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var count = FilterNodes(RootNodes, VisibleRoots, required);
         if (SelectedNode is { IsVisible: false }) SelectedNode = null;
         return count;
-    }
 
-    private uint FilterNodes(IEnumerable<ExplorerNodeBase> nodes, ICollectionView view, bool active, DateTimeOffset? threshold)
-    {
-        uint count = 0;
-        var visibilityChanged = false;
-        foreach (var node in nodes)
+        uint FilterNodes(IEnumerable<ExplorerNodeBase> nodes, ICollectionView view, ExplorerSearchKind remaining)
         {
-            var wasVisible = node.IsVisible;
-            count += FilterNode(node, active, threshold);
-            visibilityChanged |= wasVisible != node.IsVisible;
+            uint visible = 0;
+            var visibilityChanged = false;
+            foreach (var node in nodes)
+            {
+                var wasVisible = node.IsVisible;
+                visible += FilterNode(node, remaining);
+                visibilityChanged |= wasVisible != node.IsVisible;
+            }
+
+            // Refresh raises a Reset that can discard the TreeView's selection and scroll position.
+            if (visibilityChanged) view.Refresh();
+            return visible;
         }
 
-        // Refresh raises a Reset that can discard the TreeView's selection and scroll position.
-        if (visibilityChanged) view.Refresh();
-        return count;
-    }
+        uint FilterNode(ExplorerNodeBase node, ExplorerSearchKind remaining)
+        {
+            if (remaining != ExplorerSearchKind.None)
+            {
+                var (kind, logicalName) = node switch
+                {
+                    TableNode table => (ExplorerSearchKind.Table, table.LogicalName),
+                    TableColumnNode column => (ExplorerSearchKind.Column, column.LogicalName),
+                    PackageNode => (ExplorerSearchKind.Package, string.Empty),
+                    AssemblyNode => (ExplorerSearchKind.Assembly, string.Empty),
+                    _ => (ExplorerSearchKind.None, string.Empty)
+                };
+                if ((remaining & kind) != 0 && names[kind].All(name =>
+                    node.DisplayName.IndexOf(name, comparison) >= 0 || logicalName.IndexOf(name, comparison) >= 0))
+                {
+                    remaining &= ~kind;
+                }
+            }
 
-    private uint FilterNode(ExplorerNodeBase node, bool active, DateTimeOffset? threshold)
-    {
-        var descendants = FilterNodes(node.Children, node.VisibleChildren, active, threshold);
-        var comparison = _matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        var matchesText = string.IsNullOrWhiteSpace(SearchText) ||
-            node.DisplayName.IndexOf(SearchText, comparison) >= 0 || node.Description.IndexOf(SearchText, comparison) >= 0;
-        var matchesTime = threshold == null || node is ExplorerNodeBaseWithDates { ModifiedOn: { } modified } && modified >= threshold;
-        node.IsVisible = !active || (matchesText && matchesTime) || descendants > 0;
-        if (active && descendants > 0) node.IsExpanded = true;
-        return descendants + (node.IsVisible ? 1u : 0u);
+            var descendants = FilterNodes(node.Children, node.VisibleChildren, remaining);
+            var inScope = remaining == ExplorerSearchKind.None;
+            var matchesText = !hasText ||
+                node.DisplayName.IndexOf(text, comparison) >= 0 || node.Description.IndexOf(text, comparison) >= 0;
+            var matchesTime = threshold == null || node is ExplorerNodeBaseWithDates { ModifiedOn: { } modified } && modified >= threshold;
+            node.IsVisible = (inScope && matchesText && matchesTime) || descendants > 0;
+            if (active && descendants > 0 && (!inScope || hasGeneralFilters)) node.IsExpanded = true;
+            return descendants + (node.IsVisible ? 1u : 0u);
+        }
     }
 
     public void Dispose()

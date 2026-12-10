@@ -136,8 +136,10 @@
                 </Style.Triggers></Style></TextBlock.Style>
             </TextBlock>
         </StackPanel>
-        <ctrls:TreeView x:Name="BrowseTree" Grid.Row="1" ItemsSource="{Binding VisibleRoots}" ToolTip="Search includes loaded nodes. Expand a node to load more."
+        <ctrls:TreeView x:Name="BrowseTree" Grid.Row="1" ItemsSource="{Binding VisibleRoots}"
                         SelectedItemChanged="TreeView_SelectedItemChanged"
+                        PreviewMouseMove="BrowseTree_PreviewMouseMove"
+                        PreviewMouseLeftButtonUp="BrowseTree_PreviewMouseLeftButtonUp"
                         ctrls:TreeViewItem.Expanded="TreeViewItem_Expanded">
             <ctrls:TreeView.Style>
                 <Style TargetType="{x:Type ctrls:TreeView}" BasedOn="{StaticResource {x:Type ctrls:TreeView}}">
@@ -155,7 +157,7 @@
             </ctrls:TreeView.ItemContainerStyle>
             <ctrls:TreeView.ItemTemplate>
                 <HierarchicalDataTemplate ItemsSource="{Binding VisibleChildren}" DataType="{x:Type models:ExplorerNodeBase}">
-                    <StackPanel Orientation="Horizontal" Margin="2">
+                    <StackPanel Orientation="Horizontal" Margin="2" PreviewMouseLeftButtonDown="BrowseHeader_PreviewMouseLeftButtonDown">
                         <!--<imaging:CrispImage Margin="1" Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Assembly}" />-->
                         <imaging:CrispImage Margin="1" Width="16" Height="16" Moniker="{Binding ImageMoniker}" />
                         <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource {x:Static p:TreeViewColors.BackgroundTextBrushKey}}"/>

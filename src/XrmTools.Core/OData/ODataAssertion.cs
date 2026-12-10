@@ -4,6 +4,7 @@ namespace XrmTools.OData;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json.Serialization;
 using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -48,16 +49,25 @@ internal sealed class ODataPreparedAssertion
     internal string ExpectedPreview() => ODataAssertionComparison.Preview(Expected!);
 }
 
-internal sealed class ODataAssertionResult(int line, bool passed, string? error, string? expectedPreview, string? actualPreview, ODataAssertionErrorKind errorKind, ODataExpectedErrorKind expectedErrorKind, string selector, string op)
+internal sealed class ODataAssertionResult(int line, bool passed, string? error, string? expectedPreview, string? actualPreview, ODataAssertionErrorKind errorKind, ODataExpectedErrorKind expectedErrorKind, string selector, string @operator)
 {
+    [JsonPropertyName("line")]
     public int Line { get; } = line;
+    [JsonPropertyName("passed")]
     public bool Passed { get; } = passed;
+    [JsonPropertyName("selector")]
     public string Selector { get; } = selector;
-    public string Operator { get; } = op;
+    [JsonPropertyName("operator")]
+    public string Operator { get; } = @operator;
+    [JsonPropertyName("error")]
     public string? Error { get; } = error;
+    [JsonPropertyName("expectedPreview")]
     public string? ExpectedPreview { get; } = expectedPreview;
+    [JsonPropertyName("actualPreview")]
     public string? ActualPreview { get; } = actualPreview;
+    [JsonPropertyName("errorKind")]
     public ODataAssertionErrorKind ErrorKind { get; } = errorKind;
+    [JsonPropertyName("expectedErrorKind")]
     public ODataExpectedErrorKind ExpectedErrorKind { get; } = expectedErrorKind;
 }
 

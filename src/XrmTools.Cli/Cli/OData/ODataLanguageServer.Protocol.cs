@@ -25,11 +25,13 @@ internal sealed partial class ODataLanguageServer
     public sealed record InitializeResult(ServerCapabilities Capabilities, ServerInfo ServerInfo);
     public sealed record ServerInfo(string Name);
     public sealed record ServerCapabilities(string PositionEncoding, TextDocumentSync TextDocumentSync,
-        bool DocumentFormattingProvider, object RenameProvider, bool HoverProvider, TriggerOptions SignatureHelpProvider,
+        bool DocumentFormattingProvider, OnTypeFormattingOptions DocumentOnTypeFormattingProvider, object RenameProvider,
+        bool HoverProvider, TriggerOptions SignatureHelpProvider,
         CodeActionOptions CodeActionProvider, bool FoldingRangeProvider, bool DocumentSymbolProvider, TriggerOptions CompletionProvider);
     public sealed record TextDocumentSync(bool OpenClose, int Change);
     public sealed record RenameOptions(bool PrepareProvider);
     public sealed record TriggerOptions(string[] TriggerCharacters);
+    public sealed record OnTypeFormattingOptions(string FirstTriggerCharacter);
     public sealed record CodeActionOptions(string[] CodeActionKinds);
 
     internal sealed record CompletionList(bool IsIncomplete, CompletionItem[] Items, CompletionDefaults? ItemDefaults = null);
@@ -66,6 +68,7 @@ internal sealed partial class ODataLanguageServer
     [JsonSerializable(typeof(ChangeDocument))]
     [JsonSerializable(typeof(DocumentRequest))]
     [JsonSerializable(typeof(FormattingRequest))]
+    [JsonSerializable(typeof(OnTypeFormattingRequest))]
     [JsonSerializable(typeof(CompletionRequest))]
     [JsonSerializable(typeof(CompletionList))]
     [JsonSerializable(typeof(CompletionItem[]))]
@@ -96,6 +99,8 @@ internal sealed partial class ODataLanguageServer
     [JsonSerializable(typeof(ODataInspectionPreview))]
     [JsonSerializable(typeof(ODataCompletionItem[]))]
     [JsonSerializable(typeof(ODataDiagnostic[]))]
+    [JsonSerializable(typeof(ODataExplorerDrop))]
+    [JsonSerializable(typeof(ODataExplorerDropEdit[]))]
     [JsonSerializable(typeof(int))]
     // StreamJsonRpc uses these contracts for error responses and $/cancelRequest.
     [JsonSerializable(typeof(CommonErrorData))]
