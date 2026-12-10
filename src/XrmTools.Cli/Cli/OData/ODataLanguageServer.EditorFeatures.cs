@@ -6,6 +6,18 @@ namespace XrmTools.Cli;
 
 internal sealed partial class ODataLanguageServer
 {
+    [JsonRpcMethod("xrmtools/odata/explorerDrop", UseSingleObjectParameterDeserialization = true)]
+    public ODataExplorerDropEdit[]? ExplorerDrop(ODataExplorerDrop request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!initialized || shutdown) return [];
+        var selected = environment;
+        var available = selected is not null &&
+            Uri.TryCreate(request.OrganizationUrl, UriKind.Absolute, out var organization) &&
+            organization == selected.OrganizationUrl ? schema : null;
+        return ODataExplorerDropPlanner.Plan(request, available, selected?.OrganizationUrl);
+    }
+
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
     public async Task<HoverResult?> Hover(CompletionRequest request, CancellationToken cancellationToken)
     {

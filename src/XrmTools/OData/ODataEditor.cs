@@ -24,6 +24,7 @@ using Hyperlink = XrmTools.Shell.Controls.Hyperlink;
 internal static class ODataContentType
 {
     public const string Name = "XrmTools.OData";
+    public const string ActiveEditorContext = "d4197bd6-45f1-4f69-8507-7e2ee206b18a";
     [Export, Name(Name),
      BaseDefinition(Microsoft.VisualStudio.LanguageServer.Client.CodeRemoteContentDefinition.CodeRemoteBaseTypeName)]
     internal static readonly ContentTypeDefinition Definition = null!;

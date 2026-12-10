@@ -21,13 +21,14 @@ internal sealed record ExplorerView(Guid? SavedQueryId, string? Name, string? De
     bool? IsQuickFindQuery, bool? IsDefault, DateTime? ModifiedOn);
 
 internal sealed record ExplorerColumn(string? LogicalName, string? SchemaName, string DisplayName, string Description,
-    string ColumnType, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustom, DateTime? ModifiedOn);
+    string ColumnType, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustom, DateTime? ModifiedOn,
+    string? AttributeOf = null);
 
 internal enum ExplorerRelationKind { ManyToOne, OneToMany, ManyToMany }
 
 internal sealed record ExplorerRelation(ExplorerRelationKind Kind, string? SchemaName,
     string? ReferencedEntity, string? ReferencedAttribute, string? ReferencingEntity, string? ReferencingAttribute,
-    string? IntersectEntityName);
+    string? IntersectEntityName, string? ReferencedNavigationProperty = null, string? ReferencingNavigationProperty = null);
 
 internal sealed record ExplorerKey(string? LogicalName, string? SchemaName, string DisplayName, string[]? KeyAttributes);
 

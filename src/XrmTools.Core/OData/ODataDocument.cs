@@ -389,14 +389,22 @@ internal sealed class ODataDocument
         Validate(source);
         if (resolver == null) throw new ArgumentNullException(nameof(resolver));
         if (onCaptureUsed == null) throw new ArgumentNullException(nameof(onCaptureUsed));
-        string ExpandValue(string text, bool json, bool target = false) => ODataResponseReferences.Substitute(ExpandVariables(text, new HashSet<string>(StringComparer.Ordinal), true, null), json, resolver, onCaptureUsed, target, cancellationToken);
-        var result = new ODataRequest { Line = source.Line, StartLine = source.StartLine, EndLine = source.EndLine, Name = source.Name, RequestName = source.RequestName, Method = source.Method, Target = ExpandValue(source.Target, false, target: true), Body = ExpandValue(source.Body, true) };
+        string ExpandValue(string text, bool json) => ODataResponseReferences.Substitute(ExpandVariables(text, new HashSet<string>(StringComparer.Ordinal), true, null), json, resolver, onCaptureUsed, cancellationToken: cancellationToken);
+        var result = new ODataRequest { Line = source.Line, StartLine = source.StartLine, EndLine = source.EndLine, Name = source.Name, RequestName = source.RequestName,
+            Method = source.Method, Target = ResolveTarget(source, resolver, onCaptureUsed, cancellationToken), Body = ExpandValue(source.Body, true) };
         foreach (var header in source.Headers) result.Headers.Add(new(header.Key, ExpandValue(header.Value, false)));
         result.Guards.AddRange(source.Guards);
         result.Assertions.AddRange(source.Assertions);
         if (result.Body.TrimStart().StartsWith("< ") || result.Body.TrimStart().StartsWith("> {%"))
             throw new FormatException("File includes and response scripts are not supported.");
         return result;
+    }
+
+    internal string ResolveTarget(ODataRequest source, Func<string, ODataCapturedResponse?> resolver,
+        Action<ODataCapturedResponse> onCaptureUsed, CancellationToken cancellationToken = default)
+    {
+        string target = ExpandVariables(source.Target, new HashSet<string>(StringComparer.Ordinal), true, null);
+        return ODataResponseReferences.Substitute(target, false, resolver, onCaptureUsed, target: true, cancellationToken);
     }
 
     public bool EvaluateGuards(ODataRequest request, Func<string, ODataCapturedResponse?> resolver, Action<ODataCapturedResponse> onCaptureUsed, CancellationToken token)

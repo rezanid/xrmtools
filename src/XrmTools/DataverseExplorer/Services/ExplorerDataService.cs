@@ -240,6 +240,7 @@ internal sealed class ExplorerDataService(
         var columnsGroup = CreateTableGroupNode(table, "Columns", KnownMonikers.Column);
         foreach (var attribute in metadata.Columns)
         {
+            if (!string.IsNullOrWhiteSpace(attribute.AttributeOf)) continue;
             columnsGroup.Children.Add(new TableColumnNode
             {
                 ImageMoniker = KnownMonikers.Column,
@@ -268,8 +269,7 @@ internal sealed class ExplorerDataService(
                 ExplorerRelationKind.ManyToMany => "Many-To-Many",
                 _ => throw new InvalidOperationException("The backend returned an unknown relationship type.")
             };
-            relationshipsGroup.Children.Add(CreateRelationshipNode(kind, relation.SchemaName, relation.ReferencedEntity,
-                relation.ReferencedAttribute, relation.ReferencingEntity, relation.ReferencingAttribute, relation.IntersectEntityName, relationshipsGroup));
+            relationshipsGroup.Children.Add(CreateRelationshipNode(kind, relation, table, relationshipsGroup));
         }
         table.Children.Add(relationshipsGroup);
 
@@ -285,6 +285,7 @@ internal sealed class ExplorerDataService(
                 Description = string.Empty,
                 SchemaName = key.SchemaName,
                 KeyAttributes = key.KeyAttributes is { Length: > 0 } ? string.Join(", ", key.KeyAttributes) : string.Empty,
+                ODataKeyColumns = key.KeyAttributes,
                 ModifiedOn = null,
                 Parent = keysGroup,
             });
@@ -472,15 +473,22 @@ internal sealed class ExplorerDataService(
 
     private static TableRelationshipNode CreateRelationshipNode(
         string relationType,
-        string? schemaName,
-        string? referencedEntity,
-        string? referencedAttribute,
-        string? referencingEntity,
-        string? referencingAttribute,
-        string? intersectEntity,
+        ExplorerRelation relation,
+        TableNode table,
         ExplorerNodeBase parent)
     {
-        var safeSchemaName = string.IsNullOrWhiteSpace(schemaName) ? "Relationship" : schemaName;
+        var safeSchemaName = string.IsNullOrWhiteSpace(relation.SchemaName) ? "Relationship" : relation.SchemaName;
+        bool fromReferencingSide = relation.Kind == ExplorerRelationKind.ManyToOne ||
+            (relation.Kind == ExplorerRelationKind.ManyToMany &&
+                !string.Equals(table.LogicalName, relation.ReferencedEntity, StringComparison.OrdinalIgnoreCase));
+        string? navigation = fromReferencingSide ? relation.ReferencingNavigationProperty : relation.ReferencedNavigationProperty;
+        string? partnerTable = fromReferencingSide ? relation.ReferencedEntity : relation.ReferencingEntity;
+        string? partnerNavigation = fromReferencingSide ? relation.ReferencedNavigationProperty : relation.ReferencingNavigationProperty;
+        // A self-referencing 1:N relationship appears twice in Explorer, once for each direction.
+        if (relation.Kind != ExplorerRelationKind.ManyToMany &&
+            string.Equals(table.LogicalName, partnerTable, StringComparison.OrdinalIgnoreCase))
+            partnerNavigation = null;
+
         return new TableRelationshipNode
         {
             ImageMoniker = KnownMonikers.Relationship,
@@ -489,11 +497,12 @@ internal sealed class ExplorerDataService(
             Description = relationType,
             SchemaName = safeSchemaName,
             RelationType = relationType,
-            ReferencedEntity = referencedEntity,
-            ReferencedAttribute = referencedAttribute,
-            ReferencingEntity = referencingEntity,
-            ReferencingAttribute = referencingAttribute,
-            IntersectEntityName = intersectEntity,
+            ReferencedEntity = relation.ReferencedEntity,
+            ReferencedAttribute = relation.ReferencedAttribute,
+            ReferencingEntity = relation.ReferencingEntity,
+            ReferencingAttribute = relation.ReferencingAttribute,
+            IntersectEntityName = relation.IntersectEntityName,
+            ODataRelationship = string.IsNullOrWhiteSpace(navigation) ? null : new(navigation!, partnerTable, partnerNavigation),
             Parent = parent,
         };
     }

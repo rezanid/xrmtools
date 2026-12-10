@@ -2,14 +2,53 @@
 namespace XrmTools.DataverseExplorer.ViewModels;
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
+[Flags]
+internal enum ExplorerSearchKind
+{
+    None = 0,
+    Table = 1,
+    Column = 2,
+    Package = 4,
+    Assembly = 8
+}
+
 internal static class ExplorerSearch
 {
+    private const string QualifierNames = "table|entity|column|field|pluginpackage|pluginassembly";
+    private static readonly Regex NameFilter = new(
+        @"(?<!\S)(?<kind>" + QualifierNames + @"):[^\S\r\n]*" +
+        @"(?:""(?<name>[^""]+)""(?!\S)|(?<name>(?!(?:" + QualifierNames + @"|updated):)[^""\s].*?)(?=\s+(?:" +
+        QualifierNames + @"|updated):|\s*\z))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex UpdatedFilter = new(
         @"(?<!\S)updated:(?:""(?<duration>[0-9]+[hm])""|(?<duration>[0-9]+[hm]))(?!\S)\s*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static (string Text, TimeSpan? UpdatedWithin, Dictionary<ExplorerSearchKind, List<string>> Names) ParseBrowseQuery(string query)
+    {
+        var names = new Dictionary<ExplorerSearchKind, List<string>>();
+        var remainder = NameFilter.Replace(query, match =>
+        {
+            var name = match.Groups["name"].Value.Trim();
+            if (name.Length == 0) return match.Value;
+            var kind = match.Groups["kind"].Value.ToLowerInvariant() switch
+            {
+                "table" or "entity" => ExplorerSearchKind.Table,
+                "column" or "field" => ExplorerSearchKind.Column,
+                "pluginpackage" => ExplorerSearchKind.Package,
+                _ => ExplorerSearchKind.Assembly
+            };
+            if (!names.TryGetValue(kind, out var values)) names.Add(kind, values = []);
+            values.Add(name);
+            return string.Empty;
+        });
+        var (text, updatedWithin) = Parse(remainder);
+        return (text, updatedWithin, names);
+    }
 
     internal static (string Text, TimeSpan? UpdatedWithin) Parse(string query)
     {

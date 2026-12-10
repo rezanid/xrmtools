@@ -114,8 +114,12 @@ internal sealed class ODataRemoteExecution(ODataRunClient client, string session
     private void Apply(ODataRunProgress progress)
     {
         var result = Result!;
+        if (progress.Rows is not { } rows ||
+            rows.Any(row => row is null || (uint)row.Id >= (uint)result.Rows.Count || string.IsNullOrEmpty(row.State)))
+            throw new InvalidOperationException("The OData language server returned invalid execution progress.");
+
         result.StopReason = progress.StopReason;
-        foreach (var item in progress.Rows)
+        foreach (var item in rows)
         {
             var row = result.Rows[item.Id];
             row.State = item.State;
@@ -163,6 +167,8 @@ internal sealed class ODataRemoteExecution(ODataRunClient client, string session
                 new ODataRunResponseQuery(session, runId, row.Id), lifetime.Token);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(lifetime.Token);
             if (response is null || !ReferenceEquals(result, Result) || !row.BodyAvailable) return;
+            if (response.Assertions is null || response.Assertions.Any(assertion => assertion is null))
+                throw new InvalidOperationException("The OData language server returned incomplete response details.");
             row.Response = new ODataResponse
             {
                 Status = response.Status, StatusCode = response.StatusCode, Headers = response.Headers,

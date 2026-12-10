@@ -234,6 +234,7 @@ internal sealed class TableRelationshipNode : ExplorerNodeBaseWithDates
     public string? ReferencingAttribute { get; set; }
     [ReadOnly(true)]
     public string? IntersectEntityName { get; set; }
+    internal XrmTools.OData.ODataExplorerRelationship? ODataRelationship { get; set; }
 
     [Browsable(false)]
     public override bool CanLoadChildren => false;
@@ -249,6 +250,7 @@ internal sealed class TableKeyNode : ExplorerNodeBaseWithDates
     public string? SchemaName { get; set; }
     [ReadOnly(true)]
     public string? KeyAttributes { get; set; }
+    internal string[]? ODataKeyColumns { get; set; }
 
     [Browsable(false)]
     public override bool CanLoadChildren => false;

@@ -351,6 +351,51 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         else ShowError("Error", "No request found. Start with GET /WhoAmI.");
     }
 
+    internal bool CanCopyRequestUrl => !disposed &&
+        FindRequestForCopy(ODataDocument.Parse(view.TextSnapshot.GetText())) != null;
+
+    internal async Task CopyRequestUrlAsync(bool absolute)
+    {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (disposed) return;
+        string source = view.TextSnapshot.GetText();
+        var document = session.CreateDocument(source);
+        if (FindRequestForCopy(document) is not { } request) return;
+
+        string title = absolute ? "Copy absolute URL" : "Copy relative URL";
+        try
+        {
+            string target = document.ResolveTarget(request, session.Captures.Get, _ => { });
+            Uri? serviceRoot = displayedEnvironment is { IsValid: true } environment ? environment.BaseServiceUrl : null;
+            Clipboard.SetText(ODataRequestBuilder.FormatUrlForCopy(target, absolute, serviceRoot));
+        }
+        catch (ExternalException)
+        {
+            await Community.VisualStudio.Toolkit.VS.MessageBox.ShowErrorAsync(title,
+                "The clipboard is unavailable. Try copying the URL again.");
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException or IOException)
+        {
+            await Community.VisualStudio.Toolkit.VS.MessageBox.ShowErrorAsync(title, ex.Message);
+        }
+    }
+
+    private ODataRequest? FindRequestForCopy(ODataDocument document)
+    {
+        if (view.Selection.IsEmpty)
+        {
+            int line = view.Caret.Position.BufferPosition.GetContainingLine().LineNumber;
+            var request = document.FindRequestAtLine(line);
+            return request is { Error: null } && request.Line <= line ? request : null;
+        }
+
+        var selection = view.Selection.StreamSelectionSpan.SnapshotSpan;
+        int firstLine = selection.Start.GetContainingLine().LineNumber;
+        int lastLine = (selection.IsEmpty ? selection.Start : selection.End - 1).GetContainingLine().LineNumber;
+        var selected = document.FindRequestAtLine(firstLine);
+        return selected is { Error: null } && selected.Line <= lastLine && lastLine < selected.EndLine ? selected : null;
+    }
+
     public void Send(ODataRequest request)
     {
         ThreadHelper.ThrowIfNotOnUIThread();

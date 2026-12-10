@@ -153,6 +153,127 @@ public sealed class ExplorerTests
     });
 
     [Fact]
+    public void ClearingBrowseSearchReselectsTheNodeAfterTreeRefresh() => OnSta(() =>
+    {
+        var root = new CategoryNode { DisplayName = "Tables" };
+        for (var index = 0; index < 100; index++)
+            root.Children.Add(new TableNode { DisplayName = $"Other table {index}", Parent = root });
+        var table = new TableNode { DisplayName = "Question", Parent = root };
+        var columns = new TableGroupNode { DisplayName = "Columns", Parent = table };
+        var column = new TableColumnNode { DisplayName = "Created On", Parent = columns };
+        root.Children.Add(table);
+        table.Children.Add(columns);
+        columns.Children.Add(column);
+
+        using var vm = Create(root);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        vm.ApplySearchAsync("column: Created On", false, null).GetAwaiter().GetResult();
+        var view = new DataverseExplorerWindowControl { DataContext = vm };
+        var tree = Assert.IsType<XrmTools.Shell.Controls.TreeView>(view.FindName("BrowseTree"));
+        using var host = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Explorer test")
+        {
+            Width = 320,
+            Height = 300,
+            WindowStyle = unchecked((int)0x80000000) // WS_POPUP without WS_VISIBLE.
+        });
+        host.RootVisual = view;
+        view.Measure(new System.Windows.Size(320, 300));
+        view.Arrange(new System.Windows.Rect(0, 0, 320, 300));
+        view.UpdateLayout();
+        Assert.Same(root, Assert.Single(tree.Items.Cast<ExplorerNodeBase>()));
+        var owner = (System.Windows.Controls.ItemsControl)tree;
+        foreach (var node in new ExplorerNodeBase[] { root, table, columns, column })
+        {
+            var container = owner.ItemContainerGenerator.ContainerFromItem(node) as XrmTools.Shell.Controls.TreeViewItem;
+            Assert.True(container != null, $"Missing tree container for {node.DisplayName}.");
+            owner = container!;
+            if (node == column) continue;
+            container!.SetCurrentValue(System.Windows.Controls.TreeViewItem.IsExpandedProperty, true);
+            view.UpdateLayout();
+        }
+        Assert.IsType<XrmTools.Shell.Controls.TreeViewItem>(owner).IsSelected = true;
+        Assert.Same(column, tree.SelectedItem);
+
+        view.ClearBrowseSearchAsync(false).GetAwaiter().GetResult();
+        view.UpdateLayout();
+
+        Assert.Equal(101, root.VisibleChildren.Cast<ExplorerNodeBase>().Count());
+        Assert.Same(column, tree.SelectedItem);
+        Assert.Same(column, vm.SelectedNode);
+        owner = tree;
+        foreach (var node in new ExplorerNodeBase[] { root, table, columns, column })
+            owner = Assert.IsType<XrmTools.Shell.Controls.TreeViewItem>(owner.ItemContainerGenerator.ContainerFromItem(node));
+        Assert.InRange(owner.TranslatePoint(new System.Windows.Point(), tree).Y, 0, tree.ActualHeight - 1);
+    });
+
+    [Fact]
+    public void TableSearchScopesColumnsAndKeepsLazyChildrenBrowsable() => OnSta(() =>
+    {
+        var root = new CategoryNode { DisplayName = "Tables" };
+        var question = new TableNode { DisplayName = "Question", LogicalName = "ber_question", Parent = root };
+        var other = new TableNode { DisplayName = "Other", Parent = root };
+        var columns = new TableGroupNode { DisplayName = "Columns", Parent = question };
+        var createdOn = new TableColumnNode { DisplayName = "Created On", LogicalName = "createdon", Parent = columns };
+        var code = new TableColumnNode { DisplayName = "Code", Parent = columns };
+        root.Children.Add(question);
+        root.Children.Add(other);
+        other.Children.Add(new TableColumnNode { DisplayName = "Created On", LogicalName = "createdon", Parent = other });
+        question.LoadChildrenAsync = _ =>
+        {
+            columns.Children.Add(createdOn);
+            columns.Children.Add(code);
+            question.Children.Add(columns);
+            return Task.CompletedTask;
+        };
+        using var vm = Create(root);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+
+        vm.ApplySearchAsync("entity: BER_QUESTION", false, null).GetAwaiter().GetResult();
+        Assert.False(question.AreChildrenLoaded);
+        Assert.False(question.IsExpanded);
+        Assert.Same(question, Assert.Single(root.VisibleChildren.Cast<ExplorerNodeBase>()));
+        vm.LoadNodeAsync(question).GetAwaiter().GetResult();
+        Assert.Equal(2, columns.VisibleChildren.Cast<ExplorerNodeBase>().Count());
+
+        vm.ApplySearchAsync("table: Question field: Created On", false, null).GetAwaiter().GetResult();
+        Assert.Same(createdOn, Assert.Single(columns.VisibleChildren.Cast<ExplorerNodeBase>()));
+        Assert.False(other.IsVisible);
+
+        vm.ApplySearchAsync("column: \"CREATEDON\"", true, null).GetAwaiter().GetResult();
+        Assert.Empty(vm.VisibleRoots.Cast<ExplorerNodeBase>());
+        vm.ClearSearchAsync().GetAwaiter().GetResult();
+        Assert.Equal(2, columns.VisibleChildren.Cast<ExplorerNodeBase>().Count());
+    });
+
+    [Fact]
+    public void PluginSearchScopesAssembliesToMatchingPackages() => OnSta(() =>
+    {
+        var root = new CategoryNode { DisplayName = "Plugins" };
+        var package = new PackageNode { DisplayName = "Questionnaire Package", Parent = root };
+        var assembly = new AssemblyNode { DisplayName = "Contoso.Plugins", Parent = package };
+        var otherAssembly = new AssemblyNode { DisplayName = "Contoso.Workflows", Parent = package };
+        var standalone = new AssemblyNode { DisplayName = "Standalone Plugins", Parent = root };
+        root.Children.Add(package);
+        root.Children.Add(standalone);
+        package.Children.Add(assembly);
+        package.Children.Add(otherAssembly);
+        using var vm = Create(root);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+
+        vm.ApplySearchAsync("pluginpackage: \"Questionnaire Package\"", false, null).GetAwaiter().GetResult();
+        Assert.Equal(2, package.VisibleChildren.Cast<ExplorerNodeBase>().Count());
+        Assert.False(standalone.IsVisible);
+
+        vm.ApplySearchAsync("pluginassembly: Plugins", false, null).GetAwaiter().GetResult();
+        Assert.True(standalone.IsVisible);
+        Assert.Same(assembly, Assert.Single(package.VisibleChildren.Cast<ExplorerNodeBase>()));
+
+        vm.ApplySearchAsync("pluginpackage: Questionnaire pluginassembly: Plugins", false, null).GetAwaiter().GetResult();
+        Assert.False(standalone.IsVisible);
+        Assert.Same(assembly, Assert.Single(package.VisibleChildren.Cast<ExplorerNodeBase>()));
+    });
+
+    [Fact]
     public void ExpandingDuringSearchUpdatesTheOriginalTreeAndLoadsOnlyOnce() => OnSta(() =>
     {
         var root = new CategoryNode { DisplayName = "Root" };
@@ -459,7 +580,13 @@ public sealed class ExplorerTests
         var formId = Guid.NewGuid();
         var viewId = Guid.NewGuid();
         var children = new ExplorerTableMetadata(
-            [new("name", "Name", "Account Name", "Display name", "String", false, true, false, null)],
+            [
+                new("name", "Name", "Account Name", "Display name", "String", false, true, false, null),
+                new("parentaccountidname", null, "parentaccountidname", "", "String", null, null, null, null, "parentaccountid"),
+                new("accountcategorycodename", null, "accountcategorycodename", "", "Virtual", null, null, null, null, "accountcategorycode"),
+                new("example_name", null, "example_name", "", "String", null, null, null, null),
+                new("example_virtual", null, "example_virtual", "", "Virtual", null, null, null, null)
+            ],
             [new(ExplorerRelationKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null)],
             [new("account_key", "Account_Key", "Account Key", ["name", "accountnumber"])]);
         metadata.Setup(client => client.ReadChildrenAsync("account", CancellationToken.None)).ReturnsAsync(new ExplorerTableChildren(children,
@@ -471,7 +598,9 @@ public sealed class ExplorerTests
 
         Assert.Equal(["Columns", "Relations", "Keys", "Forms", "Views"], table.Children.Select(group => group.DisplayName));
         Assert.All(table.Children, group => Assert.Same(table, group.Parent));
-        var column = Assert.IsType<TableColumnNode>(Assert.Single(table.Children[0].Children));
+        var columns = table.Children[0].Children.Cast<TableColumnNode>().ToArray();
+        Assert.Equal(["name", "example_name", "example_virtual"], columns.Select(columnNode => columnNode.LogicalName));
+        var column = columns[0];
         Assert.Equal("account:column:name", column.Id);
         Assert.Equal("Account Name", column.DisplayName);
         Assert.True(column.IsPrimaryName);
