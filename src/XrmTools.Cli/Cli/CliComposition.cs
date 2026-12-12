@@ -1,4 +1,5 @@
 using XrmTools.Connections;
+using XrmTools.Cli.FetchXml;
 using System.Net;
 
 namespace XrmTools.Cli;
@@ -42,9 +43,35 @@ internal sealed class CliComposition : IDisposable
              new CliGroup("odata", "Work with OData request documents.",
                  [new("lsp", "Run the OData language server over standard I/O.", null, [new("--stdio", null)],
                      ServeODataAsync)]),
+             new CliGroup("fetchxml", "Work with FetchXML queries.",
+                 [new("lsp", "Run the FetchXML language server over standard I/O.", null, [new("--stdio", null, Required: true)],
+                     ServeFetchXmlAsync),
+                  new FetchXmlRunCommand(profiles, new(() => new(http.Value, profile => CreateAuthentication(profile)))).Command]),
              new CliGroup("backend", "Host the local editor backend.",
                  [new("serve", "Run the versioned standard-I/O backend protocol.", null, [],
                      ServeAsync)])]);
+    }
+
+    private async Task ServeFetchXmlAsync(CommandContext context)
+    {
+        using var input = Console.OpenStandardInput();
+        await using var output = Console.OpenStandardOutput();
+        var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
+        var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
+        await FetchXmlLanguageServer.RunAsync(input, output, context.CancellationToken,
+            async (environment, token) => await ExplorerTableMetadataReader.ListLogicalNamesAsync(
+                connections.Value, await FindProfileAsync(environment, token), token),
+            async (environment, table, token) => await ExplorerTableMetadataReader.ReadAsync(
+                connections.Value, await FindProfileAsync(environment, token), table, token, includeAttributeTypeName: true),
+            async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(
+                connections.Value, await FindProfileAsync(environment, token), column, metadataType, token));
+
+        async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
+        {
+            var profile = await profiles.Value.FindAsync(environment.Name, token);
+            return profile is not null && profile.OrganizationUrl == environment.OrganizationUrl
+                ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+        }
     }
 
     private async Task ServeODataAsync(CommandContext context)
@@ -98,9 +125,11 @@ internal sealed class CliComposition : IDisposable
             string path = column.MetadataPath;
             string? type = await ReadMetadataAsync(environment, path + "?$select=AttributeType",
                 "application/json", DataverseChoiceOptions.ReadMetadataTypeAsync, token);
-            return type is null ? DataverseChoiceOptions.Empty : await ReadMetadataAsync(environment,
-                $"{path}/Microsoft.Dynamics.CRM.{type}?$select=LogicalName&$expand=OptionSet,GlobalOptionSet",
-                "application/json", DataverseChoiceOptions.ReadAsync, token);
+            if (type is null) return DataverseChoiceOptions.Empty;
+            var profile = await profiles.Value.FindAsync(environment.Name, token);
+            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
+                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+            return await DataverseChoiceOptions.LoadAsync(connections.Value, profile, column, type, token);
         }
 
         async Task<T> ReadMetadataAsync<T>(ODataEnvironment environment, string path, string mediaType,

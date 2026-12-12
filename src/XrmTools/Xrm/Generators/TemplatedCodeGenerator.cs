@@ -50,6 +50,8 @@ internal class TemplatedCodeGenerator(IValidationService validationService) : IX
             ScribanExtensionCache.GetHumanizrMethods());
         scriptObject.Add("config", Config);
         scriptObject.Add("model", inputModel);
+        if (inputModel is FetchQuery fetchQuery)
+            scriptObject.Add("settings", fetchQuery.Settings);
         scriptObject.Add("codegen_attribute", generatorAttributeString);
 
         var context = new TemplateContext()

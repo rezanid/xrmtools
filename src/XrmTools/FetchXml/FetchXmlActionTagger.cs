@@ -14,21 +14,20 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using XrmTools.FetchXml.Margin;
 using XrmTools.Logging.Compatibility;
-using XrmTools.WebApi;
-using XrmTools.Xrm.Repositories;
 using Hyperlink = XrmTools.Shell.Controls.Hyperlink;
 
-[Export(typeof(IViewTaggerProvider)), ContentType(FetchXmlContentTypeDefinitions.ContentTypeName)]
-[TagType(typeof(InterLineAdornmentTag)), TextViewRole(PredefinedTextViewRoles.Debuggable)]
+[Export(typeof(IViewTaggerProvider))]
+[ContentType(FetchXmlLspContentType.Name)]
+[TagType(typeof(InterLineAdornmentTag)), TextViewRole(PredefinedTextViewRoles.Document)]
 internal sealed class FetchXmlActionProvider : IViewTaggerProvider
 {
-    [Import] internal IWebApiService WebApi { get; set; } = null!;
-    [Import] internal IRepositoryFactory Repositories { get; set; } = null!;
+    [Import] internal FetchXmlQueryService Queries { get; set; } = null!;
     [Import] internal ILogger<FetchXmlActionProvider> Logger { get; set; } = null!;
     public ITagger<T>? CreateTagger<T>(ITextView view, ITextBuffer buffer) where T : ITag
     {
-        if (view.TextBuffer != buffer || view is not IWpfTextView) return null;
-        var margin = view.Properties.GetOrCreateSingletonProperty(() => new BrowserMargin(view, WebApi, Repositories, Logger));
+        if (view.TextBuffer != buffer || view is not IWpfTextView ||
+            !view.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
+        var margin = view.Properties.GetOrCreateSingletonProperty(() => new BrowserMargin(view, Queries, Logger));
         return view.Properties.GetOrCreateSingletonProperty(() => new FetchXmlActionTagger(view, margin)) as ITagger<T>;
     }
 }

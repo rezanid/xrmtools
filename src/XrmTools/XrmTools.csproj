@@ -70,7 +70,7 @@
     <Compile Include="OData\ODataRemoteExecution.cs" />
     <Compile Include="OData\ODataExecutionCommands.cs" />
     <Compile Include="OData\ODataExplorerDropHandler.cs" />
-    <Compile Include="OData\ODataCompletionMiddleLayer.cs" />
+    <Compile Include="CodeCompletion\DataverseCompletionMiddleLayer.cs" />
     <Compile Include="OData\ODataEnvironmentFile.cs" />
     <Compile Include="OData\ODataExecutionCoordinator.cs" />
     <Compile Include="OData\ODataGoToDefinition.cs" />
@@ -213,6 +213,7 @@
     </Page>
     <Compile Include="DataverseExplorer\Services\CustomApiCommandProvider.cs" />
     <Compile Include="DataverseExplorer\Services\TableODataCommandProvider.cs" />
+    <Compile Include="DataverseExplorer\Services\TableFetchXmlCommandProvider.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiClientGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiOpenApiGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiSourceReader.cs" />
@@ -269,6 +270,8 @@
     <Compile Include="Helpers\PluginDetectionHelper.cs" />
     <Compile Include="Helpers\SolutionNavigator.cs" />
     <Compile Include="Shell\Controls\Button.cs" />
+    <Compile Include="Shell\Controls\EditorToolbarButton.cs" />
+    <Compile Include="Shell\Controls\EditorMarginPlacement.cs" />
     <Compile Include="Shell\Controls\DataGrid.cs" />
     <Compile Include="Shell\Controls\DataGridCell.cs" />
     <Compile Include="Shell\Controls\DataGridCellsPresenter.cs" />
@@ -459,15 +462,31 @@
     </Compile>
     <Compile Include="FetchXml\CodeGen\FetchXmlCodeGenerator.cs" />
     <Compile Include="FetchXml\CodeGen\FetchXmlParser.cs" />
-    <Compile Include="FetchXml\Completion\FetchXmlCompletionProvider.cs" />
-    <Compile Include="FetchXml\Completion\FetchXmlCompletionSource.cs" />
     <Compile Include="FetchXml\FetchXmlDocument.cs" />
     <Compile Include="FetchXml\FetchQueryResultModel.cs" />
     <Compile Include="FetchXml\FetchXmlResultSet.cs" />
-    <Compile Include="FetchXml\FetchXmlContentTypeDefinitions.cs" />
+    <Compile Include="FetchXml\FetchXmlResultExport.cs" />
+    <Compile Include="FetchXml\FetchXmlRun.cs" />
+    <Compile Include="FetchXml\FetchXmlQueryService.cs" />
+    <Compile Include="FetchXml\Margin\FetchXmlResultActions.cs" />
+    <Compile Include="FetchXml\FetchXmlClosingTag.cs" />
+    <Compile Include="FetchXml\FetchXmlBetweenTagsReturnCommand.cs" />
+    <Compile Include="FetchXml\FetchXmlAttributeQuotes.cs" />
+    <Compile Include="FetchXml\FetchXmlAutoInsertCommand.cs" />
+    <Compile Include="FetchXml\FetchXmlCompletionContext.cs" />
+    <Compile Include="FetchXml\FetchXmlCompletionSessionGuard.cs" />
+    <Compile Include="FetchXml\FetchXmlClassifier.cs" />
+    <Compile Include="FetchXml\FetchXmlLanguageClient.cs" />
+    <Compile Include="FetchXml\FetchXmlQuoteCompletion.cs" />
     <Compile Include="FetchXml\FetchXmlOptions.cs" />
     <Compile Include="FetchXml\FetchXmlParameterParser.cs" />
+    <Compile Include="FetchXml\FetchXmlParameterDialog.cs" />
     <Compile Include="FetchXml\FetchXmlExecutionInput.cs" />
+    <Compile Include="FetchXml\FetchXmlExecutionCommand.cs" />
+    <Compile Include="FetchXml\FetchXmlExplorerDragItem.cs" />
+    <Compile Include="FetchXml\FetchXmlExplorerDropEdit.cs" />
+    <Compile Include="FetchXml\FetchXmlExplorerDropHandler.cs" />
+    <Compile Include="FetchXml\FetchXmlRelationshipLink.cs" />
     <Compile Include="FetchXml\FetchXmlActionTagger.cs" />
     <Compile Include="FetchXml\Margin\BrowserMargin.cs" />
     <Compile Include="FetchXml\Margin\BrowserMarginProvider.cs" />
@@ -483,8 +502,8 @@
     <Compile Include="FetchXml\Model\FetchQuery.cs" />
     <Compile Include="FetchXml\Model\FetchValue.cs" />
     <Compile Include="FetchXml\FetchXmlDocumentInitializer.cs" />
-    <Compile Include="FetchXml\Schema\FetchXmlSchemaLoader.cs" />
     <Compile Include="FetchXml\TextBufferExtensions.cs" />
+    <Compile Include="Helpers\EditorCommandRouting.cs" />
     <Compile Include="Helpers\NugetParser.cs" />
     <Compile Include="Helpers\PhysicalFileHelper.cs" />
     <Compile Include="Helpers\ReflectionHelper.cs" />
@@ -758,6 +777,10 @@
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
     <Content Include="CdsProject.pkgdef">
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="FetchXmlEditor.pkgdef">
       <IncludeInVSIX>true</IncludeInVSIX>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>

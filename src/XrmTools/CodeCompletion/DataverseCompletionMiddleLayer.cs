@@ -1,23 +1,21 @@
 #nullable enable
-namespace XrmTools.OData;
+namespace XrmTools.CodeCompletion;
 
 using Microsoft.VisualStudio.LanguageServer.Client;
 using Microsoft.VisualStudio.Text.Adornments;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Threading.Tasks;
-using XrmTools.CodeCompletion;
-
-internal sealed class ODataCompletionMiddleLayer : ILanguageClientMiddleLayer
+internal sealed class DataverseCompletionMiddleLayer : ILanguageClientMiddleLayer
 {
-    public static readonly ODataCompletionMiddleLayer Instance = new();
+    public static readonly DataverseCompletionMiddleLayer Instance = new();
 
     public bool CanHandle(string methodName) => methodName == "textDocument/completion";
 
     public Task HandleNotificationAsync(string methodName, JToken methodParam, Func<JToken, Task> sendNotification)
         => sendNotification(methodParam);
 
-    public async Task<JToken> HandleRequestAsync(string methodName, JToken methodParam, Func<JToken, Task<JToken>> sendRequest)
+    public async Task<JToken?> HandleRequestAsync(string methodName, JToken methodParam, Func<JToken, Task<JToken?>> sendRequest)
     {
         var result = await sendRequest(methodParam).ConfigureAwait(false);
         var items = result as JArray ?? (result as JObject)?["items"] as JArray;

@@ -19,6 +19,7 @@ public class FetchParameter : IComparable<FetchParameter>
     /// Default value for the parameter (can be XML content or simple text)
     /// </summary>
     public string? DefaultValue { get; set; }
+    internal bool HasExplicitDefault { get; set; }
 
     /// <summary>
     /// Indicates if this is an element-based parameter (true) or value-based (false)

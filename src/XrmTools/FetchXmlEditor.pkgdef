@@ -1,0 +1,4 @@
+// Use Source Code (Text) Editor ahead of the XML editor's wildcard registration.
+[$RootKey$\Editors\{8B382828-6202-11D1-8870-0000F87579D2}\Extensions]
+"fetch"=dword:00000064
+"fetchxml"=dword:00000064

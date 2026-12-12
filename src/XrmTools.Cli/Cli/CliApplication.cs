@@ -8,18 +8,21 @@ internal sealed record CliGroup(string Name, string Description, CliCommand[] Co
 }
 internal sealed record CliCommand(string Name, string Description, string? Argument, CliOption[] Options,
     Func<CommandContext, Task> Execute);
-internal sealed record CliOption(string Name, string? ValueLabel, bool Required = true)
+internal sealed record CliOption(string Name, string? ValueLabel, bool Required = true, bool Repeatable = false)
 {
     public override string ToString()
     {
         var syntax = ValueLabel is null ? Name : $"{Name} {ValueLabel}";
-        return Required ? syntax : $"[{syntax}]";
+        return Required ? syntax : Repeatable ? $"[{syntax}]..." : $"[{syntax}]";
     }
 }
 internal sealed record CommandContext(string? Argument, IReadOnlyDictionary<string, string> Options,
-    TextWriter Output, TextWriter Error, CancellationToken CancellationToken)
+    TextWriter Output, TextWriter Error, CancellationToken CancellationToken,
+    IReadOnlyDictionary<string, List<string>>? RepeatedOptions = null)
 {
     public Task WriteLineAsync(string value) => Output.WriteLineAsync(value.AsMemory(), CancellationToken);
+    public IReadOnlyList<string> GetRepeatedValues(string name) =>
+        RepeatedOptions?.GetValueOrDefault(name) is { } values ? values : [];
 }
 
 internal sealed class CliApplication(string version, CliGroup[] groups)
@@ -48,6 +51,10 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
         catch (ConnectionException exception)
         {
             return await FailAsync(error, exception.Message, 1);
+        }
+        catch (FetchXml.FetchXmlRowCountException exception)
+        {
+            return await FailAsync(error, exception.Message, 3);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -87,6 +94,7 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
         TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, List<string>>? repeated = null;
         string? argument = null;
         for (var index = 0; index < args.Length; index++)
         {
@@ -108,7 +116,14 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
                     throw new ConnectionConfigurationException($"Provide a value for {option.Name}.");
                 value = args[index];
             }
-            if (!values.TryAdd(option.Name, value))
+            if (option.Repeatable)
+            {
+                repeated ??= new(StringComparer.Ordinal);
+                if (!repeated.TryGetValue(option.Name, out var occurrences))
+                    repeated.Add(option.Name, occurrences = []);
+                occurrences.Add(value);
+            }
+            else if (!values.TryAdd(option.Name, value))
                 throw new ConnectionConfigurationException($"Specify {option.Name} once.");
         }
 
@@ -116,11 +131,11 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
             throw new ConnectionConfigurationException($"Provide <{command.Argument}>.");
         foreach (var option in command.Options)
         {
-            if (option.Required && !values.ContainsKey(option.Name))
+            if (option.Required && !values.ContainsKey(option.Name) && repeated?.ContainsKey(option.Name) != true)
                 throw new ConnectionConfigurationException($"Specify {option.Name}.");
         }
 
-        return new CommandContext(argument, values, output, error, cancellationToken);
+        return new CommandContext(argument, values, output, error, cancellationToken, repeated);
     }
 
     private string RootHelp()

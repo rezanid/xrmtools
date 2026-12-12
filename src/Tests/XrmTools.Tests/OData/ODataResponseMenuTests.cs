@@ -15,6 +15,8 @@ using Microsoft.VisualStudio.Text.Operations;
 using Moq;
 using XrmTools.OData;
 using Xunit;
+using EditorMarginHost = XrmTools.Shell.Controls.EditorMarginHost;
+using EditorMarginPlacement = XrmTools.Shell.Controls.EditorMarginPlacement;
 using ShellContextMenu = XrmTools.Shell.Controls.ContextMenu;
 using ShellMenuItem = XrmTools.Shell.Controls.MenuItem;
 
@@ -42,9 +44,9 @@ public class ODataResponseMenuTests
     {
         var content = new TextBox { Text = "response", Visibility = Visibility.Visible };
         bool configuredRight = initialRight;
-        var placement = new ODataMarginPlacement(content, initialRight, right => configuredRight = right);
-        var first = new ODataMarginHost(placement, rightFirst);
-        var second = new ODataMarginHost(placement, !rightFirst);
+        var placement = new EditorMarginPlacement(content, initialRight, right => configuredRight = right);
+        var first = new EditorMarginHost(placement, "First", rightFirst);
+        var second = new EditorMarginHost(placement, "Second", !rightFirst);
         var bottom = rightFirst ? second : first;
         var right = rightFirst ? first : second;
         Assert.Same(initialRight ? right : bottom, content.Parent);
@@ -70,17 +72,18 @@ public class ODataResponseMenuTests
     [Fact]
     public Task LayoutMenuUsesShellThemeAndReflectsCurrentPosition() => OnStaThread(() =>
     {
-        bool right = false;
-        bool canSwitch = true;
-        var menu = ODataResponseMargin.LayoutMenu(() => right, () => canSwitch, () => right = !right);
-        Assert.IsType<ShellContextMenu>(menu);
+        var placement = new EditorMarginPlacement(new Grid(), false, _ => { });
+        using var bottom = new EditorMarginHost(placement, "Bottom", isRight: false);
+        using var right = new EditorMarginHost(placement, "Right", isRight: true);
+        var menu = new ShellContextMenu();
+        placement.AddMoveCommand(menu);
         var item = Assert.IsType<ShellMenuItem>(Assert.Single(menu.Items));
         menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
         Assert.Equal("Move to right", item.Header);
         Assert.True(item.IsEnabled);
         item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        Assert.True(right);
-        canSwitch = false;
+        Assert.True(placement.IsRight);
+        bottom.Dispose();
         menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
         Assert.Equal("Move to bottom", item.Header);
         Assert.False(item.IsEnabled);

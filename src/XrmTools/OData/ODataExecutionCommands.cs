@@ -2,34 +2,18 @@
 namespace XrmTools.Commands;
 
 using Community.VisualStudio.Toolkit;
-using Microsoft.VisualStudio;
-using Microsoft.VisualStudio.ComponentModelHost;
-using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.Shell;
-using Microsoft.VisualStudio.Shell.Interop;
-using Microsoft.VisualStudio.Text.Editor;
-using Microsoft.VisualStudio.TextManager.Interop;
 using System;
 using System.Threading.Tasks;
+using XrmTools.Helpers;
 using XrmTools.OData;
 
 internal abstract class ODataEditorCommand<T> : BaseCommand<T> where T : class, new()
 {
     protected static ODataResponseMargin? GetActiveMargin() =>
-        GetActiveView() is { } view &&
+        EditorCommandRouting.GetActiveView() is { } view &&
+        view.TextBuffer.ContentType.IsOfType(ODataContentType.Name) &&
         view.Properties.TryGetProperty(typeof(ODataResponseMargin), out ODataResponseMargin margin) ? margin : null;
-
-    private static IWpfTextView? GetActiveView()
-    {
-        ThreadHelper.ThrowIfNotOnUIThread();
-        if (ServiceProvider.GlobalProvider.GetService(typeof(SVsTextManager)) is not IVsTextManager textManager ||
-            ErrorHandler.Failed(textManager.GetActiveView(1, null, out var activeView)) || activeView is null ||
-            ServiceProvider.GlobalProvider.GetService(typeof(SComponentModel)) is not IComponentModel components)
-            return null;
-
-        var view = components.GetService<IVsEditorAdaptersFactoryService>()?.GetWpfTextView(activeView);
-        return view is { IsClosed: false } && view.TextBuffer.ContentType.IsOfType(ODataContentType.Name) ? view : null;
-    }
 }
 
 internal abstract class ODataExecutionCommand<T> : ODataEditorCommand<T> where T : class, new()

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -17,13 +18,14 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.VisualStudio.PlatformUI;
-using XrmTools.Core.Repositories;
+using Microsoft.VisualStudio.Imaging;
+using XrmTools.FetchXml.Model;
+using XrmTools.Helpers;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Options;
 using XrmTools.Shell.Styles;
 using XrmTools.WebApi;
-using XrmTools.WebApi.Methods;
-using XrmTools.Xrm.Repositories;
+using EditorMarginPlacement = XrmTools.Shell.Controls.EditorMarginPlacement;
 using ShellButton = XrmTools.Shell.Controls.Button;
 using ShellContextMenu = XrmTools.Shell.Controls.ContextMenu;
 using ShellDataGrid = XrmTools.Shell.Controls.DataGrid;
@@ -31,56 +33,67 @@ using ShellDataGridTextColumn = XrmTools.Shell.Controls.DataGridTextColumn;
 using ShellMenuItem = XrmTools.Shell.Controls.MenuItem;
 using ShellProgressControl = XrmTools.Shell.Controls.ProgressControl;
 using ShellTextBlock = XrmTools.Shell.Controls.TextBlock;
+using static XrmTools.Shell.Controls.EditorToolbarButton;
 
-internal class BrowserMargin : DockPanel, IWpfTextViewMargin
+internal class BrowserMargin : DockPanel, IDisposable
 {
-    private readonly IWebApiService webApi;
-    private readonly IRepositoryFactory repositoryFactory;
+    private readonly FetchXmlQueryService queries;
     private readonly FetchXmlDocument document;
     private readonly ITextView textView;
     private readonly Dictionary<DataGridColumn, int> columnIndexes = [];
+    private readonly Thumb splitter = new();
     private ShellDataGrid resultsGrid = null!;
     private ShellTextBlock statusText = null!;
     private ShellButton actionButton = null!;
+    private FetchXmlResultActions resultActions = null!;
     private ShellProgressControl progressIndicator = null!;
     private CancellationTokenSource? activeFetchCts;
     private Guid? activeRequestId;
     private bool isDisposed;
+    private bool keyboardScopeAttached;
     private CancellationTokenSource? pendingFetchCts;
     private Border statusBadge = null!;
     private TextBlock statusLabel = null!;
     private TextBox errorDetails = null!;
-    private bool hasResults;
+    private FetchXmlResultSet? displayedResults;
+    private FetchXmlRun? displayedRun;
+    private StackPanel pager = null!;
+    private ShellButton previousPage = null!;
+    private ShellButton nextPage = null!;
+    private ShellTextBlock pageLabel = null!;
+    private bool isExplicitExecution;
     private bool explicitlyShown;
     private bool previewEnabled = FetchXmlOptions.Instance.EnableFetchXmlPreviewWindow;
-    internal FetchXmlPreviewLocation PreviewLocation { get; } = FetchXmlOptions.Instance.PreviewWindowLocation;
+    internal EditorMarginPlacement Placement { get; }
     internal bool IsExecuting => activeFetchCts is { IsCancellationRequested: false };
     internal event EventHandler? ExecutionStateChanged;
 
-    public BrowserMargin(ITextView textView, IWebApiService webApi, IRepositoryFactory repositoryFactory, ILogger logger)
+    public BrowserMargin(ITextView textView, FetchXmlQueryService queries, ILogger logger)
     {
-        this.webApi = webApi ?? throw new ArgumentNullException(nameof(webApi));
-        this.repositoryFactory = repositoryFactory ?? throw new ArgumentNullException(nameof(repositoryFactory));
+        this.queries = queries ?? throw new ArgumentNullException(nameof(queries));
         this.textView = textView ?? throw new ArgumentNullException(nameof(textView));
         document = textView.TextBuffer.GetFetchXmlDocument(logger);
 
         Visibility = previewEnabled ? Visibility.Visible : Visibility.Collapsed;
         SetResourceReference(BackgroundProperty, VsBrushes.ToolWindowBackgroundKey);
 
+        Placement = new EditorMarginPlacement(this,
+            FetchXmlOptions.Instance.PreviewWindowLocation == FetchXmlPreviewLocation.Vertical, ConfigureLayout);
+        var layoutMenu = new ShellContextMenu();
+        Placement.AddMoveCommand(layoutMenu);
+        ContextMenu = layoutMenu;
         CreateMarginControls(CreateResultsView());
+        ConfigureLayout(Placement.IsRight);
 
         Loaded += OnLoaded;
+        textView.GotAggregateFocus += OnViewFocus;
+        AttachKeyboardScope();
         textView.Closed += OnViewClosed;
         document.Parsed += UpdateResults;
         FetchXmlOptions.Saved += OptionsSaved;
     }
 
-    public FrameworkElement VisualElement => this;
-
-    public double MarginSize => Visibility == Visibility.Collapsed ? 0 :
-        PreviewLocation == FetchXmlPreviewLocation.Vertical ? ActualWidth : ActualHeight;
-
-    public bool Enabled => !isDisposed;
+    internal bool Enabled => !isDisposed;
 
     private void OnViewClosed(object sender, EventArgs e) => Dispose();
 
@@ -90,11 +103,13 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
 
         isDisposed = true;
         Loaded -= OnLoaded;
+        textView.GotAggregateFocus -= OnViewFocus;
         textView.Closed -= OnViewClosed;
         document.Parsed -= UpdateResults;
         FetchXmlOptions.Saved -= OptionsSaved;
         resultsGrid.Sorting -= ResultsGridSorting;
         actionButton.Click -= ActionButtonClick;
+        resultActions.CancelExport();
 
         activeFetchCts?.Cancel();
         pendingFetchCts?.Cancel();
@@ -115,16 +130,14 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
 
     public void TriggerFetch(bool immediate = true) => ScheduleFetch(immediate ? 0 : 350);
 
-    public ITextViewMargin GetTextViewMargin(string marginName) => marginName ==
-        (PreviewLocation == FetchXmlPreviewLocation.Vertical ? nameof(PreviewMarginVerticalProvider) :
-        nameof(PreviewMarginHorizontalProvider)) ? this : null;
-
     private FrameworkElement CreateResultsView()
     {
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var toolbar = new DockPanel { Margin = Spacings.S };
         statusText = new ShellTextBlock
@@ -134,15 +147,12 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
             VerticalAlignment = VerticalAlignment.Center,
         };
         statusText.SetResourceReference(TextBlock.ForegroundProperty, ShellColors.TextFillPrimaryBrushKey);
-        actionButton = new ShellButton
-        {
-            Content = "Execute",
-            Kind = ButtonKind.Standard,
-            Margin = Spacings.LeftS,
-            MinWidth = 72,
-        };
+        actionButton = IconButton();
+        SetIconButtonAction(actionButton, KnownMonikers.Play, "Execute query", "Ctrl+Shift+E");
         actionButton.Click += ActionButtonClick;
         DockPanel.SetDock(actionButton, Dock.Right);
+        resultActions = new FetchXmlResultActions(CaptureResults, () => displayedRun, document.FileName);
+        DockPanel.SetDock(resultActions, Dock.Right);
 
         progressIndicator = new ShellProgressControl
         {
@@ -157,6 +167,7 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         };
         DockPanel.SetDock(progressIndicator, Dock.Right);
 
+        toolbar.Children.Add(resultActions);
         toolbar.Children.Add(actionButton);
         toolbar.Children.Add(progressIndicator);
         statusLabel = new TextBlock { FontWeight = FontWeights.SemiBold };
@@ -198,8 +209,55 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         resultsGrid.ContextMenu = CreateResultsContextMenu();
         Grid.SetRow(resultsGrid, 2);
         root.Children.Add(resultsGrid);
+        var pageControls = CreatePager();
+        Grid.SetRow(pageControls, 3);
+        root.Children.Add(pageControls);
+        Grid.SetRow(resultActions.ExportProgress, 4);
+        root.Children.Add(resultActions.ExportProgress);
 
         return root;
+    }
+
+    private FrameworkElement CreatePager()
+    {
+        pager = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = Spacings.S, Visibility = Visibility.Collapsed,
+        };
+        previousPage = IconButton();
+        SetIconButtonAction(previousPage, KnownMonikers.Previous, "Previous page");
+        previousPage.Click += (_, _) => Navigate(-1);
+        nextPage = IconButton();
+        SetIconButtonAction(nextPage, KnownMonikers.Next, "Next page");
+        nextPage.Click += (_, _) => Navigate(1);
+        pageLabel = new ShellTextBlock { Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
+        pageLabel.SetResourceReference(TextBlock.ForegroundProperty, ShellColors.TextFillPrimaryBrushKey);
+        pager.Children.Add(previousPage);
+        pager.Children.Add(pageLabel);
+        pager.Children.Add(nextPage);
+        return pager;
+    }
+
+    private void Navigate(int direction)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var run = displayedRun;
+        if (isDisposed || activeFetchCts is not null || run is null ||
+            !(direction < 0 ? run.HasPrevious : run.HasNext)) return;
+        pendingFetchCts?.Cancel();
+        int page = run.CurrentPage + direction;
+        ThreadHelper.JoinableTaskFactory.RunAsync(() => ExecuteAndRenderAsync(CancellationToken.None, false, run, page))
+            .FileAndForget("XrmTools/FetchXml/Page");
+    }
+
+    private void UpdatePager()
+    {
+        if (displayedRun is not { } run || displayedResults is not { } results) return;
+        pager.Visibility = run.HasPrevious || run.HasNext ? Visibility.Visible : Visibility.Collapsed;
+        pageLabel.Text = $"Page {run.CurrentPage:N0} | {results.Rows.Count:N0} rows";
+        previousPage.IsEnabled = activeFetchCts is null && run.HasPrevious;
+        nextPage.IsEnabled = activeFetchCts is null && run.HasNext;
     }
 
     private ShellContextMenu CreateResultsContextMenu()
@@ -211,13 +269,23 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
             Command = ApplicationCommands.Copy,
             CommandTarget = resultsGrid,
         });
+        Placement.AddMoveCommand(menu);
         return menu;
+    }
+
+    private void OnViewFocus(object sender, EventArgs e) => AttachKeyboardScope();
+
+    private void AttachKeyboardScope()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!keyboardScopeAttached)
+            keyboardScopeAttached = EditorCommandRouting.TryAttachKeyboardScope(textView, PackageGuids.FetchXmlKeyboardScope);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
-        if (FetchXmlOptions.Instance.RunQueryOnDocumentOpen && document.XmlDocument is not null && !document.IsParsing)
+        if (FetchXmlOptions.Instance.RunQueryOnDocumentOpen)
         {
             ScheduleFetch(200);
         }
@@ -237,7 +305,7 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
             activeFetchCts?.Cancel();
             return;
         }
-        ScheduleFetch(0);
+        ScheduleFetch(0, promptForParameters: true);
     }
 
     private void OptionsSaved(FetchXmlOptions options) => RefreshAsync().FireAndForget();
@@ -250,19 +318,19 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         }
     }
 
-    private void ScheduleFetch(int delayMilliseconds = 350)
+    private void ScheduleFetch(int delayMilliseconds = 350, bool promptForParameters = false)
     {
         ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (isDisposed) return;
+            if (isDisposed || (isExplicitExecution && !promptForParameters)) return;
             pendingFetchCts?.Cancel();
             var pending = new CancellationTokenSource();
             pendingFetchCts = pending;
             try
             {
                 await Task.Delay(delayMilliseconds, pending.Token);
-                await ExecuteAndRenderAsync(pending.Token);
+                await ExecuteAndRenderAsync(pending.Token, promptForParameters);
             }
             catch (OperationCanceledException) { }
             finally
@@ -274,7 +342,8 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         }).FileAndForget("XrmTools/FetchXml/Execute");
     }
 
-    private async Task ExecuteAndRenderAsync(CancellationToken debounceToken)
+    private async Task ExecuteAndRenderAsync(CancellationToken debounceToken, bool promptForParameters,
+        FetchXmlRun? run = null, int page = 0)
     {
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         if (isDisposed) return;
@@ -282,27 +351,41 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         activeFetchCts?.Cancel();
         using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(debounceToken);
         activeFetchCts = executionCts;
+        isExplicitExecution = promptForParameters || run is not null;
         var cancellationToken = executionCts.Token;
-        var queryText = textView.TextSnapshot.GetText();
+        var queryText = run is null ? textView.TextSnapshot.GetText() : null;
+        int pageSize = FetchXmlOptions.Instance.PageSize;
         var requestId = Guid.NewGuid();
         activeRequestId = requestId;
 
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         SetLoading(true);
+        UpdatePager();
 
-        FetchQueryResultModel? result = null;
+        var stopwatch = Stopwatch.StartNew();
         FetchXmlResultSet? resultSet = null;
         Exception? error = null;
         try
         {
-            result = await ExecuteFetchXmlAsync(queryText, cancellationToken).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(result.Error))
+            if (run is null)
             {
-                resultSet = await Task.Run(() => FetchXmlResultSet.Create(result.Records), cancellationToken).ConfigureAwait(false);
+                var query = await Task.Run(() => FetchXmlExecutionInput.ParseAsync(queryText!, cancellationToken,
+                    promptForParameters ? PromptForParametersAsync : null), cancellationToken).ConfigureAwait(false);
+                run = await queries.StartAsync(query, pageSize, cancellationToken).ConfigureAwait(false);
+                page = run.FirstPage;
+            }
+
+            var result = await Task.Run(() => run.ReadAsync(page, cancellationToken), cancellationToken).ConfigureAwait(false);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+            if (activeRequestId == requestId && !isDisposed)
+            {
+                run.Show(page, result);
+                resultSet = result.Rows;
             }
         }
         catch (OperationCanceledException)
         {
+            executionCts.Cancel();
         }
         catch (Exception ex)
         {
@@ -317,64 +400,37 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
                 if (cancellationToken.IsCancellationRequested)
                 {
                     SetStatus("Canceled", 0);
-                    statusText.Text = hasResults ? "Previous results retained." : "Query canceled.";
+                    statusText.Text = displayedResults is not null ? "Previous results retained." : "Query canceled.";
                 }
                 else if (error is not null)
                 {
-                    ShowError(error.Message);
+                    ShowError(error is ServiceException serviceError ? serviceError.ODataError?.Error?.Message ?? error.Message : error.Message);
                 }
-                else if (result?.Error is { Length: > 0 } resultError)
+                else if (run is not null && resultSet is not null)
                 {
-                    ShowError(resultError);
-                }
-                else if (result is not null)
-                {
-                    ShowResult(resultSet ?? FetchXmlResultSet.Empty, result.ElapsedMs, result.MoreRecords);
+                    displayedRun = run;
+                    ShowResult(resultSet, stopwatch.ElapsedMilliseconds, run.HasNext);
                 }
                 else
                 {
                     ShowError("The query did not return a result.");
                 }
                 activeFetchCts = null;
+                isExplicitExecution = false;
                 SetLoading(false);
+                UpdatePager();
                 activeRequestId = null;
             }
         }
     }
 
-    private async Task<FetchQueryResultModel> ExecuteFetchXmlAsync(string rawXml, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<(string Name, bool IsElementParameter), string>?> PromptForParametersAsync(
+        IReadOnlyList<FetchParameter> parameters, CancellationToken cancellationToken)
     {
-        var query = await Task.Run(() => FetchXmlExecutionInput.ParseAsync(rawXml, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-        using var repository = repositoryFactory.CreateRepository<IEntityMetadataRepository>();
-        var entity = await repository.GetAsync(query.EntityName, cancellationToken).ConfigureAwait(false);
-
-        var stopwatch = Stopwatch.StartNew();
-        try
-        {
-            var response = await webApi.FetchXmlAsync(entity.EntitySetName, query.Xml, false, cancellationToken).ConfigureAwait(false);
-            if (response is null) return new FetchQueryResultModel { Error = "The Web API returned no response." };
-            stopwatch.Stop();
-            return new FetchQueryResultModel
-            {
-                Records = response.Records,
-                ElapsedMs = stopwatch.ElapsedMilliseconds,
-                MoreRecords = response.MoreRecords,
-            };
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (ServiceException ex)
-        {
-            return new FetchQueryResultModel { Error = ex.ODataError?.Error?.Message ?? ex.Message };
-        }
-        catch (Exception ex)
-        {
-            return new FetchQueryResultModel { Error = ex.Message };
-        }
-        finally
-        {
-            if (stopwatch.IsRunning) stopwatch.Stop();
-        }
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var dialog = new FetchXmlParameterDialog(parameters);
+        return dialog.ShowModal() == true ? dialog.GetOverrides() : null;
     }
 
     private void ShowResult(FetchXmlResultSet resultSet, long elapsedMilliseconds, bool moreRecords)
@@ -411,16 +467,27 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         }
 
         resultsGrid.ItemsSource = resultSet.Rows;
-        hasResults = true;
+        displayedResults = resultSet;
+        resultActions.UpdateAvailability(resultSet.Rows.Count > 0 && resultSet.Columns.Count > 0);
         SetStatus("Success", 200);
         statusText.Text = $"Records: {resultSet.Rows.Count:N0} | Time: {elapsedMilliseconds:N0} ms"
             + (moreRecords ? " | More records available" : string.Empty);
     }
 
+    private FetchXmlResultExport? CaptureResults()
+    {
+        if (isDisposed || displayedResults is not { Rows.Count: > 0, Columns.Count: > 0 } results)
+            return null;
+
+        var columns = resultsGrid.Columns.OrderBy(column => column.DisplayIndex)
+            .Select(column => results.Columns[columnIndexes[column]]).ToArray();
+        return new FetchXmlResultExport(columns, resultsGrid.Items.OfType<FetchXmlResultRow>().ToArray());
+    }
+
     private void ShowError(string message)
     {
         SetStatus("Error", 500);
-        statusText.Text = hasResults ? "Previous results retained." : "Query failed.";
+        statusText.Text = displayedResults is not null ? "Previous results retained." : "Query failed.";
         errorDetails.Text = message;
         errorDetails.Visibility = Visibility.Visible;
     }
@@ -439,13 +506,14 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         if (loading)
         {
             SetStatus("Running", 0);
-            statusText.Text = hasResults ? "Executing query · Previous results retained." : "Executing query…";
+            statusText.Text = displayedResults is not null ? "Executing query · Previous results retained." : "Executing query…";
             errorDetails.Clear();
             errorDetails.Visibility = Visibility.Collapsed;
         }
         progressIndicator.IsRunning = loading;
         progressIndicator.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
-        actionButton.Content = loading ? "Cancel" : "Execute";
+        if (loading) SetIconButtonAction(actionButton, KnownMonikers.Stop, "Cancel query");
+        else SetIconButtonAction(actionButton, KnownMonikers.Play, "Execute query", "Ctrl+Shift+E");
         ExecutionStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -472,12 +540,6 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
 
     private void CreateMarginControls(FrameworkElement content)
     {
-        bool vertical = PreviewLocation == FetchXmlPreviewLocation.Vertical;
-        if (vertical) { Width = Math.Max(150, FetchXmlOptions.Instance.FetchXmlPreviewWindowWidth); MinWidth = 150; }
-        else { Height = Math.Max(100, FetchXmlOptions.Instance.FetchXmlPreviewWindowHeight); MinHeight = 100; }
-        var splitter = new Thumb { Cursor = vertical ? Cursors.SizeWE : Cursors.SizeNS };
-        if (vertical) splitter.Width = 5;
-        else splitter.Height = 5;
         var template = new ControlTemplate(typeof(Thumb));
         var border = new FrameworkElementFactory(typeof(Border));
         border.SetResourceReference(Border.BackgroundProperty, ShellColors.ControlStrokeDefaultBrushKey);
@@ -485,18 +547,30 @@ internal class BrowserMargin : DockPanel, IWpfTextViewMargin
         splitter.Template = template;
         splitter.DragDelta += (_, e) =>
         {
-            if (vertical) Width = Math.Max(150, Math.Min(1600, Width - e.HorizontalChange));
+            if (Placement.IsRight) Width = Math.Max(150, Math.Min(1600, Width - e.HorizontalChange));
             else Height = Math.Max(100, Math.Min(800, Height - e.VerticalChange));
         };
         splitter.DragCompleted += (_, _) =>
         {
-            if (vertical) FetchXmlOptions.Instance.FetchXmlPreviewWindowWidth = (int)Width;
+            if (Placement.IsRight) FetchXmlOptions.Instance.FetchXmlPreviewWindowWidth = (int)Width;
             else FetchXmlOptions.Instance.FetchXmlPreviewWindowHeight = (int)Height;
             FetchXmlOptions.Instance.Save();
         };
-        SetDock(splitter, vertical ? Dock.Left : Dock.Top);
         Children.Add(splitter);
         Children.Add(content);
+    }
+
+    private void ConfigureLayout(bool onRight)
+    {
+        var options = FetchXmlOptions.Instance;
+        MinWidth = onRight ? 150 : 0;
+        MinHeight = onRight ? 0 : 100;
+        Width = onRight ? Math.Max(150, options.FetchXmlPreviewWindowWidth) : double.NaN;
+        Height = onRight ? double.NaN : Math.Max(100, options.FetchXmlPreviewWindowHeight);
+        splitter.Width = onRight ? 5 : double.NaN;
+        splitter.Height = onRight ? double.NaN : 5;
+        splitter.Cursor = onRight ? Cursors.SizeWE : Cursors.SizeNS;
+        SetDock(splitter, onRight ? Dock.Left : Dock.Top);
     }
 
     private sealed class SingleLineTextConverter : IValueConverter

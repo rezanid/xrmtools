@@ -377,7 +377,7 @@ internal class FetchXmlParser
         return string.Equals(s, "inner", StringComparison.OrdinalIgnoreCase) ? Model.JoinType.Inner : Model.JoinType.Outer;
     }
 
-    private static void CollectFxSettings(XmlDocumentSyntax doc, IDictionary<string, string> settings)
+    internal static void CollectFxSettings(XmlDocumentSyntax doc, IDictionary<string, string> settings)
     {
         if (doc == null) return;
         foreach (var node in doc.ChildNodes)

@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using XrmTools.Connections;
+using XrmTools.Environments;
 
 namespace XrmTools.Cli;
 
@@ -45,13 +47,28 @@ internal sealed class DataverseChoiceOptions
     public static async Task<string?> ReadMetadataTypeAsync(Stream stream, CancellationToken token)
     {
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-        return StringProperty(document.RootElement, "AttributeType") switch
-        {
-            "Picklist" => "PicklistAttributeMetadata",
-            "State" => "StateAttributeMetadata",
-            "Status" => "StatusAttributeMetadata",
-            _ => null
-        };
+        return MetadataTypeForColumn(StringProperty(document.RootElement, "AttributeType"));
+    }
+
+    internal static string? MetadataTypeForColumn(string? type) => type switch
+    {
+        "Picklist" or "PicklistType" => "PicklistAttributeMetadata",
+        "State" or "StateType" => "StateAttributeMetadata",
+        "Status" or "StatusType" => "StatusAttributeMetadata",
+        "MultiSelectPicklist" or "MultiSelectPicklistType" => "MultiSelectPicklistAttributeMetadata",
+        _ => null
+    };
+
+    internal static async Task<DataverseChoiceOptions> LoadAsync(BackendConnections connections, EnvironmentProfile profile,
+        DataverseChoiceColumn column, string metadataType, CancellationToken token)
+    {
+        string path = $"{column.MetadataPath}/Microsoft.Dynamics.CRM.{metadataType}?$select=LogicalName&$expand=OptionSet($select=Options),GlobalOptionSet($select=Options)";
+        using var request = new HttpRequestMessage(HttpMethod.Get, DataverseWebApi.ApiRoot + path);
+        request.Headers.Accept.ParseAdd("application/json");
+        using var response = await connections.SendAsync(profile, request, token, null, null);
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync(token);
+        return await ReadAsync(stream, token);
     }
 
     public static async Task<DataverseChoiceOptions> ReadAsync(Stream stream, CancellationToken token)

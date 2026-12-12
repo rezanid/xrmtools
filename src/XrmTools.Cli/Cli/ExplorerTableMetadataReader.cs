@@ -13,11 +13,11 @@ internal static class ExplorerTableMetadataReader
     private const string SolutionTables = "solutioncomponents?$select=objectid&$filter=componenttype eq 1 and _solutionid_value eq ";
     private const string Forms = "systemforms?$select=formid,name,description,type,formactivationstate,formpresentation,isdefault,publishedon,uniquename&$filter=objecttypecode eq ";
     private const string Views = "savedqueries?$select=savedqueryid,name,description,querytype,isquickfindquery,isdefault,modifiedon&$filter=returnedtypecode eq ";
-    private const string Expansion =
-        "Attributes($select=LogicalName,SchemaName,AttributeType,AttributeOf,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn)," +
+    private const string ColumnFields = "LogicalName,SchemaName,AttributeType,AttributeOf,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn";
+    private const string RelationAndKeyExpansions =
         "ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName)," +
         "OneToManyRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName)," +
-        "ManyToManyRelationships($select=SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1NavigationPropertyName,Entity2NavigationPropertyName)," +
+        "ManyToManyRelationships($select=SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1NavigationPropertyName,Entity2NavigationPropertyName,Entity1IntersectAttribute,Entity2IntersectAttribute)," +
         "Keys($select=LogicalName,SchemaName,EntityLogicalName,KeyAttributes)";
 
     public static async Task<ExplorerTableChildren> ReadChildrenAsync(BackendConnections connections, EnvironmentProfile profile,
@@ -77,6 +77,15 @@ internal static class ExplorerTableMetadataReader
             .ToArray();
     }
 
+    internal static async Task<HashSet<string>> ListLogicalNamesAsync(BackendConnections connections, EnvironmentProfile profile,
+        CancellationToken token)
+    {
+        var tables = await ListPagesAsync(connections, profile, "EntityDefinitions?$select=LogicalName", "table names",
+            DataverseMetadataJson.Default.PageOfTableSummary, token);
+        return tables.Select(table => table.LogicalName).OfType<string>()
+            .Where(name => name.Length > 0).ToHashSet(StringComparer.Ordinal);
+    }
+
     public static async Task<ExplorerSolution[]> ListSolutionsAsync(BackendConnections connections, EnvironmentProfile profile,
         CancellationToken token)
     {
@@ -121,12 +130,14 @@ internal static class ExplorerTableMetadataReader
     }
 
     public static async Task<ExplorerTableMetadata> ReadAsync(BackendConnections connections, EnvironmentProfile profile,
-        string table, CancellationToken token)
+        string table, CancellationToken token, bool includeAttributeTypeName = false)
     {
         ValidateLogicalName(table);
 
+        var typeNameField = includeAttributeTypeName ? ",AttributeTypeName" : "";
+        var expansion = $"Attributes($select={ColumnFields}{typeNameField}),{RelationAndKeyExpansions}";
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(
-            DataverseWebApi.ApiRoot + $"EntityDefinitions(LogicalName='{table}')?$select=LogicalName&$expand=" + Expansion, UriKind.Relative));
+            DataverseWebApi.ApiRoot + $"EntityDefinitions(LogicalName='{table}')?$select=LogicalName,DisplayName,TableType,Description,PrimaryIdAttribute&$expand=" + expansion, UriKind.Relative));
         using var response = await connections.SendAsync(profile, request, token, expectedPrincipal: null, readyToSend: null);
         if (!response.IsSuccessStatusCode)
             throw new ConnectionException($"Dataverse could not load metadata for table '{table}' (HTTP {(int)response.StatusCode}).");
@@ -156,13 +167,15 @@ internal static class ExplorerTableMetadataReader
             .Concat((metadata.OneToManyRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.OneToMany)))
             .Concat((metadata.ManyToManyRelationships ?? []).Select(relation => new ExplorerRelation(ExplorerRelationKind.ManyToMany,
                 relation.SchemaName, relation.Entity1LogicalName, null, relation.Entity2LogicalName, null, relation.IntersectEntityName,
-                relation.Entity1NavigationPropertyName, relation.Entity2NavigationPropertyName)))
+                relation.Entity1NavigationPropertyName, relation.Entity2NavigationPropertyName,
+                relation.Entity1IntersectAttribute, relation.Entity2IntersectAttribute)))
             .OrderBy(relation => relation.Kind).ThenBy(relation => relation.SchemaName ?? "", StringComparer.OrdinalIgnoreCase).ToArray();
 
         var keys = (metadata.Keys ?? []).OrderBy(key => key.LogicalName ?? "", StringComparer.OrdinalIgnoreCase)
             .Select(key => new ExplorerKey(key.LogicalName, key.SchemaName,
                 key.DisplayName?.UserLocalizedLabel?.Label ?? key.LogicalName ?? "Key", key.KeyAttributes)).ToArray();
-        return new(columns, relations, keys);
+        return new(columns, relations, keys, DisplayName(metadata.DisplayName, table), metadata.TableType,
+            LabelText(metadata.Description), metadata.PrimaryIdAttribute);
     }
 
     private static ExplorerRelation ToRelation(Relationship relation, ExplorerRelationKind kind) =>
@@ -192,7 +205,8 @@ internal static class ExplorerTableMetadataReader
         Label? DisplayName, Label? Description, string? TableType, string? PrimaryIdAttribute,
         string? PrimaryNameAttribute, string? OwnershipType, DateTime? ModifiedOn);
     internal sealed record TableMetadata(Column[]? Attributes, Relationship[]? ManyToOneRelationships,
-        Relationship[]? OneToManyRelationships, ManyToManyRelationship[]? ManyToManyRelationships, Key[]? Keys);
+        Relationship[]? OneToManyRelationships, ManyToManyRelationship[]? ManyToManyRelationships, Key[]? Keys,
+        Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute);
     internal sealed record Column(string? LogicalName, string? SchemaName, string? AttributeType, TypeName? AttributeTypeName,
         Label? DisplayName, Label? Description, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustomAttribute,
         DateTime? ModifiedOn, string? AttributeOf);
@@ -203,7 +217,8 @@ internal static class ExplorerTableMetadataReader
         string? ReferencingEntity, string? ReferencingAttribute, string? ReferencedEntityNavigationPropertyName,
         string? ReferencingEntityNavigationPropertyName);
     internal sealed record ManyToManyRelationship(string? SchemaName, string? Entity1LogicalName, string? Entity2LogicalName,
-        string? IntersectEntityName, string? Entity1NavigationPropertyName, string? Entity2NavigationPropertyName);
+        string? IntersectEntityName, string? Entity1NavigationPropertyName, string? Entity2NavigationPropertyName,
+        string? Entity1IntersectAttribute, string? Entity2IntersectAttribute);
     internal sealed record Key(string? LogicalName, string? SchemaName, Label? DisplayName, string[]? KeyAttributes);
 }
 

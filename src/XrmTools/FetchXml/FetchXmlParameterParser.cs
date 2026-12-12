@@ -3,6 +3,7 @@ namespace XrmTools.FetchXml;
 using Microsoft.Language.Xml;
 using System;
 using System.Collections.Generic;
+using System.Security;
 using System.Text;
 using XrmTools.FetchXml.Model;
 
@@ -12,7 +13,8 @@ using XrmTools.FetchXml.Model;
 internal static class FetchXmlParameterParser
 {
     public static (string defaultDocument, string tokenziedDocument, List<FetchParameter> parameters)
-        ParseParameters(XmlDocumentSyntax document, string rawDocument)
+        ParseParameters(XmlDocumentSyntax document, string rawDocument,
+            IReadOnlyDictionary<(string Name, bool IsElementParameter), string>? values = null)
     {
         if (document == null)
         {
@@ -30,12 +32,18 @@ internal static class FetchXmlParameterParser
             {
                 var node = paramNodes[i];
                 var param = parameters[i];
+                var value = param.DefaultValue;
+                if (values?.TryGetValue((param.Name, param.IsElementParameter), out var suppliedValue) == true)
+                {
+                    value = param.IsElementParameter ? suppliedValue : SecurityElement.Escape(suppliedValue)
+                        .Replace("\r", "&#xD;").Replace("\n", "&#xA;").Replace("\t", "&#x9;");
+                }
                 if (node is IXmlElement element)
                 {
                     defaultDocument.Remove(element.Start, element.FullWidth);
                     tokenizedDocument.Remove(element.Start, element.FullWidth);
 
-                    defaultDocument.Insert(element.Start, param.DefaultValue);
+                    defaultDocument.Insert(element.Start, value);
                     tokenizedDocument.Insert(element.Start, "{" + param.Name + "}");
                 }
                 else if (node is XmlAttributeSyntax attribute)
@@ -43,7 +51,7 @@ internal static class FetchXmlParameterParser
                     defaultDocument.Remove(attribute.ValueNode.Start + 1, attribute.ValueNode.Width - 2);
                     tokenizedDocument.Remove(attribute.ValueNode.Start + 1, attribute.ValueNode.Width - 2);
 
-                    defaultDocument.Insert(attribute.ValueNode.Start + 1, param.DefaultValue);
+                    defaultDocument.Insert(attribute.ValueNode.Start + 1, value);
                     tokenizedDocument.Insert(attribute.ValueNode.Start + 1, "{" + param.Name + "}");
                 }
             }
@@ -116,8 +124,8 @@ internal static class FetchXmlParameterParser
 
     public static FetchParameter TryParseParamAttribute(XmlAttributeSyntax attribute)
     {
-        var attrValue = attribute.Value;
-        if (string.IsNullOrEmpty(attrValue)) return null;
+        var attrValue = attribute?.Value;
+        if (attrValue is null || attrValue.Length == 0) return null;
         var startIndex = attrValue.IndexOf("{{", StringComparison.Ordinal);
         var endIndex = attrValue.IndexOf("}}", StringComparison.Ordinal);
         if (startIndex >= 0 && endIndex > startIndex)
@@ -130,6 +138,7 @@ internal static class FetchXmlParameterParser
                 {
                     Name = paramContent[..colonIndex],
                     DefaultValue = paramContent[(colonIndex + 1)..]?.Trim(),
+                    HasExplicitDefault = true,
                     IsElementParameter = false
                 };
             }

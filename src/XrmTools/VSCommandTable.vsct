@@ -475,6 +475,15 @@
           <LocCanonicalName>.XrmTools.ExecuteODataDocument</LocCanonicalName>
         </Strings>
       </Button>
+      <Button guid="XrmToolsCmdSetId" id="ExecuteFetchXmlQueryCmdId" priority="0x0102" type="Button">
+        <CommandFlag>CommandWellOnly</CommandFlag>
+        <Strings>
+          <ButtonText>Execute FetchXML Query</ButtonText>
+          <CommandName>ExecuteFetchXmlQuery</CommandName>
+          <CanonicalName>.XrmTools.ExecuteFetchXmlQuery</CanonicalName>
+          <LocCanonicalName>.XrmTools.ExecuteFetchXmlQuery</LocCanonicalName>
+        </Strings>
+      </Button>
       <!-- The native editor places Copy at 0x0300 and Paste at 0x0500 in this group. -->
       <Button guid="XrmToolsCmdSetId" id="CopyODataRelativeUrlCmdId" priority="0x0301" type="Button">
         <Parent guid="guidSHLMainMenu" id="IDG_VS_CODEWIN_TEXTEDIT" />
@@ -499,6 +508,7 @@
 
   <KeyBindings>
     <KeyBinding guid="XrmToolsCmdSetId" id="ExecuteODataRequestCmdId" editor="ODataKeyboardScope" key1="E" mod1="Control Shift" />
+    <KeyBinding guid="XrmToolsCmdSetId" id="ExecuteFetchXmlQueryCmdId" editor="FetchXmlKeyboardScope" key1="E" mod1="Control Shift" />
   </KeyBindings>
   
   <CommandPlacements>
@@ -546,6 +556,7 @@
 
   <Symbols>
     <GuidSymbol name="ODataKeyboardScope" value="{e365cf0e-2731-4a90-b76b-9a4c5211b907}" />
+    <GuidSymbol name="FetchXmlKeyboardScope" value="{6a1e915b-c4ab-4aad-bd90-7b35c16db084}" />
     <!-- Package -->
     <GuidSymbol name="XrmToolsPackageId" value="{9d0b1940-11e7-41cc-a95a-ad5a6ed3c73b}" />
     
@@ -616,6 +627,7 @@
       <IDSymbol name="ExecuteODataDocumentCmdId" value="0x2031" />
       <IDSymbol name="CopyODataRelativeUrlCmdId" value="0x2032" />
       <IDSymbol name="CopyODataAbsoluteUrlCmdId" value="0x2033" />
+      <IDSymbol name="ExecuteFetchXmlQueryCmdId" value="0x2034" />
 
     </GuidSymbol>
   </Symbols> 

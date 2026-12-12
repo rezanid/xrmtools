@@ -1,10 +1,8 @@
-using XrmTools.OData;
-using System.Buffers;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using StreamJsonRpc;
 using StreamJsonRpc.Protocol;
+using XrmTools.OData;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace XrmTools.Cli;
 
@@ -37,8 +35,7 @@ internal sealed partial class ODataLanguageServer
     internal sealed record CompletionList(bool IsIncomplete, CompletionItem[] Items, CompletionDefaults? ItemDefaults = null);
     internal sealed record CompletionDefaults(Range EditRange);
     internal sealed record CompletionItem(string Label, string Detail, int Kind, int InsertTextFormat,
-        string FilterText, string[]? CommitCharacters, CompletionData? Data, TextEdit TextEdit);
-    internal sealed record CompletionData(string XrmtoolsSymbol);
+        string FilterText, string[]? CommitCharacters, DataverseCompletionData? Data, TextEdit TextEdit);
     public readonly record struct TextEdit(Range Range, string NewText);
     public sealed record HoverResult(Range Range, MarkupContent Contents);
     public sealed record MarkupContent(string Kind, string Value);
@@ -106,41 +103,4 @@ internal sealed partial class ODataLanguageServer
     [JsonSerializable(typeof(CommonErrorData))]
     [JsonSerializable(typeof(RequestId))]
     internal sealed partial class ProtocolJson : JsonSerializerContext;
-
-    private sealed class LspFormatter : SystemTextJsonFormatter, IJsonRpcMessageTextFormatter
-    {
-        JsonRpcMessage IJsonRpcMessageFormatter.Deserialize(ReadOnlySequence<byte> content) => DeserializeMessage(content, Encoding);
-
-        JsonRpcMessage IJsonRpcMessageTextFormatter.Deserialize(ReadOnlySequence<byte> content, Encoding encoding) =>
-            DeserializeMessage(content, encoding);
-
-        private JsonRpcMessage DeserializeMessage(ReadOnlySequence<byte> content, Encoding encoding)
-        {
-            try
-            {
-                return Deserialize(content, encoding);
-            }
-            catch (InvalidOperationException) when (encoding.CodePage == Encoding.UTF8.CodePage)
-            {
-                // The old formatter accepted explicit null params on parameterless messages.
-                // StreamJsonRpc's UTF-8 formatter expects an object, an array, or an omitted member.
-                using var document = JsonDocument.Parse(content);
-                var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object ||
-                    !root.TryGetProperty("method", out var method) || method.ValueKind != JsonValueKind.String ||
-                    !root.TryGetProperty("params", out var args) || args.ValueKind != JsonValueKind.Null)
-                    throw;
-
-                var bytes = new ArrayBufferWriter<byte>();
-                using (var writer = new Utf8JsonWriter(bytes))
-                {
-                    writer.WriteStartObject();
-                    foreach (var property in root.EnumerateObject())
-                        if (!property.NameEquals("params")) property.WriteTo(writer);
-                    writer.WriteEndObject();
-                }
-                return Deserialize(new ReadOnlySequence<byte>(bytes.WrittenMemory), encoding);
-            }
-        }
-    }
 }
