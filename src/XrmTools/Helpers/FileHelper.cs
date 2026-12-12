@@ -52,23 +52,31 @@ internal static class FileHelper
         return workspace.CurrentSolution.Projects.FirstOrDefault(p => p.FilePath == projectFilePath);
     }
 
-    public static async Task AddItemAsync(string name, string content, SolutionItem activeItem, bool selectItem = false)
+    public static Task AddItemAsync(string name, string content, SolutionItem activeItem, bool selectItem = false)
     {
-        if (activeItem is null || string.IsNullOrWhiteSpace(name) || content is null) return;
-        ValidatePath(name);
+        if (string.IsNullOrWhiteSpace(name)) return Task.CompletedTask;
+        return AddItemAsync(_ => name, content, activeItem, selectItem);
+    }
+
+    internal static async Task AddItemAsync(Func<string, string> getFileName, string content,
+        SolutionItem activeItem, bool selectItem = false)
+    {
+        if (activeItem is null || content is null) return;
 
         var proj = activeItem.Type is SolutionItemType.Project or SolutionItemType.VirtualProject or SolutionItemType.MiscProject
             ? activeItem as Community.VisualStudio.Toolkit.Project
             : activeItem.FindParent(SolutionItemType.Project) as Community.VisualStudio.Toolkit.Project;
 
         var path = FindPath(activeItem);
-        if (path == null)
+        var directory = path is not null && Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(directory))
         {
             await VS.MessageBox.ShowErrorAsync(Vsix.Name, "Could not determine where to create the new file.");
             return;
         }
-        if (!Directory.Exists(path)) path = Path.GetDirectoryName(path);
-        string filePath = Path.Combine(path, name);
+        var name = getFileName(directory);
+        ValidatePath(name);
+        string filePath = Path.Combine(directory, name);
         FileInfo file = new (filePath);
 
         if (file.Exists)
@@ -162,7 +170,8 @@ internal static class FileHelper
 
     private static async Task WriteToDiskAsync(string file, string content)
     {
-        using StreamWriter writer = new StreamWriter(file, false, Encoding.UTF8);
+        using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
+        using var writer = new StreamWriter(stream, Encoding.UTF8);
         await writer.WriteAsync(content);
     }
 }

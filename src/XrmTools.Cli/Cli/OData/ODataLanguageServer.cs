@@ -275,15 +275,21 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         var keys = context.Key.HasValue && context.EntitySet is { } set && state.Value?.GetKeyShape(set) is not null
             ? GetAlternateKeys(selected) : default;
         bool emptyFilter = context.Filter is { } filter && filter.Value.Slice(text).Trim().IsEmpty;
+        bool choicesLoading = false;
         var suggestions = state.Value is { } schema
             ? choices is not null && context.Filter is { } filterContext
-                ? filterContext.GetItems(schema, text, offset, column => choices.GetOrLoad((selected, column)).Value)
+                ? filterContext.GetItems(schema, text, offset, column =>
+                {
+                    var options = choices.GetOrLoad((selected, column));
+                    choicesLoading |= options.Loading;
+                    return options.Value;
+                })
                 : context.GetItems(schema, text, offset, keys.Value, target.Method)
             : emptyFilter ? ODataFilterCompletion.GetStarterFunctions(offset) : [];
         var items = ToWireItems(suggestions, context.Expand ? 18 : context is { EntitySet: null, Filter: null, OrderBy: null } ? 7 : 10,
             line, part.Column - part.Offset, part);
         // Ask again on keystrokes so clients can match short and qualified operation names.
-        bool isIncomplete = state.Loading || keys.Loading || context.EntitySet is null ||
+        bool isIncomplete = state.Loading || keys.Loading || choicesLoading || context.EntitySet is null ||
             suggestions.Length == 0 || suggestions.Length == ODataCompletionContext.Limit;
         bool emptyProjection = (context is { EntitySet: not null, Key: null, Operation: null, Filter: null } || context.OrderBy.HasValue) &&
             context.Replacement == new UrlSpan(offset, offset);

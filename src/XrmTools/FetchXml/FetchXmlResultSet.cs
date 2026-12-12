@@ -11,7 +11,7 @@ using System.Linq;
 
 internal sealed class FetchXmlResultSet
 {
-    private const string FormattedValueSuffix = "@OData.Community.Display.V1.FormattedValue";
+    internal const string FormattedValueSuffix = "@OData.Community.Display.V1.FormattedValue";
 
     private FetchXmlResultSet(IReadOnlyList<FetchXmlResultColumn> columns, IReadOnlyList<FetchXmlResultRow> rows)
     {
@@ -56,9 +56,9 @@ internal sealed class FetchXmlResultSet
         return new FetchXmlResultSet(columns, rows);
     }
 
-    private static bool IsAnnotation(string name) => name.Contains("@");
+    internal static bool IsAnnotation(string name) => name.Contains("@");
 
-    private static string ToDisplayText(JToken? value)
+    internal static string ToDisplayText(JToken? value)
     {
         if (value is null || value.Type is JTokenType.Null or JTokenType.Undefined) return string.Empty;
         if (value is JValue scalar)

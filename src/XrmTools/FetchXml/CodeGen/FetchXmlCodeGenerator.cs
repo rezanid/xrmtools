@@ -88,10 +88,7 @@ internal sealed class FetchXmlCodeGenerator : BaseCodeGeneratorWithSiteAsync
             return Encoding.UTF8.GetBytes("// Invalid FetchXML input: root element is not <fetch>.");
         }
 
-        var cleanDocument = CleanupFetchXmlDocument(document);
-        var fetchXmlString = cleanDocument.ToFullString();
-        var inputModel = await ParseFetchXmlAsync(cleanDocument, fetchXmlString, CancellationToken.None).ConfigureAwait(false);
-        inputModel.Raw = fetchXmlString;
+        var inputModel = await CreateTemplateModelAsync(document, cancellationToken).ConfigureAwait(false);
 
         Generator.Config = new XrmCodeGenConfig
         {
@@ -112,6 +109,17 @@ internal sealed class FetchXmlCodeGenerator : BaseCodeGeneratorWithSiteAsync
         return Encoding.UTF8.GetBytes(Generator.GenerateCode(inputModel));
     }
 
+    internal static async Task<Model.FetchQuery> CreateTemplateModelAsync(
+        XmlDocumentSyntax document, CancellationToken cancellationToken = default)
+    {
+        var cleanDocument = CleanupFetchXmlDocument(document);
+        var fetchXml = cleanDocument.ToFullString();
+        var model = await new FetchXmlParser().ParseAsync(cleanDocument, fetchXml, cancellationToken).ConfigureAwait(false);
+        FetchXmlParser.CollectFxSettings(document, model.Settings);
+        model.Raw = fetchXml;
+        return model;
+    }
+
     private static XmlDocumentSyntax CleanupFetchXmlDocument(XmlDocumentSyntax document)
     {
         var nodeToRemove = new List<SyntaxNode>();
@@ -130,14 +138,6 @@ internal sealed class FetchXmlCodeGenerator : BaseCodeGeneratorWithSiteAsync
             }
         }
         return document.RemoveNodes(nodeToRemove, SyntaxRemoveOptions.KeepNoTrivia);
-    }
-
-    private async Task<Model.FetchQuery> ParseFetchXmlAsync(
-        XmlDocumentSyntax docSyntax, string rawDocument, CancellationToken cancellationToken)
-    {
-        if (docSyntax == null) throw new ArgumentNullException(nameof(docSyntax));
-        var parser = new FetchXmlParser();
-        return await parser.ParseAsync(docSyntax, rawDocument, cancellationToken).ConfigureAwait(false);
     }
 
     private string GetDefaultNamespace(string inputFilePath)

@@ -41,6 +41,12 @@ internal class FetchXmlOptions : BaseOptionModel<FetchXmlOptions>
     public bool RunQueryOnDocumentOpen { get; set; } = false;
 
     [Category("FetchXML Preview")]
+    [DisplayName("Default page size")]
+    [Description("Rows per page for queries without a count attribute. Applies when the query runs.")]
+    [DefaultValue(XrmTools.FetchXml.FetchXmlRun.DefaultPageSize)]
+    public int PageSize { get; set; } = XrmTools.FetchXml.FetchXmlRun.DefaultPageSize;
+
+    [Category("FetchXML Preview")]
     [DisplayName("Preview window width")]
     [Description("The width in pixels of the preview window.")]
     [DefaultValue(500)]

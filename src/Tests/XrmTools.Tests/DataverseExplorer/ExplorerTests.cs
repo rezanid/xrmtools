@@ -15,6 +15,7 @@ using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.ViewModels;
 using XrmTools.DataverseExplorer.Views;
 using XrmTools.Environments;
+using XrmTools.FetchXml;
 using XrmTools.Logging.Compatibility;
 using XrmTools.CodeGen.CustomApi;
 using XrmTools.OData;
@@ -403,6 +404,41 @@ public sealed class ExplorerTests
         });
         Assert.Empty(provider.GetCommands(new AssemblyNode()));
         Assert.Empty(provider.GetCommands(new CustomApiParameterNode()));
+    });
+
+    [Fact]
+    public void TableMenuOffersFetchXmlUsingTheLogicalNameWithoutAnEntitySet() => OnSta(() =>
+    {
+        using var session = new CancellationTokenSource();
+        var provider = new TableFetchXmlCommandProvider(Mock.Of<ILogger<TableFetchXmlCommandProvider>>());
+        var menu = Assert.Single(provider.GetCommands(new TableNode { LogicalName = "account", SessionToken = session.Token }));
+        Assert.Equal("Generate FetchXML query", menu.Header);
+        Assert.True(menu.Command!.CanExecute(menu.CommandParameter));
+        session.Cancel();
+        Assert.False(menu.Command.CanExecute(menu.CommandParameter));
+        Assert.Empty(provider.GetCommands(new TableColumnNode { LogicalName = "name" }));
+    });
+
+    [Theory]
+    [InlineData("One-To-Many", "account", "contact", "parentcustomerid", "accountid")]
+    [InlineData("Many-To-One", "contact", "account", "accountid", "parentcustomerid")]
+    public void FetchXmlRelationshipDataIncludesTheDirectionalJoin(
+        string kind, string owner, string partner, string from, string to) => OnSta(() =>
+    {
+        var node = new TableRelationshipNode
+        {
+            Parent = new TableGroupNode { Parent = new TableNode { LogicalName = owner } },
+            RelationType = kind,
+            ReferencedEntity = "account",
+            ReferencedAttribute = "accountid",
+            ReferencingEntity = "contact",
+            ReferencingAttribute = "parentcustomerid",
+        };
+        var data = new ExplorerODataDragItem(owner + "s", null).CreateDataObject();
+        var item = Assert.IsType<FetchXmlExplorerDragItem>(FetchXmlExplorerDragItem.FromNode(node));
+        item.WriteTo(data);
+        Assert.Equal(new FetchXmlJoin(partner, from, to), FetchXmlExplorerDragItem.Read(data)?.Join);
+        Assert.Equal(owner + "s", ExplorerODataDragItem.Read(data)?.EntitySet);
     });
 
     [Fact]

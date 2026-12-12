@@ -41,6 +41,7 @@ public class ProgressControl : Control
     {
         Loaded += (_, _) => ToggleAnimation(IsRunning && IsVisible);
         Unloaded += (_, _) => ToggleAnimation(false);
+        SizeChanged += UpdateBarAnimation;
     }
 
     public bool IsRunning
@@ -76,8 +77,12 @@ public class ProgressControl : Control
     public override void OnApplyTemplate()
     {
         ToggleAnimation(false);
+        if (indicator is not null)
+            indicator.SizeChanged -= UpdateBarAnimation;
         base.OnApplyTemplate();
         indicator = GetTemplateChild(IndicatorPartName) as FrameworkElement;
+        if (indicator is not null)
+            indicator.SizeChanged += UpdateBarAnimation;
         ToggleAnimation(IsRunning && IsVisible);
     }
 
@@ -106,6 +111,15 @@ public class ProgressControl : Control
 
     private bool IsIndeterminate => Kind is ProgressKind.BarIndeterminate or ProgressKind.RingIndeterminate;
 
+    private void UpdateBarAnimation(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || Kind != ProgressKind.BarIndeterminate || !IsRunning || !IsVisible)
+            return;
+
+        ToggleAnimation(false);
+        ToggleAnimation(true);
+    }
+
     private void ToggleAnimation(bool isRunning)
     {
         if (indicator is null || !IsIndeterminate) return;
@@ -128,6 +142,10 @@ public class ProgressControl : Control
 
         if (Kind == ProgressKind.BarIndeterminate)
         {
+            // A collapsed bar may become visible before its first layout pass.
+            if (ActualWidth <= 0 || indicator.ActualWidth <= 0)
+                return;
+
             var transform = new TranslateTransform();
             var animation = new DoubleAnimation(-indicator.ActualWidth, ActualWidth, AnimationDuration)
             {

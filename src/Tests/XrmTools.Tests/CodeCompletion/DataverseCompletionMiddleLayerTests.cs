@@ -1,18 +1,27 @@
 #nullable enable
-namespace XrmTools.Tests.OData;
+namespace XrmTools.Tests.CodeCompletion;
 
 using System;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
+using XrmTools.CodeCompletion;
+using XrmTools.FetchXml;
 using XrmTools.OData;
 
-public sealed class ODataCompletionMiddleLayerTests
+public sealed class DataverseCompletionMiddleLayerTests
 {
+    [Fact]
+    public void BothLanguageClientsUseTheSameMonikerMapping()
+    {
+        Assert.Same(DataverseCompletionMiddleLayer.Instance, new ODataLanguageClient().MiddleLayer);
+        Assert.Same(DataverseCompletionMiddleLayer.Instance, new FetchXmlLanguageClient().MiddleLayer);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task MapsKnownSymbolsToFetchXmlMonikers(bool useCompletionList)
+    public async Task MapsKnownSymbolsToDataverseMonikers(bool useCompletionList)
     {
         var items = JArray.Parse("""
             [
@@ -25,9 +34,9 @@ public sealed class ODataCompletionMiddleLayerTests
             ]
             """);
         JToken response = useCompletionList ? new JObject { ["isIncomplete"] = true, ["items"] = items } : items;
-        var layer = ODataCompletionMiddleLayer.Instance;
+        var layer = DataverseCompletionMiddleLayer.Instance;
 
-        var result = await layer.HandleRequestAsync("textDocument/completion", new JObject(), _ => Task.FromResult(response));
+        var result = await layer.HandleRequestAsync("textDocument/completion", new JObject(), _ => Task.FromResult<JToken?>(response));
 
         Assert.Same(response, result);
         AssertIcon(items[0], 3032, "Dataverse table");

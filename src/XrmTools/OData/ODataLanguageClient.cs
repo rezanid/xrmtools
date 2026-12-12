@@ -12,6 +12,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
+using XrmTools.CodeCompletion;
 using XrmTools.Options;
 
 [Export(typeof(ILanguageClient))]
@@ -31,7 +32,7 @@ internal sealed class ODataLanguageClient : ILanguageClient, ILanguageClientCust
     public object? InitializationOptions => null;
     public IEnumerable<string> FilesToWatch => [];
     public bool ShowNotificationOnInitializeFailed => true;
-    public object MiddleLayer => ODataCompletionMiddleLayer.Instance;
+    public object MiddleLayer => DataverseCompletionMiddleLayer.Instance;
     public object? CustomMessageTarget => null;
     public event AsyncEventHandler<EventArgs>? StartAsync;
     // Visual Studio owns the connection and requests shutdown.

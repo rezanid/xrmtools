@@ -69,6 +69,7 @@ using Task = System.Threading.Tasks.Task;
 [ProvideFileIcon(".odata", "KnownMonikers.WebScript")]
 [ProvideMenuResource("Menus.ctmenu", 1)]
 [ProvideKeyBindingTable(PackageGuids.ODataKeyboardScopeString, 120)]
+[ProvideKeyBindingTable(PackageGuids.FetchXmlKeyboardScopeString, 121)]
 // Decide the visibility of our commands when the commands are NOT yet loaded.
 [ProvideUIContextRule(PackageGuids.SetCustomToolEntitiesCmdUIRuleString,
     name: "UI Context Entity Definition",
@@ -197,8 +198,6 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         //In the following article, base.InitializeAsync is at the begining.
         // https://learn.microsoft.com/en-us/visualstudio/extensibility/how-to-provide-an-asynchronous-visual-studio-service?view=vs-2022
         await base.InitializeAsync(cancellationToken, progress);
-        // Ensure FetchXml XSD embedded schema is loaded early (non-blocking errors logged only)
-        //FetchXmlSchemaLoader.EnsureLoaded(_loggerService);
 
         try
         {
@@ -265,6 +264,7 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         await ToggleExplorerCollectionDocumentationCommand.InitializeAsync(this);
         await ExecuteODataRequestCommand.InitializeAsync(this);
         await ExecuteODataDocumentCommand.InitializeAsync(this);
+        await ExecuteFetchXmlQueryCommand.InitializeAsync(this);
         await CopyODataRelativeUrlCommand.InitializeAsync(this);
         await CopyODataAbsoluteUrlCommand.InitializeAsync(this);
 

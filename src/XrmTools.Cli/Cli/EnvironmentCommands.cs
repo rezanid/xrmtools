@@ -171,14 +171,18 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
             throw new ConnectionConfigurationException("This profile uses app-only authentication. Run env whoami to test its credentials.");
     }
 
-    private async Task<EnvironmentProfile> FindProfileAsync(CommandContext context, string? explicitName = null)
+    private Task<EnvironmentProfile> FindProfileAsync(CommandContext context, string? explicitName = null) =>
+        FindProfileAsync(profiles.Value, context, explicitName);
+
+    internal static async Task<EnvironmentProfile> FindProfileAsync(
+        IEnvironmentProfileStore profiles, CommandContext context, string? explicitName = null)
     {
         var selected = explicitName ?? context.Options.GetValueOrDefault("--environment")
-            ?? await profiles.Value.GetCurrentNameAsync(context.CancellationToken);
+            ?? await profiles.GetCurrentNameAsync(context.CancellationToken);
         if (selected is null)
             throw new ConnectionConfigurationException("No current environment. Run 'xrmtools env use <name>' or specify --environment.");
         var name = EnvironmentProfile.ValidateName(selected);
-        return await profiles.Value.FindAsync(name, context.CancellationToken)
+        return await profiles.FindAsync(name, context.CancellationToken)
             ?? throw new ConnectionConfigurationException($"Environment '{name}' does not exist. Run 'xrmtools env list'.");
     }
 }

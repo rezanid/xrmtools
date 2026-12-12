@@ -5,10 +5,10 @@ using Community.VisualStudio.Toolkit;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Shell;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using XrmTools.Helpers;
 using XrmTools.Logging.Compatibility;
@@ -19,7 +19,7 @@ internal sealed class NewFetchXmlFileCommand : BaseCommand<NewFetchXmlFileComman
 {
     private const string content = """
 <?xml version="1.0" encoding="utf-8" ?>
-<fetch xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="{0}">
+<fetch>
   <entity name="account">
   </entity>
 </fetch>
@@ -45,14 +45,9 @@ internal sealed class NewFetchXmlFileCommand : BaseCommand<NewFetchXmlFileComman
                 "Could not determine the active project. Select a file or folder in Solution Explorer and try again.");
             return;
         }
-        var fileName = GenerateUniqueFilename(proj);
         var activeItem = await FileHelper.FindActiveItemAsync();
 
-        string projectRoot = Path.GetDirectoryName(proj.FullPath);
-        var schemaAbs = Path.Combine(projectRoot ?? string.Empty, ".xrmtools", "schemas", "Fetch.xsd");
-        var relativeSchema = PathHelper.GetRelativePath(fileName, schemaAbs, '/');
-
-        await FileHelper.AddItemAsync(fileName, string.Format(content, relativeSchema), activeItem ?? proj, selectItem: true);
+        await FileHelper.AddItemAsync(GenerateUniqueFilename, content, activeItem ?? proj, selectItem: true);
     }
 
     protected override void BeforeQueryStatus(EventArgs e)
@@ -73,13 +68,15 @@ internal sealed class NewFetchXmlFileCommand : BaseCommand<NewFetchXmlFileComman
         if (Logger == null) throw new InvalidOperationException(string.Format(Strings.MissingServiceDependency, nameof(NewFetchXmlFileCommand), nameof(Logger)));
     }
 
-    private string GenerateUniqueFilename(Project proj)
+    internal static string GenerateUniqueFilename(string directory)
     {
-        var existingNames = Directory.EnumerateFiles(Path.GetDirectoryName(proj.FullPath), "*.fetch");
+        var existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory, "*.fetch"))
+            existingNames.Add(Path.GetFileName(path));
         for (int i = 1; i < 1000; i++)
         {
             var name = $"Fetch{i}.fetch";
-            if (!existingNames.Any(n => n.EndsWith(name, StringComparison.OrdinalIgnoreCase)))
+            if (!existingNames.Contains(name))
                 return name;
         }
         throw new InvalidOperationException("Unable to generate a unique filename.");

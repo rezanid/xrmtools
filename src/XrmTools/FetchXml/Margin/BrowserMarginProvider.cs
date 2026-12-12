@@ -3,32 +3,25 @@ using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Utilities;
 using System.ComponentModel.Composition;
 using XrmTools.Logging.Compatibility;
-using XrmTools.Options;
-using XrmTools.WebApi;
-using XrmTools.Xrm.Repositories;
+using XrmTools.Shell.Controls;
 
 [Export(typeof(IWpfTextViewMarginProvider))]
 [Name(nameof(PreviewMarginVerticalProvider))]
 [Order(After = PredefinedMarginNames.RightControl)]
 [MarginContainer(PredefinedMarginNames.Right)]
-[ContentType(FetchXmlContentTypeDefinitions.ContentTypeName)]
-[TextViewRole(PredefinedTextViewRoles.Debuggable)] // This is to prevent the margin from loading in the diff view
+[ContentType(FetchXmlLspContentType.Name)]
+[TextViewRole(PredefinedTextViewRoles.Document)]
 [method:ImportingConstructor]
 internal class PreviewMarginVerticalProvider(
-    IWebApiService webApi,
-    IRepositoryFactory repositoryFactory,
+    FetchXmlQueryService queries,
     ILogger<PreviewMarginVerticalProvider> logger) : IWpfTextViewMarginProvider
 {
     public IWpfTextViewMargin CreateMargin(IWpfTextViewHost wpfTextViewHost, IWpfTextViewMargin marginContainer)
     {
+        if (!wpfTextViewHost.TextView.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
         var margin = wpfTextViewHost.TextView.Properties.GetOrCreateSingletonProperty(
-            () => new BrowserMargin(wpfTextViewHost.TextView, webApi, repositoryFactory, logger));
-        if (margin.PreviewLocation == FetchXmlPreviewLocation.Horizontal)
-        {
-            return null;
-        }
-
-        return margin;
+            () => new BrowserMargin(wpfTextViewHost.TextView, queries, logger));
+        return new EditorMarginHost(margin.Placement, nameof(PreviewMarginVerticalProvider), isRight: true);
     }
 }
 
@@ -36,23 +29,18 @@ internal class PreviewMarginVerticalProvider(
 [Name(nameof(PreviewMarginHorizontalProvider))]
 [Order(After = PredefinedMarginNames.BottomControl)]
 [MarginContainer(PredefinedMarginNames.Bottom)]
-[ContentType(FetchXmlContentTypeDefinitions.ContentTypeName)]
-[TextViewRole(PredefinedTextViewRoles.Debuggable)] // This is to prevent the margin from loading in the diff view
+[ContentType(FetchXmlLspContentType.Name)]
+[TextViewRole(PredefinedTextViewRoles.Document)]
 [method:ImportingConstructor]
 internal class PreviewMarginHorizontalProvider(
-    IWebApiService webApi,
-    IRepositoryFactory repositoryFactory,
+    FetchXmlQueryService queries,
     ILogger<PreviewMarginHorizontalProvider> logger) : IWpfTextViewMarginProvider
 {
     public IWpfTextViewMargin CreateMargin(IWpfTextViewHost wpfTextViewHost, IWpfTextViewMargin marginContainer)
     {
+        if (!wpfTextViewHost.TextView.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
         var margin = wpfTextViewHost.TextView.Properties.GetOrCreateSingletonProperty(
-            () => new BrowserMargin(wpfTextViewHost.TextView, webApi, repositoryFactory, logger));
-        if (margin.PreviewLocation == FetchXmlPreviewLocation.Vertical)
-        {
-            return null;
-        }
-
-        return margin;
+            () => new BrowserMargin(wpfTextViewHost.TextView, queries, logger));
+        return new EditorMarginHost(margin.Placement, nameof(PreviewMarginHorizontalProvider), isRight: false);
     }
 }

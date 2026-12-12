@@ -1,8 +1,11 @@
 namespace XrmTools.Tests.FetchXml;
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
+using System.Xml.Linq;
 using XrmTools.FetchXml;
 using Xunit;
 
@@ -36,6 +39,65 @@ public class FetchXmlExecutionInputTests
         var result = await FetchXmlExecutionInput.ParseAsync("<fetch><entity name='{{entity:account}}'/></fetch>", CancellationToken.None);
         Assert.Equal("account", result.EntityName);
         Assert.DoesNotContain("{{", result.Xml);
+    }
+
+    [Fact]
+    public async Task AppliesPromptValuesToTheCapturedQuery()
+    {
+        const string text = """
+            <fetch>
+              <entity name='{{table:account}}'>
+                <filter>
+                  <condition attribute='name' operator='eq' value="{{name:Sample}}" />
+                  <condition attribute='name' operator='ne' value='{{name:Another default}}' />
+                </filter>
+                <param name='extra' />
+              </entity>
+            </fetch>
+            """;
+        const string name = "North & <West> \"Sales\" 'Team'";
+        var result = await FetchXmlExecutionInput.ParseAsync(text, CancellationToken.None, (parameters, _) =>
+        {
+            Assert.Equal(4, parameters.Count);
+            Assert.Contains(parameters, p => p.Name == "table" && p.DefaultValue == "account");
+            Assert.Contains(parameters, p => p.Name == "extra" && p.IsElementParameter);
+            return Task.FromResult<IReadOnlyDictionary<(string, bool), string>>(new Dictionary<(string, bool), string>
+            {
+                [("table", false)] = "contact",
+                [("name", false)] = name,
+                [("extra", true)] = "<attribute name='fullname'/>",
+            });
+        });
+
+        Assert.Equal("contact", result.EntityName);
+        var entity = XElement.Parse(result.Xml).Element("entity");
+        Assert.Equal("contact", (string)entity.Attribute("name"));
+        Assert.Equal("fullname", (string)entity.Element("attribute").Attribute("name"));
+        Assert.All(entity.Element("filter").Elements("condition"),
+            condition => Assert.Equal(name, (string)condition.Attribute("value")));
+    }
+
+    [Fact]
+    public async Task CancelingThePromptStopsExecutionPreparation()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FetchXmlExecutionInput.ParseAsync(
+            "<fetch><entity name='{{table:account}}'/></fetch>", CancellationToken.None,
+            (_, _) => Task.FromResult<IReadOnlyDictionary<(string, bool), string>>(null)));
+    }
+
+    [Fact]
+    public async Task SkipsThePromptForQueriesWithoutParameters()
+    {
+        var result = await FetchXmlExecutionInput.ParseAsync("<fetch><entity name='account'/></fetch>",
+            CancellationToken.None, (_, _) => throw new InvalidOperationException("Unexpected prompt."));
+        Assert.Equal("account", result.EntityName);
+    }
+
+    [Fact]
+    public async Task RejectsMalformedXmlBeforeSendingTheQuery()
+    {
+        await Assert.ThrowsAsync<XmlException>(() => FetchXmlExecutionInput.ParseAsync(
+            "<fetch><entity name='account'></fetch>", CancellationToken.None));
     }
 
     [Fact]

@@ -101,6 +101,7 @@ URL-only profiles use user sign-in. To use both a user account and an applicatio
 | `xrmtools env logout [--environment <name>]` | Clear the local CLI sign-in for the specified or current user profile. The profile remains selected. Windows broker accounts and Entra sessions remain available. |
 | `xrmtools env whoami [--environment <name>] [--output <format>]` | Show identity for the specified or current environment using that profile's authentication settings. Formats are `text` (default) and `json`. |
 | `xrmtools odata lsp --stdio` | Host the OData language server for an editor over standard I/O. |
+| `xrmtools fetchxml lsp --stdio` | Host the offline FetchXML diagnostic server over standard I/O. |
 
 Run `xrmtools --help`, `xrmtools env --help`, `xrmtools odata --help`, or `xrmtools odata lsp --help` for usage. `-h` is an alias for `--help` at each level. Run `xrmtools --version` for the CLI version.
 
@@ -109,6 +110,54 @@ Run `xrmtools --help`, `xrmtools env --help`, `xrmtools odata --help`, or `xrmto
 | `XRMTOOLS_CLIENT_ID` | Override the default Entra public client ID with your app registration's GUID. |
 | `XRMTOOLS_TENANT_ID` | Override Dataverse tenant discovery with the Entra tenant GUID or supply the fallback tenant for app-only profiles. |
 | `XRMTOOLS_HOME` | Override the CLI data directory with an absolute path. |
+
+## Run FetchXML
+
+```text
+xrmtools fetchxml run <file> [--environment <name>] [--param <name=value>]...
+    [--params-file <file.json>] [--output <json|csv|markdown>]
+    [--output-file <path>] [--expect-rows <count>]
+```
+
+Use the same query file you edit in Visual Studio. The command uses the selected profile by default,
+follows Dataverse pages, and honors a `top` limit or an explicit starting page and paging cookie.
+
+```bash
+xrmtools fetchxml run accounts.fetch --param city=Brussels --param "accountName=Contoso Belgium"
+xrmtools fetchxml run accounts.fetch --environment qa --output csv --output-file accounts.csv
+```
+
+Repeat `--param` for scalar overrides. A flat JSON parameter file can supply both scalar values
+and XML fragments. The query declares the type using `{{name}}` in an attribute or
+`<param name="name" />` for a fragment.
+
+```json
+{
+  "city": "Brussels",
+  "extraFilter": "<filter><condition attribute=\"statecode\" operator=\"eq\" value=\"0\" /></filter>"
+}
+```
+
+Command-line scalar values override the parameter file. A scalar without a supplied value needs an
+inline default such as `{{city:Brussels}}`. An omitted XML fragment uses the contents of its
+`<param>` element, which can be empty. Parameter names are case-sensitive.
+
+For CI, configure an [app-only profile](#app-only-authentication-for-automation), name it explicitly,
+and optionally check the exact number of returned rows.
+
+```bash
+xrmtools fetchxml run invalid-records.fetch --environment ci --expect-rows 0
+```
+
+The command never prompts. Exit codes are `0` for success, `1` for an execution error, `2` for
+invalid input or configuration, `3` for a row-count mismatch, and `130` for cancellation.
+`--expect-rows` counts the returned rows, including any query limit. A query with `top="1"`
+can check existence but cannot prove uniqueness.
+
+JSON is the default output. Results go to stdout and errors go to stderr. An execution error
+after streaming starts can leave partial stdout, so check the exit code before consuming it.
+With `--output-file`, the destination is replaced only after the query and any row-count
+assertion succeed.
 
 ## OData language server
 

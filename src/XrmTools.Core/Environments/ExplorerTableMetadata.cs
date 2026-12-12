@@ -10,7 +10,8 @@ internal sealed record ExplorerTable(Guid? MetadataId, string LogicalName, strin
 
 internal sealed record ExplorerSolution(Guid SolutionId, string FriendlyName, string UniqueName);
 
-internal sealed record ExplorerTableMetadata(ExplorerColumn[] Columns, ExplorerRelation[] Relations, ExplorerKey[] Keys);
+internal sealed record ExplorerTableMetadata(ExplorerColumn[] Columns, ExplorerRelation[] Relations, ExplorerKey[] Keys,
+    string? DisplayName = null, string? TableType = null, string? Description = null, string? PrimaryIdAttribute = null);
 
 internal sealed record ExplorerTableChildren(ExplorerTableMetadata Metadata, ExplorerForm[] Forms, ExplorerView[] Views);
 
@@ -28,7 +29,8 @@ internal enum ExplorerRelationKind { ManyToOne, OneToMany, ManyToMany }
 
 internal sealed record ExplorerRelation(ExplorerRelationKind Kind, string? SchemaName,
     string? ReferencedEntity, string? ReferencedAttribute, string? ReferencingEntity, string? ReferencingAttribute,
-    string? IntersectEntityName, string? ReferencedNavigationProperty = null, string? ReferencingNavigationProperty = null);
+    string? IntersectEntityName, string? ReferencedNavigationProperty = null, string? ReferencingNavigationProperty = null,
+    string? Entity1IntersectAttribute = null, string? Entity2IntersectAttribute = null);
 
 internal sealed record ExplorerKey(string? LogicalName, string? SchemaName, string DisplayName, string[]? KeyAttributes);
 

@@ -2,9 +2,6 @@
 namespace XrmTools.OData;
 
 using Microsoft.VisualStudio.Shell;
-using Microsoft.VisualStudio;
-using Microsoft.VisualStudio.Shell.Interop;
-using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Utilities;
 using Microsoft.VisualStudio.Imaging;
@@ -34,12 +31,15 @@ using System.Windows.Documents;
 using System.Windows.Threading;
 using System.Collections.Generic;
 using XrmTools.Environments;
+using XrmTools.Helpers;
 using XrmTools.Options;
 using XrmTools.Shell.Styles;
 using Button = XrmTools.Shell.Controls.Button;
 using ContextMenu = XrmTools.Shell.Controls.ContextMenu;
 using MenuItem = XrmTools.Shell.Controls.MenuItem;
 using ScrollViewer = XrmTools.Shell.Controls.ScrollViewer;
+using EditorMarginPlacement = XrmTools.Shell.Controls.EditorMarginPlacement;
+using static XrmTools.Shell.Controls.EditorToolbarButton;
 
 internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
 {
@@ -109,7 +109,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private int environmentRevision;
     private double sideWidth = 600;
     private double bottomHeight = 280;
-    internal ODataMarginPlacement Placement { get; }
+    internal EditorMarginPlacement Placement { get; }
     private Community.VisualStudio.Toolkit.InfoBar? configurationNotice;
     private string? configurationNoticeKey;
     private int configurationNoticeRevision;
@@ -303,7 +303,7 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             SetRowSpan(resize, RowDefinitions.Count);
             DockPanel.SetDock(actions, Dock.Top);
         }
-        Placement = new ODataMarginPlacement(this, IsRightLayout, right =>
+        Placement = new EditorMarginPlacement(this, IsRightLayout, right =>
         {
             if (IsRightLayout) sideWidth = Width; else bottomHeight = Height;
             IsRightLayout = right;
@@ -318,7 +318,9 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
             SetRowSpan(resize, right ? RowDefinitions.Count : 1);
             DockPanel.SetDock(actions, right ? Dock.Top : Dock.Right);
         });
-        ContextMenu = LayoutMenu(() => Placement.IsRight, () => Placement.CanSwitch, Placement.Toggle);
+        var layoutMenu = new ContextMenu();
+        Placement.AddMoveCommand(layoutMenu);
+        ContextMenu = layoutMenu;
         runDocument.Click += (_, _) => RunOrCancel(document: true);
         refresh.Click += (_, _) => RefreshEnvironment();
         executeRequest.Click += (_, _) => RunOrCancel(document: false);
@@ -783,20 +785,6 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         return text;
     }
 
-    internal static ContextMenu LayoutMenu(Func<bool> isRight, Func<bool> canSwitch, Action toggle)
-    {
-        var menu = new ContextMenu();
-        var move = new MenuItem();
-        menu.Items.Add(move);
-        menu.Opened += (_, _) =>
-        {
-            move.Header = isRight() ? "Move to bottom" : "Move to right";
-            move.IsEnabled = canSwitch();
-        };
-        move.Click += (_, _) => toggle();
-        return menu;
-    }
-
     private static ContextMenu ClipboardMenu(UIElement target)
     {
         var menu = new ContextMenu();
@@ -881,15 +869,8 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
     private void AttachKeyboardScope()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (keyboardScopeAttached ||
-            !view.Properties.TryGetProperty(typeof(IVsTextView), out IVsTextView adapter) ||
-            adapter is not IVsTextViewEx textView || ErrorHandler.Failed(textView.GetWindowFrame(out var frameObject)) ||
-            frameObject is not IVsWindowFrame frame)
-            return;
-
-        // Add an editor-local table to the standard document frame.
-        var scope = PackageGuids.ODataKeyboardScope;
-        keyboardScopeAttached = ErrorHandler.Succeeded(frame.SetGuidProperty((int)__VSFPROPID.VSFPROPID_InheritKeyBindings, ref scope));
+        if (!keyboardScopeAttached)
+            keyboardScopeAttached = EditorCommandRouting.TryAttachKeyboardScope(view, PackageGuids.ODataKeyboardScope);
     }
     private void VariablesChanged(object? sender, EventArgs e)
     {
@@ -990,26 +971,6 @@ internal sealed class ODataResponseMargin : Grid, IWpfTextViewMargin
         if (runningDocument) SetIconButtonAction(runDocument, KnownMonikers.Stop, "Cancel document run");
         else SetIconButtonAction(runDocument, KnownMonikers.RunAll, "Run document");
         runDocument.IsEnabled = !executingRequest;
-    }
-
-    private static Button IconButton()
-    {
-        var image = new CrispImage { Width = 16, Height = 16 };
-        var button = new Button
-        {
-            Content = image,
-            Kind = ButtonKind.Subtle,
-            Width = 28, MinWidth = 0, Padding = new Thickness(4), Margin = new Thickness(2, 0, 0, 0)
-        };
-        button.IsEnabledChanged += (_, e) => image.Grayscale = !(bool)e.NewValue;
-        return button;
-    }
-
-    private static void SetIconButtonAction(Button button, ImageMoniker moniker, string label, string? shortcut = null)
-    {
-        ((CrispImage)button.Content).Moniker = moniker;
-        button.ToolTip = shortcut == null ? label : $"{label} ({shortcut})";
-        AutomationProperties.SetName(button, label);
     }
 
     private static Button ResponseActionButton(ImageMoniker moniker, string label)

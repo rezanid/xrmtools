@@ -9,7 +9,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Logging.Compatibility;
-using XrmTools.Options;
 
 //TODO: Isn't it better to fully parse FetchXml in here, instead of just Entity name?
 public class FetchXmlDocument : IDisposable
@@ -38,7 +37,6 @@ public class FetchXmlDocument : IDisposable
 
         // Initial eager parse
         ParseAsync().FireAndForget();
-        GeneralOptions.Saved += OptionsSaved;
     }
 
 
@@ -222,20 +220,16 @@ public class FetchXmlDocument : IDisposable
         {
             return string.Empty;
         }
-        var entityElement = fetchElement.Elements.First();
-        if (entityElement is null || !string.Equals(entityElement.Name, "entity", StringComparison.OrdinalIgnoreCase))
+        var entityElement = fetchElement.Elements.FirstOrDefault(e =>
+            string.Equals(e.Name, "entity", StringComparison.OrdinalIgnoreCase));
+        if (entityElement is null)
         {
             return string.Empty;
         }
 
         var nameAttr = entityElement.Attributes.FirstOrDefault(attr => "name".Equals(attr.Name));
         var attrParam = FetchXmlParameterParser.TryParseParamAttribute(nameAttr);
-        return attrParam?.DefaultValue ?? nameAttr.Value ?? string.Empty;
-    }
-
-    private void OptionsSaved(GeneralOptions obj)
-    {
-        //ParseAsync().FireAndForget();
+        return attrParam?.DefaultValue ?? nameAttr?.Value ?? string.Empty;
     }
 
     public void Dispose()
@@ -243,7 +237,6 @@ public class FetchXmlDocument : IDisposable
         if (!_isDisposed)
         {
             _buffer.Changed -= BufferChanged;
-            GeneralOptions.Saved -= OptionsSaved;
             _disposalTokenSource.Cancel();
             _disposalTokenSource.Dispose();
             _parseCts.Cancel();

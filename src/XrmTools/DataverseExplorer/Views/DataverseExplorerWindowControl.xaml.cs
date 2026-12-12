@@ -19,6 +19,7 @@ using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.ViewModels;
 using XrmTools.Environments;
+using XrmTools.FetchXml;
 using XrmTools.Logging.Compatibility;
 using XrmTools.OData;
 using ContextMenu = XrmTools.Shell.Controls.ContextMenu;
@@ -45,7 +46,7 @@ public partial class DataverseExplorerWindowControl : UserControl
     {
         _browseDrag = null;
         if (e.ClickCount == 1 && sender is FrameworkElement { DataContext: ExplorerNodeBase node } header &&
-            node is TableNode or TableColumnNode or TableRelationshipNode { ODataRelationship: not null } or
+            node is TableNode or TableColumnNode or TableRelationshipNode or
                 TableKeyNode { ODataKeyColumns.Length: > 0 })
             _browseDrag = (header, node, e.GetPosition(BrowseTree));
     }
@@ -80,9 +81,13 @@ public partial class DataverseExplorerWindowControl : UserControl
                 => new ExplorerODataDragItem(set, null, KeyColumns: keys),
             _ => null
         };
-        if (item is null) return;
+        var fetchXmlItem = FetchXmlExplorerDragItem.FromNode(drag.Node);
+        if (item is null && fetchXmlItem is null) return;
+        var data = item?.CreateDataObject() ?? new DataObject(DataFormats.UnicodeText,
+            fetchXmlItem!.Column ?? fetchXmlItem.Join?.Table ?? fetchXmlItem.Table);
+        fetchXmlItem?.WriteTo(data);
         e.Handled = true;
-        DragDrop.DoDragDrop(drag.Header, item.CreateDataObject(), DragDropEffects.Copy);
+        DragDrop.DoDragDrop(drag.Header, data, DragDropEffects.Copy);
     }
 
     private void TreeViewItem_ContextMenuOpening(object sender, ContextMenuEventArgs e)
