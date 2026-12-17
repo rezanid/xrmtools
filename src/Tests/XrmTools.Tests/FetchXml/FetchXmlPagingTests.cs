@@ -19,6 +19,42 @@ using Xunit;
 public class FetchXmlPagingTests
 {
     [Fact]
+    public async Task EmptyCookieWrapperKeepsTheNextPageAvailableWithoutSendingACookie()
+    {
+        var requests = new List<XElement>();
+        var run = new FetchXmlRun("<fetch><entity name='account'/></fetch>", 500, (xml, _) =>
+        {
+            requests.Add(XElement.Parse(xml));
+            return Task.FromResult(new FetchXmlQueryPage(new JArray(new JObject { ["name"] = "Example" }),
+                requests.Count == 1, "<cookie pagenumber='2' pagingcookie='' istracking='False' />"));
+        });
+        run.Show(1, await run.ReadAsync(1, CancellationToken.None));
+        Assert.True(run.HasNext);
+        run.Show(2, await run.ReadAsync(2, CancellationToken.None));
+        Assert.Equal(2, (int)requests[1].Attribute("page"));
+        Assert.Null(requests[1].Attribute("paging-cookie"));
+        Assert.False(run.HasNext);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("<cookie pagenumber='2' pagingcookie='' istracking='False' />")]
+    public void InteractivePagingDoesNotSilentlyFinishAtTheSimplePagingLimit(string cookie)
+    {
+        var run = new FetchXmlRun("<fetch><entity name='account'/></fetch>", 5000,
+            (_, _) => throw new InvalidOperationException("The responses are supplied directly."));
+        var rows = new JArray();
+        for (int i = 0; i < 5000; i++) rows.Add(new JObject { ["name"] = "Example" });
+        var grid = FetchXmlResultSet.Create(new JArray());
+        var fullPage = new FetchXmlQueryPage(rows, true, cookie);
+        for (int page = 1; page < 10; page++) run.Show(page, (grid, fullPage, 0));
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            run.Show(10, (grid, fullPage with { More = false }, 0)));
+        Assert.Contains("50,000-row simple paging limit", error.Message);
+        Assert.Equal(9, run.CurrentPage);
+    }
+
+    [Fact]
     public async Task QueryServiceKeepsTheOriginalEnvironmentAndRequestsPagingAnnotations()
     {
         var selected = new DataverseEnvironment { Name = "Dev", ConnectionString = "https://dev.crm.dynamics.com" };

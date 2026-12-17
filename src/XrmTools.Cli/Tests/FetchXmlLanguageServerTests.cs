@@ -24,7 +24,7 @@ public sealed class FetchXmlLanguageServerTests
         using var clientTransport = clientStream;
         using var serverTransport = serverStream;
         var server = FetchXmlLanguageServer.RunAsync(serverStream, serverStream, token,
-            (_, _) => Task.FromResult(new HashSet<string> { "account" }),
+            (_, _) => Task.FromResult<DataverseTableSuggestion[]>([new("account", Type: "Standard")]),
             (_, _, cancellation) =>
             {
                 tableRequested.TrySetResult();
@@ -59,6 +59,25 @@ public sealed class FetchXmlLanguageServerTests
         Assert.Equal("account_primary_contact (contactid → primarycontactid)", choice.Label);
         Assert.Equal(new FetchXmlRelationshipLink("contact", "contactid", "primarycontactid"), choice.Link);
 
+        const string tablePrefix = "<fetch><entity name='COUNT";
+        var partialNames = tablePrefix + "'><attribute name=\"AME\" /></entity></fetch>";
+        await client.NotifyWithParameterObjectAsync("textDocument/didChange", new
+        {
+            textDocument = new { uri, version = 2 }, contentChanges = new[] { new { text = partialNames } }
+        });
+        var tableItems = await client.InvokeWithParameterObjectAsync<JsonElement>("textDocument/completion",
+            new { textDocument = new { uri }, position = new { line = 0, character = tablePrefix.Length } }, token);
+        Assert.Equal("account", Assert.Single(tableItems.EnumerateArray()).GetProperty("label").GetString());
+
+        var partialColumn = prefix + "AME\" /></entity></fetch>";
+        await client.NotifyWithParameterObjectAsync("textDocument/didChange", new
+        {
+            textDocument = new { uri, version = 3 }, contentChanges = new[] { new { text = partialColumn } }
+        });
+        var columnItems = await client.InvokeWithParameterObjectAsync<JsonElement>("textDocument/completion",
+            new { textDocument = new { uri }, position = new { line = 0, character = prefix.Length + 3 } }, token);
+        Assert.Contains(columnItems.EnumerateArray(), item => item.GetProperty("label").GetString() == "name");
+
         await client.InvokeWithCancellationAsync("shutdown", [], token);
         await client.NotifyAsync("exit");
         await server.WaitAsync(token);
@@ -75,7 +94,7 @@ public sealed class FetchXmlLanguageServerTests
         using var clientTransport = clientStream;
         using var serverTransport = serverStream;
         var server = FetchXmlLanguageServer.RunAsync(serverStream, serverStream, token,
-            (_, _) => Task.FromResult(new HashSet<string> { "account" }),
+            (_, _) => Task.FromResult<DataverseTableSuggestion[]>([new("account")]),
             (_, table, _) => Task.FromResult(FetchXmlMetadataBindingTests.Metadata(table)!),
             (_, column, type, cancellation) =>
             {
@@ -123,7 +142,7 @@ public sealed class FetchXmlLanguageServerTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var token = timeout.Token;
-        var delayed = new TaskCompletionSource<HashSet<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayed = new TaskCompletionSource<DataverseTableSuggestion[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (clientStream, serverStream) = FullDuplexStream.CreatePair();
         using var clientTransport = clientStream;
@@ -145,7 +164,7 @@ public sealed class FetchXmlLanguageServerTests
         await firstRequested.Task.WaitAsync(token);
         await SelectAsync("second");
         await AssertDiagnosticAsync("FX101");
-        delayed.SetResult(new(["account", "contact"]));
+        delayed.SetResult([new("account"), new("contact")]);
 
         // The second environment has only contact. Completing on the unchanged document still uses it.
         var completions = await client.InvokeWithParameterObjectAsync<JsonElement>("textDocument/completion",
@@ -160,10 +179,10 @@ public sealed class FetchXmlLanguageServerTests
         await client.NotifyAsync("exit");
         await server.WaitAsync(token);
 
-        Task<HashSet<string>> LoadTablesAsync(ODataEnvironment environment, CancellationToken cancellationToken)
+        Task<DataverseTableSuggestion[]> LoadTablesAsync(ODataEnvironment environment, CancellationToken cancellationToken)
         {
             if (environment.Name != "first")
-                return Task.FromResult(new HashSet<string>(["contact"]));
+                return Task.FromResult<DataverseTableSuggestion[]>([new("contact")]);
             firstRequested.TrySetResult();
             return delayed.Task.WaitAsync(cancellationToken);
         }

@@ -176,7 +176,7 @@ internal readonly record struct ODataFilterCompletion(ODataUrlSyntax Syntax, int
         {
             var functions = CompleteWords(StringFunctions, replacement, "OData string function", function: true);
             var members = CompleteShape(target, replacement);
-            return functions.Length == 0 ? members : [.. members.Take(ODataCompletionContext.Limit - functions.Length), .. functions];
+            return functions.Length == 0 ? members : [.. members, .. functions];
         }
 
         private QueryCompletion[] CompleteShape(Resource resource, UrlSpan replacement)
@@ -189,15 +189,12 @@ internal readonly record struct ODataFilterCompletion(ODataUrlSyntax Syntax, int
             }
             var prefix = Decode(text.AsSpan(replacement.Start, offset - replacement.Start));
             var columns = ODataCompletionContext.GetColumnItems(shape.Columns, prefix, replacement);
-            if (columns.Length == ODataCompletionContext.Limit) return columns;
-
             List<QueryCompletion>? items = null;
             foreach (var navigation in shape.NavigationProperties)
             {
                 if (!navigation.Name.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
                 (items ??= [.. columns]).Add(new(navigation.Name, new Resource(navigation.TargetType, navigation.IsCollection).DisplayType,
                     replacement, navigation.Name, "navigation", Kind: 18));
-                if (items.Count == ODataCompletionContext.Limit) break;
             }
             return items?.ToArray() ?? columns;
         }

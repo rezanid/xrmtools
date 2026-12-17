@@ -10,7 +10,7 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
     public ODataUrlError? FindError(ODataUrlSyntax syntax, int resourceIndex)
     {
         var error = BindPath(syntax, resourceIndex, syntax.Path.Count, out var resource);
-        return error ?? (resource is { } result ? BindOptions(result, syntax.Query, 0) : null);
+        return error ?? (resource is { } result ? BindOptions(result, syntax.Query, 0, syntax.Query) : null);
     }
 
     public ODataUrlError? BindPath(ODataUrlSyntax syntax, int resourceIndex, int end, out Resource? resource)
@@ -193,7 +193,8 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
         return true;
     }
 
-    private ODataUrlError? BindOptions(Resource resource, IReadOnlyList<ODataQueryOption> options, int depth)
+    private ODataUrlError? BindOptions(Resource resource, IReadOnlyList<ODataQueryOption> options, int depth,
+        IReadOnlyList<ODataQueryOption> aliases)
     {
         if (depth >= 64) return null;
         // The shape of a transformed row and computed aliases require expression binding.
@@ -225,12 +226,12 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
                     {
                         // $ref/$count change the projection, but their options still refer to the related rows.
                         var scope = item.Path.Length > 0 && Name(item.Path[^1].Name) is "$ref" or "$count" ? owner : target;
-                        if (scope is { } nested && BindOptions(nested, group.Options, depth + 1) is { } groupError) return groupError;
+                        if (scope is { } nested && BindOptions(nested, group.Options, depth + 1, aliases) is { } groupError) return groupError;
                     }
                 }
             else if (option.Kind is ODataOptionKind.Filter or ODataOptionKind.OrderBy && option.Expressions is { } expressions)
                 foreach (var expression in expressions)
-                    if (BindExpression(resource with { IsCollection = false }, expression, depth + 1, out _) is { } error) return error;
+                    if (BindExpression(resource with { IsCollection = false }, expression, depth + 1, out _, aliases) is { } error) return error;
         }
         return null;
     }
@@ -238,7 +239,8 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
     public ODataUrlError? BindExpression(Resource resource, ODataExpression expression, out Resource? result) =>
         BindExpression(resource, expression, 0, out result);
 
-    private ODataUrlError? BindExpression(Resource resource, ODataExpression expression, int depth, out Resource? result)
+    private ODataUrlError? BindExpression(Resource resource, ODataExpression expression, int depth, out Resource? result,
+        IReadOnlyList<ODataQueryOption>? aliases = null)
     {
         result = null;
         if (depth >= 64) return null;
@@ -251,7 +253,7 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
         }
         if (expression is { Kind: ODataExpressionKind.Member, Left: { } left, Right: { } right })
         {
-            if (BindExpression(resource, left, depth + 1, out var owner) is { } error) return error;
+            if (BindExpression(resource, left, depth + 1, out var owner, aliases) is { } error) return error;
             return owner is { } typed && right.Kind is ODataExpressionKind.Name or ODataExpressionKind.Call ?
                 BindExpressionMember(typed, right, out result) : null;
         }
@@ -260,12 +262,42 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
             if (name.Contains('.')) return BindExpressionMember(resource, expression, out result);
             if (name is "cast" or "isof" or "any" or "all") return null;
         }
-        if (expression.Left is { } a && BindExpression(resource, a, depth + 1, out _) is { } leftError) return leftError;
-        if (expression.Right is { } b && BindExpression(resource, b, depth + 1, out _) is { } rightError) return rightError;
+        Resource? leftType = null, rightType = null;
+        if (expression.Left is { } a && BindExpression(resource, a, depth + 1, out leftType, aliases) is { } leftError) return leftError;
+        if (expression.Right is { } b && BindExpression(resource, b, depth + 1, out rightType, aliases) is { } rightError) return rightError;
+        if (expression is { Kind: ODataExpressionKind.Binary, Left: { } lhs, Right: { } rhs })
+        {
+            if (name is "eq" or "ne" or "lt" or "le" or "gt" or "ge")
+                return CheckDateLiteral(leftType, rhs, aliases) ?? CheckDateLiteral(rightType, lhs, aliases);
+            if (name is "in" && rhs is { Kind: ODataExpressionKind.Parenthesized, Items: { } list })
+                foreach (var item in list)
+                    if (CheckDateLiteral(leftType, item, aliases) is { } dateError) return dateError;
+        }
         if (expression.Items is { } items)
             foreach (var item in items)
-                if (BindExpression(resource, item, depth + 1, out _) is { } itemError) return itemError;
+                if (BindExpression(resource, item, depth + 1, out _, aliases) is { } itemError) return itemError;
         return null;
+    }
+
+    private ODataUrlError? CheckDateLiteral(Resource? resource, ODataExpression value, IReadOnlyList<ODataQueryOption>? aliases)
+    {
+        if (resource is not { IsCollection: false, Type: var type } || DataverseDateTime.DateLiteralExample(type) is not { } example)
+            return null;
+        var spelling = Name(value.Span);
+        if (spelling.StartsWith("@") && aliases is not null)
+        {
+            foreach (var alias in aliases)
+                if (alias.Kind == ODataOptionKind.Alias && spelling.SequenceEqual(Name(alias.Name)) &&
+                    alias.Expressions is [{ Kind: ODataExpressionKind.Literal } literal])
+                    return CheckDateLiteral(resource, literal, null);
+            return null;
+        }
+        if (value is { Kind: ODataExpressionKind.Parenthesized, Items: [{ } item] })
+            return CheckDateLiteral(resource, item, aliases);
+        if (value.Kind != ODataExpressionKind.Literal || spelling is "null" || IsDynamic(spelling) ||
+            DataverseDateTime.MatchesEdmLiteral(spelling, type))
+            return null;
+        return Error(value.Span, $"Expected a {type} literal, for example {example}.");
     }
 
     public ODataUrlError? BindExpressionMember(Resource resource, ODataExpression expression, out Resource? result)
@@ -304,6 +336,7 @@ internal readonly struct ODataSchemaBinding(DataverseODataSchema schema, string 
         "Edm.Boolean" => value is "true" or "false",
         "Edm.Int32" => int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _),
         "Edm.Int64" => long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _),
+        "Edm.Date" or "Edm.DateTimeOffset" => DataverseDateTime.MatchesEdmLiteral(value, type),
         _ => true
     };
 

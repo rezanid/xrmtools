@@ -65,6 +65,8 @@ using Task = System.Threading.Tasks.Task;
 [ProvideCodeGeneratorExtension(PluginCodeGenerator.Name, ".plugin.json")]
 [ProvideCodeGenerator(typeof(FetchXml.CodeGen.FetchXmlCodeGenerator), "XrmTools FetchXML Generator", "Generates C# code from FetchXML files.", true, ProjectSystem = ProvideCodeGeneratorAttribute.CSharpProjectGuid, RegisterCodeBase = true)]
 [ProvideCodeGeneratorExtension("XrmTools FetchXML Generator", ".fetch")]
+[ProvideCodeGenerator(typeof(Sql.SqlCodeGenerator), Sql.SqlCodeGenerator.Name, Sql.SqlCodeGenerator.Description, true,
+    ProjectSystem = ProvideCodeGeneratorAttribute.CSharpProjectGuid, RegisterCodeBase = true)]
 [ProvideFileIcon(".fetch", "KnownMonikers.XMLFile")]
 [ProvideFileIcon(".odata", "KnownMonikers.WebScript")]
 [ProvideMenuResource("Menus.ctmenu", 1)]
@@ -253,6 +255,7 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         await ManageEnvironmentsCommand.InitializeAsync(this);
         await ManageEnvironmentsGetListCommand.InitializeAsync(this);
         await NewFetchXmlFileCommand.InitializeAsync(this);
+        await NewSqlFileCommand.InitializeAsync(this);
         await ShowDataverseExplorerCommand.InitializeAsync(this);
         await ShowPluginTraceExplorerCommand.InitializeAsync(this);
         await RefreshDataverseExplorerCommand.InitializeAsync(this);
@@ -265,6 +268,7 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
         await ExecuteODataRequestCommand.InitializeAsync(this);
         await ExecuteODataDocumentCommand.InitializeAsync(this);
         await ExecuteFetchXmlQueryCommand.InitializeAsync(this);
+        await ExecuteSqlQueryCommand.InitializeAsync(this);
         await CopyODataRelativeUrlCommand.InitializeAsync(this);
         await CopyODataAbsoluteUrlCommand.InitializeAsync(this);
 

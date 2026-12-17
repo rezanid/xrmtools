@@ -58,17 +58,31 @@ internal sealed class FetchXmlEditorDocument(int version, string text)
                 : [];
         }
 
+        int? linkAttributes = null;
+        if (context is { Kind: FetchXmlCompletionKind.AttributeValue, Element.Name: "link-entity", AttributeName: "name" } &&
+            context.Element.GetAttribute("from") is null && context.Element.GetAttribute("to") is null &&
+            context.Element.GetAttribute("name")?.ValueNode.EndQuoteToken is { Width: > 0 } quote)
+            linkAttributes = quote.Span.End;
+
         if (context.Kind == FetchXmlCompletionKind.AttributeValue &&
-            metadata?.CompleteValue(Document.Root, context, prefix.ToString()) is { } suggestions)
+            metadata?.CompleteValue(Document.Root, context, prefix.ToString(), linkAttributes.HasValue) is { } suggestions)
         {
             var matches = new List<CompletionItem>();
             foreach (var suggestion in suggestions.OrderByDescending(suggestion => suggestion.Preferred)
-                .ThenBy(suggestion => suggestion.Name, StringComparer.Ordinal))
+                .ThenBy(suggestion => suggestion.Label ?? suggestion.Name, StringComparer.Ordinal))
             {
-                if (suggestion.Name.AsSpan().StartsWith(prefix, StringComparison.Ordinal))
-                    matches.Add(new(suggestion.Name, 12, new(range, suggestion.Name), suggestion.Detail,
-                        (suggestion.Preferred ? "0" : "1") + suggestion.Name,
-                        suggestion.Symbol is { } symbol ? new(symbol) : null));
+                if (suggestion.Symbol is not null and not "navigation"
+                    ? DataverseEditorMetadata.MatchesName(suggestion.Name, prefix)
+                    : suggestion.Name.AsSpan().StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    var label = suggestion.Label ?? suggestion.Name;
+                    TextEdit[]? edits = suggestion.LinkAttributes is { } attributes && linkAttributes is int end
+                        ? [new(ToRange(new(end, 0)), attributes)] : null;
+                    matches.Add(new(label, 12, new(range, suggestion.Name), suggestion.Detail,
+                        (suggestion.Preferred ? "0" : "1") + label,
+                        suggestion.Symbol is { } symbol ? new(symbol) : null,
+                        FilterText: suggestion.Label is null ? null : suggestion.Name, AdditionalTextEdits: edits));
+                }
             }
             return matches.ToArray();
         }

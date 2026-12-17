@@ -59,6 +59,7 @@ namespace XrmTools
         public static readonly Guid ODataKeyboardScope = new Guid(ODataKeyboardScopeString);
         public const string FetchXmlKeyboardScopeString = "6a1e915b-c4ab-4aad-bd90-7b35c16db084";
         public static readonly Guid FetchXmlKeyboardScope = new Guid(FetchXmlKeyboardScopeString);
+        public static readonly Guid SqlKeyboardScope = new Guid("06b03c18-b50a-4f16-84c6-1b11c59422d4");
     }
 
     /// <summary>
@@ -113,6 +114,8 @@ namespace XrmTools
         public const int CopyODataRelativeUrlCmdId = 0x2032;
         public const int CopyODataAbsoluteUrlCmdId = 0x2033;
         public const int ExecuteFetchXmlQueryCmdId = 0x2034;
+        public const int ExecuteSqlQueryCmdId = 0x2035;
+        public const int NewSqlFileCmdId = 0x0201;
         public const int DataverseExplorerToolbar = 0x2020;
         public const int DataverseExplorerToolbarGroup = 0x2021;
     }

@@ -10,9 +10,10 @@ using XrmTools.FetchXml;
 namespace XrmTools.Cli.FetchXml;
 
 internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, SynchronizationContext dispatcher,
-    ODataMetadataCache<ODataEnvironment, HashSet<string>>? tables,
+    ODataMetadataCache<ODataEnvironment, Dictionary<string, DataverseTableSuggestion>>? tables,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), ExplorerTableMetadata>? tableDetails,
-    ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string MetadataType), DataverseChoiceOptions>? choices)
+    ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string MetadataType), DataverseChoiceOptions>? choices,
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors)
 {
     private readonly Dictionary<string, FetchXmlEditorDocument> documents = new(StringComparer.Ordinal);
     private readonly HashSet<Task> observedLoads = [];
@@ -22,9 +23,10 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     private bool shutdown;
 
     internal static async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
-        Func<ODataEnvironment, CancellationToken, Task<HashSet<string>>>? loadTables = null,
+        Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>>? loadTables = null,
         Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>>? loadTable = null,
-        Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null)
+        Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
+        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var dispatcher = new NonConcurrentSynchronizationContext(sticky: true);
@@ -46,9 +48,12 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             SynchronizationContext = dispatcher
         };
         var server = new FetchXmlLanguageServer(rpc, dispatcher,
-            loadTables is null ? null : new(loadTables, lifetime.Token),
+            loadTables is null ? null : new(async (environment, token) => (await loadTables(environment, token))
+                .ToDictionary(table => table.Name, StringComparer.Ordinal), lifetime.Token),
             loadTable is null ? null : new((key, token) => loadTable(key.Environment, key.Table, token), lifetime.Token, capacity: 128),
             loadChoices is null ? null : new((key, token) => loadChoices(key.Environment, key.Column, key.MetadataType, token),
+                lifetime.Token, capacity: 128),
+            loadDateBehaviors is null ? null : new((key, token) => loadDateBehaviors(key.Environment, key.Table, token),
                 lifetime.Token, capacity: 128));
         rpc.AddLocalRpcTarget(server);
         rpc.StartListening();
@@ -182,12 +187,12 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
         var selected = environment;
         Task? pending = null;
         var result = GetHover();
-        if (result is not null || pending is null)
+        if (pending is null)
             return result;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMilliseconds(400));
-        while (result is null && pending is { } load)
+        while (pending is { } load)
         {
             try { await load.WaitAsync(timeout.Token); }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { break; }
@@ -263,7 +268,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             // Wait for the authoritative catalogue before requesting details for names being edited.
             if (catalog.Value is null)
                 AwaitCatalog();
-            if (catalog.Value?.Contains(name) != true || tableDetails is null)
+            if (catalog.Value?.ContainsKey(name) != true || tableDetails is null)
                 return null;
             var detail = tableDetails.GetOrLoad((selected, name));
             ObserveLoad(detail.Pending, selected, name);
@@ -276,6 +281,12 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             if (options.Value is null && options.Pending is { } pending)
                 onMissing?.Invoke(pending);
             return options.Value;
+        }, dateBehaviors is null || onMissing is null ? null : (table, column) =>
+        {
+            var behavior = dateBehaviors.GetOrLoad((selected, table));
+            if (behavior.Value is null && behavior.Pending is { } pending)
+                onMissing(pending);
+            return behavior.Value?.GetValueOrDefault(column);
         });
 
         void AwaitCatalog()
@@ -358,7 +369,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     public sealed record HoverResult(Range Range, MarkupContent Contents);
     public sealed record MarkupContent(string Kind, string Value);
     internal sealed record CompletionItem(string Label, int Kind, TextEdit TextEdit, string? Detail = null, string? SortText = null,
-        DataverseCompletionData? Data = null, string? FilterText = null);
+        DataverseCompletionData? Data = null, string? FilterText = null, TextEdit[]? AdditionalTextEdits = null);
     public sealed record EnvironmentSelection(string? Name, string? OrganizationUrl);
     public sealed record RelationshipRequest(string Parent, string Linked);
     public sealed record TextEdit(Range Range, string NewText);

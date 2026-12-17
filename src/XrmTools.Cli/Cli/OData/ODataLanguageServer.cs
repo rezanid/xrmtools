@@ -11,6 +11,8 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     ODataMetadataCache<ODataEnvironment, DataverseAlternateKeys>? alternateKeys,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column), DataverseChoiceOptions>? choices,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column), DataverseColumnDetails>? columnDetails,
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
+    ODataMetadataCache<ODataEnvironment, Dictionary<string, DataverseTableSuggestion>>? tableCatalog,
     SynchronizationContext dispatcher)
 {
     private readonly Dictionary<string, OpenSnapshot> documents = new(StringComparer.Ordinal);
@@ -32,7 +34,9 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         Func<ODataEnvironment, CancellationToken, Task<DataverseAlternateKeys>>? loadAlternateKeys = null,
         Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, DataverseChoiceColumn, CancellationToken, Task<DataverseColumnDetails>>? loadColumnDetails = null,
-        Func<ODataExecutionSession>? createExecutionSession = null)
+        Func<ODataExecutionSession>? createExecutionSession = null,
+        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
+        Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>>? loadTables = null)
     {
         using var formatter = new LspFormatter
         {
@@ -58,7 +62,13 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
             loadChoices is null ? null : new((key, token) => loadChoices(key.Environment, key.Column, token),
                 lifetime.Token, capacity: 128),
             loadColumnDetails is null ? null : new((key, token) => loadColumnDetails(key.Environment, key.Column, token),
-                lifetime.Token, capacity: 128), dispatcher) { createExecutionSession = createExecutionSession };
+                lifetime.Token, capacity: 128),
+            loadDateBehaviors is null ? null : new((key, token) => loadDateBehaviors(key.Environment, key.Table, token),
+                lifetime.Token, capacity: 128),
+            loadTables is null ? null : new(async (environment, token) => (await loadTables(environment, token))
+                .Where(table => !string.IsNullOrEmpty(table.EntitySetName))
+                .ToDictionary(table => table.EntitySetName!, StringComparer.Ordinal), lifetime.Token),
+            dispatcher) { createExecutionSession = createExecutionSession };
         rpc.AddLocalRpcTarget(server);
         rpc.StartListening();
 
@@ -271,7 +281,11 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         if (ODataSemanticCompletion.FindContext(syntax, text, offset, selected.OrganizationUrl, target.Method) is not { } context)
             return Array.Empty<CompletionItem>();
 
+        var catalog = context is { EntitySet: null, Filter: null, OrderBy: null, Operation: null }
+            ? tableCatalog?.GetOrLoad(selected) : null;
         var state = await GetCompletionMetadataAsync(selected);
+        var tableTypes = catalog is { Loading: true, Value: null }
+            ? tableCatalog?.GetOrLoad(selected).Value : catalog?.Value;
         var keys = context.Key.HasValue && context.EntitySet is { } set && state.Value?.GetKeyShape(set) is not null
             ? GetAlternateKeys(selected) : default;
         bool emptyFilter = context.Filter is { } filter && filter.Value.Slice(text).Trim().IsEmpty;
@@ -284,7 +298,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
                     choicesLoading |= options.Loading;
                     return options.Value;
                 })
-                : context.GetItems(schema, text, offset, keys.Value, target.Method)
+                : context.GetItems(schema, text, offset, keys.Value, target.Method, tableTypes)
             : emptyFilter ? ODataFilterCompletion.GetStarterFunctions(offset) : [];
         var items = ToWireItems(suggestions, context.Expand ? 18 : context is { EntitySet: null, Filter: null, OrderBy: null } ? 7 : 10,
             line, part.Column - part.Offset, part);

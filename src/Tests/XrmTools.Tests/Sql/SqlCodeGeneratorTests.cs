@@ -1,0 +1,301 @@
+namespace XrmTools.Tests.Sql;
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using XrmTools.Sql;
+using Xunit;
+
+public sealed class SqlCodeGeneratorTests
+{
+    [Fact]
+    public void GeneratedHavingFiltersAliasedMoneyAndKeepsPaging()
+    {
+        const string fetch = """
+            <fetch aggregate="true"><entity name="account">
+            <attribute name="revenue" alias="total" aggregate="sum" />
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, null), [new("Minimum", "Money", []), new("Maximum", "Money", [])],
+            new(null, "and", null, Terms:
+            [
+                new("total", "ge", null, "minimum"),
+                new(null, "or", null, Terms: [new("total", "lt", null, "Maximum"), new("total", "le", 1m)])
+            ]));
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "AccountTotals", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("HavingRows").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryAccountTotals");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, 5m, 6m })).Cast<object>());
+        var requests = (List<string>)serviceType.GetField("Requests").GetValue(service);
+        Assert.Equal(new[] { "1", "2" }, requests.Select(request => (string)XElement.Parse(request).Attribute("page")));
+    }
+
+    [Fact]
+    public void GeneratedMethodSerializesDatesByColumnBehavior()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="account"><attribute name="name"/>
+              <filter type="and"><condition attribute="createdon" operator="ge" value=""/>
+                <condition attribute="birthday" operator="eq" value=""/>
+                <condition attribute="localstart" operator="lt" value=""/></filter>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, 1),
+            [new("instant", "UserLocal", [0]), new("day", "DateOnly", [1]), new("wallClock", "TimeZoneIndependent", [2])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Dates", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryDates");
+        var instant = new DateTimeOffset(2026, 3, 1, 1, 0, 0, TimeSpan.FromHours(1));
+        var wallClock = new DateTime(2026, 3, 1, 8, 30, 0, DateTimeKind.Unspecified);
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, instant, wallClock.Date, wallClock })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        Assert.Equal(new[] { "2026-03-01T00:00:00.0000000Z", "2026-03-01", "2026-03-01T08:30:00.0000000" },
+            request.Descendants("condition").Select(condition => (string)condition.Attribute("value")));
+        var invalid = (IEnumerable)query.Invoke(null, new object[] { service, instant, wallClock, wallClock });
+        Assert.Throws<ArgumentException>(() => invalid.GetEnumerator().MoveNext());
+    }
+
+    [Fact]
+    public void GeneratedAggregateKeepsFetchXmlAliasesAndRuntimeParameters()
+    {
+        const string fetch = """
+            <fetch aggregate="true"><entity name="account">
+            <attribute name="statecode" alias="state" groupby="true" />
+            <attribute name="accountid" alias="total" aggregate="count" />
+            <filter><condition attribute="statecode" operator="ge" value="" /></filter>
+            <order alias="state" /></entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, null), [new("minimum", "Integer", [0])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "AccountCounts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryAccountCounts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, 0 })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        Assert.Equal("true", (string)request.Attribute("aggregate"));
+        Assert.Equal(new[] { "state", "total" }, request.Descendants("attribute").Select(column => (string)column.Attribute("alias")));
+        Assert.Equal("0", (string)request.Descendants("condition").Single().Attribute("value"));
+    }
+
+    [Theory]
+    [InlineData(true, "\n")]
+    [InlineData(false, "\r\n")]
+    public void GeneratedFileUsesTheClosestRuleForTheOutputPath(bool hasOutputRule, string ending)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "xrmtools-sql-" + Guid.NewGuid().ToString("N"));
+        var folder = Directory.CreateDirectory(Path.Combine(root, "Queries"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, ".editorconfig"), "root = true\n[*.cs]\nend_of_line = crlf\n");
+            File.WriteAllText(Path.Combine(folder.FullName, ".editorconfig"),
+                "[*.xsql]\nend_of_line = lf\n" + (hasOutputRule ? "[*.g.cs]\nend_of_line = lf\n" : ""));
+            var input = Path.Combine(folder.FullName, "Query.xsql");
+            File.WriteAllText(Path.ChangeExtension(input, ".g.cs"), "previous\rother\r");
+            var plan = DataverseSqlCompiler.Compile("SELECT TOP 10 name FROM account");
+            var output = Encoding.UTF8.GetString(SqlCodeGenerator.EncodeGeneratedSource(input, SqlCodeGenerator.Render(plan, "Query", "Sample")));
+            Assert.Contains(ending, output);
+            Assert.DoesNotContain("\r", output.Replace(ending, ""));
+            Assert.DoesNotContain("\n", output.Replace(ending, ""));
+            Compile(output);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(null, "\r\n")]
+    [InlineData("previous\nother\n", "\n")]
+    [InlineData("previous\nother\r\n", "\r\n")]
+    public void PreservesConsistentOutputOrUsesWindowsDefault(string previous, string ending)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "xrmtools-sql-" + Guid.NewGuid().ToString("N"));
+        var folder = Directory.CreateDirectory(Path.Combine(root, "Queries"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, ".editorconfig"), "[*.cs]\nend_of_line = lf\n");
+            File.WriteAllText(Path.Combine(folder.FullName, ".editorconfig"), "root = true\n");
+            var input = Path.Combine(folder.FullName, "Query.xsql");
+            if (previous != null) File.WriteAllText(Path.ChangeExtension(input, ".g.cs"), previous);
+            var output = SqlCodeGenerator.EncodeGeneratedSource(input, "one\r\ntwo\nthree\r");
+            Assert.Equal("one" + ending + "two" + ending + "three" + ending, Encoding.UTF8.GetString(output));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedMethodBindsTypedParametersAtRuntime(bool limited)
+    {
+        var fetch = "<fetch" + (limited ? " top=\"1\"" : "") + "><entity name=\"account\"><attribute name=\"name\" />" +
+            "<filter type=\"and\"><condition attribute=\"name\" operator=\"eq\" value=\"\" />" +
+            "<condition attribute=\"statecode\" operator=\"eq\" value=\"\" />" +
+            "<condition attribute=\"name\" operator=\"eq\" value=\"\" /></filter></entity></fetch>";
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, limited ? 1 : (int?)null),
+            [new("name", "String", [0, 2]), new("state", "Integer", [1])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Accounts", "Sample"));
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, limited);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryAccounts");
+        const string name = "O'Brien & <Sons> = '--\"";
+        var rows = ((IEnumerable)query.Invoke(null, new object[] { service, name, 0 })).Cast<object>().ToArray();
+        var requests = (List<string>)serviceType.GetField("Requests").GetValue(service);
+        Assert.Equal(limited ? 1 : 2, rows.Length);
+        foreach (var request in requests)
+        {
+            var conditions = XElement.Parse(request).Descendants("condition").ToArray();
+            Assert.Equal(new[] { name, "0", name }, conditions.Select(c => (string)c.Attribute("value")));
+        }
+    }
+
+    [Fact]
+    public void GeneratedMethodBindsListAndScalarParametersInNestedFilters()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="account"><attribute name="name" />
+            <filter type="or"><condition attribute="name" operator="like" value="" />
+            <filter type="and"><condition attribute="name" operator="in"><value> </value><value></value><value></value></condition>
+            <condition attribute="name" operator="not-null" /></filter></filter></entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, 1),
+            [new("name", "String", [0], [new(1, 2)]), new("other", "String", [], [new(1, 1)])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Accounts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryAccounts");
+        const string name = "O'Brien & <Sons>\r\nLine two[_]%";
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, name, "other" })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)), LoadOptions.PreserveWhitespace);
+        Assert.Equal("like", (string)request.Descendants("condition").First().Attribute("operator"));
+        Assert.Equal(name, (string)request.Descendants("condition").First().Attribute("value"));
+        Assert.Equal(new[] { " ", "other", name }, request.Descendants("value").Select(value => value.Value));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedMethodCompilesWithoutXrmToolsAndExecutesThePlan(bool limited)
+    {
+        var plan = DataverseSqlCompiler.Compile(
+            (limited ? "SELECT TOP 1 " : "SELECT ") + "name FROM account WHERE name = N'O''Brien & Sons'");
+        var code = SqlCodeGenerator.Render(plan, "Active-Accounts", "Sample");
+        var assembly = Compile(code);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, limited);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryActive_Accounts");
+
+        var rows = ((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>().ToArray();
+        var requests = (List<string>)serviceType.GetField("Requests").GetValue(service);
+        Assert.Equal(limited ? 1 : 2, rows.Length);
+        if (limited)
+        {
+            Assert.Equal(plan.FetchXml, Assert.Single(requests));
+        }
+        else
+        {
+            Assert.Equal(2, requests.Count);
+            var first = XElement.Parse(requests[0]);
+            var second = XElement.Parse(requests[1]);
+            Assert.Equal("1", (string)first.Attribute("page"));
+            Assert.Equal("2", (string)second.Attribute("page"));
+            Assert.Equal("<cookie page='1' />", (string)second.Attribute("paging-cookie"));
+            Assert.True(XNode.DeepEquals(XElement.Parse(plan.FetchXml).Element("entity"), second.Element("entity")));
+        }
+    }
+
+    private static Assembly Compile(string generated)
+    {
+        var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        var references = new[] { typeof(object), typeof(Enumerable), typeof(XElement), typeof(XmlReader) }
+            .Select(type => MetadataReference.CreateFromFile(type.Assembly.Location));
+        var compilation = CSharpCompilation.Create("GeneratedSql" + Guid.NewGuid().ToString("N"),
+            new[] { CSharpSyntaxTree.ParseText(generated, parseOptions), CSharpSyntaxTree.ParseText(DataverseContract, parseOptions) },
+            references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var output = new MemoryStream();
+        var result = compilation.Emit(output);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        return Assembly.Load(output.ToArray());
+    }
+
+    private const string DataverseContract = """
+        using System.Collections.Generic;
+        using Microsoft.Xrm.Sdk;
+        using Microsoft.Xrm.Sdk.Query;
+
+        namespace Microsoft.Xrm.Sdk
+        {
+            public interface IOrganizationService
+            {
+                EntityCollection RetrieveMultiple(QueryBase query);
+            }
+
+            public sealed class Entity
+            {
+                public Dictionary<string, object> Attributes { get; } = new Dictionary<string, object>();
+            }
+            public sealed class AliasedValue
+            {
+                public AliasedValue(object value) { Value = value; }
+                public object Value { get; }
+            }
+            public sealed class Money
+            {
+                public Money(decimal value) { Value = value; }
+                public decimal Value { get; }
+            }
+
+            public sealed class EntityCollection
+            {
+                public List<Entity> Entities { get; } = new List<Entity>();
+                public bool MoreRecords { get; set; }
+                public string PagingCookie { get; set; }
+            }
+        }
+
+        namespace Microsoft.Xrm.Sdk.Query
+        {
+            public abstract class QueryBase { }
+
+            public sealed class FetchExpression : QueryBase
+            {
+                public FetchExpression(string query) { Query = query; }
+                public string Query { get; }
+            }
+        }
+
+        public sealed class ScriptedService : IOrganizationService
+        {
+            public readonly List<string> Requests = new List<string>();
+            public bool Limited;
+            public bool HavingRows;
+
+            public EntityCollection RetrieveMultiple(QueryBase query)
+            {
+                Requests.Add(((FetchExpression)query).Query);
+                var more = !Limited && Requests.Count == 1;
+                var page = new EntityCollection { MoreRecords = more, PagingCookie = more ? "<cookie page='1' />" : null };
+                var row = new Entity();
+                if (HavingRows) row.Attributes["total"] = new AliasedValue(new Money(more ? 1m : 5m));
+                page.Entities.Add(row);
+                return page;
+            }
+        }
+        """;
+}

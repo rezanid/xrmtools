@@ -5,20 +5,19 @@ using XrmTools.FetchXml;
 namespace XrmTools.Cli.FetchXml;
 
 internal sealed class FetchXmlMetadataBinding(
-    IReadOnlySet<string>? tableNames, Func<string, ExplorerTableMetadata?> getTable, Action? requestCatalog = null,
-    Func<DataverseChoiceColumn, string, DataverseChoiceOptions?>? getChoices = null)
+    IReadOnlyDictionary<string, DataverseTableSuggestion>? tableNames, Func<string, ExplorerTableMetadata?> getTable, Action? requestCatalog = null,
+    Func<DataverseChoiceColumn, string, DataverseChoiceOptions?>? getChoices = null,
+    Func<string, string, string?>? getDateBehavior = null)
 {
-    internal readonly record struct Suggestion(string Name, string? Detail = null, bool Preferred = false, string? Symbol = null);
+    internal readonly record struct Suggestion(string Name, string? Detail = null, bool Preferred = false, string? Symbol = null,
+        string? Label = null, string? LinkAttributes = null);
 
     internal string? DescribeTable(IXmlElementSyntax element)
     {
         var name = ReadName(element);
         if (GetTable(name) is not { } table)
             return null;
-        var title = string.IsNullOrWhiteSpace(table.DisplayName) || table.DisplayName == name
-            ? name : $"{table.DisplayName} ({name})";
-        return title + (string.IsNullOrWhiteSpace(table.TableType) ? "" : "\nType: " + table.TableType) +
-            (string.IsNullOrWhiteSpace(table.Description) ? "" : "\n\n" + table.Description);
+        return DataverseEditorMetadata.DescribeTable(name!, table);
     }
 
     internal FetchXmlRelationshipChoice[]? RelationshipChoices(string parent, string linked)
@@ -78,10 +77,9 @@ internal sealed class FetchXmlMetadataBinding(
         };
         if (table is null || name is null || FindColumn(table, name) is not { } column) return null;
 
-        var title = string.IsNullOrWhiteSpace(column.DisplayName) || column.DisplayName == name
-            ? $"{table}.{name}" : $"{column.DisplayName} ({table}.{name})";
-        return $"{title}\nType: {NormalizeType(column.ColumnType)}" +
-            (string.IsNullOrWhiteSpace(column.Description) ? "" : "\n\n" + column.Description);
+        var behavior = DataverseEditorMetadata.NormalizeType(column.ColumnType) == "DateTime"
+            ? getDateBehavior?.Invoke(table, name) : null;
+        return DataverseEditorMetadata.DescribeColumn(table, name, column, behavior);
     }
 
     internal DataverseChoiceOptions? GetConditionChoices(XmlDocumentSyntax document, FetchXmlCompletionContext context)
@@ -104,7 +102,8 @@ internal sealed class FetchXmlMetadataBinding(
             ? getChoices(new(table, name), metadataType) : null;
     }
 
-    internal IEnumerable<Suggestion>? CompleteValue(XmlDocumentSyntax document, FetchXmlCompletionContext context, string valuePrefix)
+    internal IEnumerable<Suggestion>? CompleteValue(XmlDocumentSyntax document, FetchXmlCompletionContext context, string valuePrefix,
+        bool completeLink = false)
     {
         var element = context.Element;
         var attribute = context.AttributeName!;
@@ -116,8 +115,10 @@ internal sealed class FetchXmlMetadataBinding(
                 requestCatalog?.Invoke();
                 return null;
             }
-            var related = kind == "link-entity" ? RelatedTables(ReadName(TableOf(element.Parent))) : [];
-            return tableNames.Select(name => new Suggestion(name, Preferred: related.Contains(name), Symbol: "table"));
+            var parent = ReadName(TableOf(element.Parent));
+            var related = kind == "link-entity" ? RelatedTables(parent) : [];
+            return completeLink && parent is not null ? CompleteLinks(parent, related, valuePrefix) : tableNames.Values.Select(table =>
+                new Suggestion(table.Name, DataverseEditorMetadata.Detail(table.Name, table.DisplayName, table.Type), related.Contains(table.Name), table.Symbol));
         }
 
         if (attribute == "entityname" && kind is "condition" or "order")
@@ -161,6 +162,44 @@ internal sealed class FetchXmlMetadataBinding(
         return IsColumnAttribute(kind, attribute) ? Columns(ColumnTable(document, element)) : null;
     }
 
+    private IEnumerable<Suggestion> CompleteLinks(string parent, HashSet<string> related, string prefix)
+    {
+        var choices = new Dictionary<string, List<(string From, string To, string? Schema)>>(StringComparer.Ordinal);
+        foreach (var relation in GetTable(parent)?.Relations ?? [])
+        {
+            if (relation.Kind == ExplorerRelationKind.ManyToMany) continue;
+            if (relation.ReferencedEntity == parent)
+                Add(relation.ReferencingEntity, relation.ReferencingAttribute, relation.ReferencedAttribute, relation.SchemaName);
+            if (relation.ReferencingEntity == parent)
+                Add(relation.ReferencedEntity, relation.ReferencedAttribute, relation.ReferencingAttribute, relation.SchemaName);
+        }
+        foreach (var table in tableNames!.Values)
+        {
+            if (!DataverseEditorMetadata.MatchesName(table.Name, prefix)) continue;
+            if (!choices.TryGetValue(table.Name, out var links))
+            {
+                yield return new(table.Name, DataverseEditorMetadata.Detail(table.Name, table.DisplayName, table.Type),
+                    related.Contains(table.Name), table.Symbol);
+                continue;
+            }
+            var distinct = links.DistinctBy(link => (link.From, link.To)).ToArray();
+            foreach (var (from, to, schema) in distinct)
+            {
+                var label = distinct.Length == 1 ? null : $"{table.Name} via {from} = {to}";
+                yield return new(table.Name, schema, true, table.Symbol, label, $" from=\"{from}\" to=\"{to}\"");
+            }
+        }
+
+        void Add(string? table, string? from, string? to, string? schema)
+        {
+            if (table is null || !DataverseEditorMetadata.MatchesName(table, prefix) || !IsName(from) || !IsName(to)) return;
+            if (!choices.TryGetValue(table, out var links)) choices.Add(table, links = []);
+            links.Add((from!, to!, schema));
+        }
+
+        static bool IsName(string? name) => name is { Length: > 0 } && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+    }
+
     internal void Validate(XmlDocumentSyntax document, List<FetchXmlDiagnostic> diagnostics)
     {
         if (document.RootSyntax?.AsNode is not { } root)
@@ -174,7 +213,7 @@ internal sealed class FetchXmlMetadataBinding(
             var kind = element.Name;
             if (kind is "entity" or "link-entity")
             {
-                if (ReadName(element) is { } name && tableNames?.Contains(name) == false)
+                if (ReadName(element) is { } name && tableNames?.ContainsKey(name) == false)
                     Add(element, "name", "FX101", $"Table '{name}' does not exist in the selected environment.");
 
                 if (kind == "link-entity")
@@ -200,9 +239,12 @@ internal sealed class FetchXmlMetadataBinding(
                     dot < 0 ? valueOf : valueOf[(dot + 1)..]);
             }
 
-            if (FindColumn(table, ReadValue(element, "attribute")) is { } column &&
-                ReadValue(element, "operator") is { } operation && !SupportsOperator(column.ColumnType, operation))
+            if (FindColumn(table, ReadValue(element, "attribute")) is not { } column ||
+                ReadValue(element, "operator") is not { } operation) continue;
+            if (!SupportsOperator(column.ColumnType, operation))
                 Add(element, "operator", "FX103", $"Operator '{operation}' is not supported for the '{column.LogicalName}' column.");
+            else if (DataverseEditorMetadata.NormalizeType(column.ColumnType) == "DateTime")
+                ValidateDateCondition(element, operation, diagnostics);
         }
 
         void CheckColumn(IXmlElementSyntax element, string attribute, string? table, string? name = null)
@@ -218,29 +260,38 @@ internal sealed class FetchXmlMetadataBinding(
             FetchXmlDocument.AddDiagnostic(diagnostics, element.GetAttribute(attribute)!.ValueNode, code, message);
     }
 
+    private static void ValidateDateCondition(IXmlElementSyntax condition, string operation, List<FetchXmlDiagnostic> diagnostics)
+    {
+        if (operation is "eq" or "ne" or "lt" or "le" or "gt" or "ge" or "on" or "on-or-before" or "on-or-after")
+        {
+            if (condition.GetAttribute("value") is { } value) Check(value.Value, value.ValueNode);
+        }
+        else if (operation is "between" or "not-between" or "in" or "not-in")
+        {
+            foreach (var child in condition.Elements)
+                if (child is XmlElementSyntax { Name: "value" } element && element.Content.Count == 1 &&
+                    element.Content[0] is XmlTextSyntax text)
+                    Check(text.Value, text);
+        }
+
+        void Check(string value, SyntaxNode node)
+        {
+            if (!value.Contains("{{", StringComparison.Ordinal) && !DataverseDateTime.IsFetchXmlDate(value))
+                FetchXmlDocument.AddDiagnostic(diagnostics, node, "FX104",
+                    "Expected a date or timestamp, for example 2026-03-01 or 2026-03-01T00:00:00Z.");
+        }
+    }
+
     private IEnumerable<Suggestion> Columns(string? table, HashSet<string>? preferred = null) =>
         GetTable(table)?.Columns.Where(column => !string.IsNullOrEmpty(column.LogicalName))
             .Select(column => new Suggestion(column.LogicalName!, column.DisplayName,
-                preferred?.Contains(column.LogicalName!) == true, ColumnSymbol(column.ColumnType))) ?? [];
-
-    private static string ColumnSymbol(string columnType) => NormalizeType(columnType) switch
-    {
-        "String" or "Memo" => "text",
-        "Boolean" => "boolean",
-        "DateTime" => "dateTime",
-        "Integer" or "BigInt" or "Decimal" or "Double" or "Money" or "Picklist" or "State" or "Status" => "number",
-        "Lookup" or "Customer" or "Owner" => "lookup",
-        _ => "column"
-    };
-
-    private static string NormalizeType(string columnType) =>
-        columnType.EndsWith("Type", StringComparison.Ordinal) ? columnType[..^4] : columnType;
+                preferred?.Contains(column.LogicalName!) == true, DataverseEditorMetadata.ColumnSymbol(column.ColumnType))) ?? [];
 
     private ExplorerColumn? FindColumn(string? table, string? name) =>
         name is null ? null : GetTable(table)?.Columns.FirstOrDefault(column => column.LogicalName == name);
 
     private ExplorerTableMetadata? GetTable(string? name) =>
-        name is not null && tableNames?.Contains(name) != false ? getTable(name) : null;
+        name is not null && tableNames?.ContainsKey(name) != false ? getTable(name) : null;
 
     private HashSet<string> RelatedTables(string? parent)
     {
@@ -314,7 +365,7 @@ internal sealed class FetchXmlMetadataBinding(
 
     private static bool SupportsOperator(string columnType, string operation)
     {
-        var type = NormalizeType(columnType);
+        var type = DataverseEditorMetadata.NormalizeType(columnType);
         // Restrict only families with a known column type and a specific Dataverse operand requirement.
         if (type is not ("String" or "Memo" or "DateTime" or "Integer" or "BigInt" or "Decimal" or "Double" or "Money" or
             "Picklist" or "State" or "Status" or "Boolean" or "Lookup" or "Customer" or "Owner" or "Uniqueidentifier" or "MultiSelectPicklist"))

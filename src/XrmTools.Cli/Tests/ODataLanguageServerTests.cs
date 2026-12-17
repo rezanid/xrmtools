@@ -190,9 +190,10 @@ public sealed partial class ODataLanguageServerTests
                 }
                 """u8.ToArray());
             return await DataverseColumnDetails.ReadAsync(metadata, cancellationToken);
-        });
+        }, loadTables: (environment, _) => Task.FromResult<DataverseTableSuggestion[]>(
+            [new("account", Type: "Standard", EntitySetName: environment.Name == "dev" ? "accounts" : "accounts_test")]));
         const string uri = "file:///test.odata";
-        const string shortLine = "GET /acc";
+        const string shortLine = "GET /COUN";
         const string selectLine = "GET /accounts({{account1_id}})?$select=name,_own";
         const string expandLine = "GET /accounts?$expand=ownerid($select=na)";
         const string devLine = "GET https://dev.example.invalid/api/data/v9.2/accounts?$select=typo";
@@ -240,12 +241,12 @@ public sealed partial class ODataLanguageServerTests
         Assert.True(coldFilter.GetProperty("isIncomplete").GetBoolean());
         Assert.Contains(coldFilter.GetProperty("items").EnumerateArray(), item => item.GetProperty("label").GetString() == "contains");
         devReady.SetResult(dev);
-        var ready = await ReadyAsync();
+        var ready = await ReadyAsync("standardTable");
         var table = Assert.Single(ready.GetProperty("items").EnumerateArray());
         Assert.Equal("accounts", table.GetProperty("label").GetString());
         Assert.True(ready.GetProperty("isIncomplete").GetBoolean());
         Assert.Equal(7, table.GetProperty("kind").GetInt32());
-        Assert.Equal("table", table.GetProperty("data").GetProperty("xrmtoolsSymbol").GetString());
+        Assert.Equal("standardTable", table.GetProperty("data").GetProperty("xrmtoolsSymbol").GetString());
         var column = Assert.Single((await CompleteAsync(2, selectLine.Length)).GetProperty("items").EnumerateArray());
         Assert.Equal("_ownerid_value", column.GetProperty("label").GetString());
         Assert.Equal(10, column.GetProperty("kind").GetInt32());
@@ -363,8 +364,8 @@ public sealed partial class ODataLanguageServerTests
         Assert.Contains(valueList, item => item.GetProperty("label").GetString() == "name");
         Assert.DoesNotContain(valueList, item => item.GetProperty("label").GetString() == "$filter");
 
-        await EditAsync(4, document + "=na");
-        var filtered = Assert.Single((await CompleteAsync(filterOptionLine, filterOption.Length + 3))
+        await EditAsync(4, document + "=AME");
+        var filtered = Assert.Single((await CompleteAsync(filterOptionLine, filterOption.Length + 4))
             .GetProperty("items").EnumerateArray());
         Assert.Equal("name", filtered.GetProperty("label").GetString());
 
@@ -553,12 +554,14 @@ public sealed partial class ODataLanguageServerTests
         static int DiagnosticLine(JsonElement diagnostic) =>
             diagnostic.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32();
 
-        async Task<JsonElement> ReadyAsync()
+        async Task<JsonElement> ReadyAsync(string? symbol = null)
         {
             while (true)
             {
                 var response = await CompleteAsync(0, shortLine.Length);
-                if (response.GetProperty("items").GetArrayLength() > 0) return response;
+                if (response.GetProperty("items").EnumerateArray().Any(item => symbol is null ||
+                    item.TryGetProperty("data", out var data) && data.GetProperty("xrmtoolsSymbol").GetString() == symbol))
+                    return response;
                 await Task.Delay(1, token);
             }
         }

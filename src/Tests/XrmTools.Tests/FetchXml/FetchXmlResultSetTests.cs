@@ -34,6 +34,23 @@ public class FetchXmlResultSetTests
     }
 
     [Fact]
+    public void Create_DistinguishesNullAndEmptyGridValues()
+    {
+        var result = FetchXmlResultSet.Create(JArray.Parse("""
+        [
+          { "value": null },
+          {},
+          { "value": "" }
+        ]
+        """));
+
+        Assert.Null(result.Rows[0].DisplayValues[0]);
+        Assert.Null(result.Rows[1].DisplayValues[0]);
+        Assert.Equal("", result.Rows[2].DisplayValues[0]);
+        Assert.All(result.Rows, row => Assert.Equal("", row[0]));
+    }
+
+    [Fact]
     public void RowComparer_SortsNumbersByRawValueAndNullsLast()
     {
         var result = FetchXmlResultSet.Create(JArray.Parse("""

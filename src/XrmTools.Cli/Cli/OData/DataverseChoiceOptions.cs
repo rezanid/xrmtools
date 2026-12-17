@@ -39,7 +39,6 @@ internal sealed class DataverseChoiceOptions
             if (!matchesNumber && !option.Label.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
             items.Add(new(option.Label, option.Number, replacement, option.Number, "number", Kind: 12,
                 FilterText: matchesNumber && !prefix.IsEmpty ? option.Number : option.Label));
-            if (items.Count == ODataCompletionContext.Limit) break;
         }
         return items.ToArray();
     }

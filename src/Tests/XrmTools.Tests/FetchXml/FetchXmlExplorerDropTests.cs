@@ -2,13 +2,38 @@ namespace XrmTools.Tests.FetchXml;
 
 using System;
 using System.Text.Json;
+using System.Windows;
 using System.Xml.Linq;
+using XrmTools.DataverseExplorer.Models;
+using XrmTools.OData;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.FetchXml;
 using Xunit;
 
 public class FetchXmlExplorerDropTests
 {
+    [Fact]
+    public void ExplorerDragDataKeepsTheColumnAndRelationshipAlongsideTheODataPayload()
+    {
+        var table = new TableNode { LogicalName = "account" };
+        var columns = new TableGroupNode { Parent = table };
+        var column = new TableColumnNode { LogicalName = "name", Parent = columns };
+        var columnData = new ExplorerODataDragItem("accounts", "name").CreateDataObject();
+        FetchXmlExplorerDragItem.FromNode(column).WriteTo(columnData);
+        Assert.Equal(new FetchXmlExplorerDragItem("account", Column: "name"), FetchXmlExplorerDragItem.Read(columnData));
+
+        var relations = new TableGroupNode { Parent = table };
+        var relationship = new TableRelationshipNode
+        {
+            Parent = relations, RelationType = "One-To-Many", ReferencedEntity = "account", ReferencedAttribute = "accountid",
+            ReferencingEntity = "contact", ReferencingAttribute = "parentcustomerid"
+        };
+        var relationData = new DataObject(DataFormats.UnicodeText, "contact");
+        FetchXmlExplorerDragItem.FromNode(relationship).WriteTo(relationData);
+        Assert.Equal(new FetchXmlExplorerDragItem("account", Join: new("contact", "parentcustomerid", "accountid")),
+            FetchXmlExplorerDragItem.Read(relationData));
+    }
+
     [Fact]
     public void TableMenuAndBlankDropStartABoundedQueryWithLogicalNames()
     {

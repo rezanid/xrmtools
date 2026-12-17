@@ -89,6 +89,35 @@ URL-only profiles use user sign-in. To use both a user account and an applicatio
 
 `xrmtools env` and `xrmtools environment` are aliases. Angle brackets indicate a required value. Square brackets indicate an optional flag or option.
 
+### Dataverse SQL
+
+Save a query as `accounts.xsql`:
+
+```sql
+SELECT TOP 10 a.accountid, a.name
+FROM account AS a
+WHERE a.statecode = 0
+ORDER BY a.name, a.accountid
+```
+
+```sh
+xrmtools sql validate accounts.xsql --env dev
+xrmtools sql explain accounts.xsql --env dev --output json
+xrmtools sql translate accounts.xsql --to fetchxml --env dev
+xrmtools sql execute accounts.xsql --env dev
+xrmtools sql lsp --stdio
+```
+
+In Visual Studio, open the file in the Xrm Tools SQL editor and choose an environment. Use **Explain** to see which operations go to Dataverse and **View FetchXML** to see the formatted translation above the results grid. Press **Ctrl+Shift+E** or use **Execute Dataverse SQL** in the results pane. An editor selection runs as a standalone query.
+
+Start a query with **Generate Dataverse SQL query** on a table in Dataverse Explorer. Drop a column from a table in the query to add it to `SELECT`. To add an `INNER JOIN`, drop a related table over the existing table name or drag a direct relationship from either table's **Relations** list. If there are multiple direct relationships for a table drop, choose one from the menu. Type `=` in a choice comparison to get Dataverse choice labels. Selecting a label inserts its numeric value. Use **Format Document** to lay out the clauses, and right-click the results pane to move it to the right or bottom.
+
+See the [Dataverse SQL grammar](SQL-Grammar.md) for all supported syntax, including parameter examples, joins, null handling, aggregation, and paging.
+
+To generate a plugin helper in Visual Studio, select a Dataverse environment, set the `.xsql` file's **Custom Tool** to `XrmTools SQL Generator`, and run it. For the opening example in `Accounts.xsql`, call `service.QueryAccounts()` from your plugin. The generated method uses the project's Dataverse SDK and accepts typed values at runtime for queries with parameters.
+
+Explain and translate read table metadata when needed and do not request business rows. Execute writes a JSON array with projected columns in query order. Missing values appear as `null`. If no profile is selected, validation checks syntax and reports that it could not check Dataverse metadata.
+
 | Command | Behavior |
 | --- | --- |
 | `xrmtools env add <name> --url <url> [--no-login] [--auth <mode> --credentials <prefix>]` | Save an HTTPS Dataverse environment. User profiles sign in and become current on success unless you use `--no-login`. App-only profiles may use an explicit secret reference. |

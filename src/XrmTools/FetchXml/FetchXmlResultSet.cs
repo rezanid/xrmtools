@@ -43,12 +43,14 @@ internal sealed class FetchXmlResultSet
         foreach (var record in records.OfType<JObject>())
         {
             var rawValues = new JToken?[columns.Length];
-            var displayValues = new string[columns.Length];
+            var displayValues = new string?[columns.Length];
             for (var index = 0; index < columns.Length; index++)
             {
                 var name = columns[index].Name;
-                rawValues[index] = record[name];
-                displayValues[index] = ToDisplayText(record[name + FormattedValueSuffix] ?? rawValues[index]);
+                var rawValue = record[name];
+                rawValues[index] = rawValue;
+                if (rawValue is not null && rawValue.Type is not (JTokenType.Null or JTokenType.Undefined))
+                    displayValues[index] = ToDisplayText(record[name + FormattedValueSuffix] ?? rawValue);
             }
             rows.Add(new FetchXmlResultRow(rawValues, displayValues));
         }
@@ -87,15 +89,14 @@ internal sealed class FetchXmlResultColumn(string name, int index)
 internal sealed class FetchXmlResultRow
 {
     private readonly JToken?[] rawValues;
-    private readonly string[] displayValues;
-
-    public FetchXmlResultRow(JToken?[] rawValues, string[] displayValues)
+    public FetchXmlResultRow(JToken?[] rawValues, string?[] displayValues)
     {
         this.rawValues = rawValues;
-        this.displayValues = displayValues;
+        DisplayValues = displayValues;
     }
 
-    public string this[int index] => displayValues[index];
+    public string?[] DisplayValues { get; }
+    public string this[int index] => DisplayValues[index] ?? string.Empty;
     public JToken? GetRawValue(int index) => rawValues[index];
 }
 

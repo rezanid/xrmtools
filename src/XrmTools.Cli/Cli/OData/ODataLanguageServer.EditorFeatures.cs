@@ -41,6 +41,9 @@ internal sealed partial class ODataLanguageServer
             if (ODataSchemaBinding.FindColumn(member.Shape.Columns, name) is { } column)
             {
                 var key = DataverseChoiceColumn.FromWireName(member.Shape.Name, name);
+                var dateKey = (selected, key?.Table ?? "");
+                var date = dateBehaviors is not null && key is not null && member.Shape.IsEntity &&
+                    DataverseDateTime.DateLiteralExample(column.Type) is not null ? dateBehaviors.GetOrLoad(dateKey) : default;
                 DataverseColumnDetails? details = null;
                 if (columnDetails is not null && key is { } attribute && member.Shape.IsEntity)
                 {
@@ -55,9 +58,18 @@ internal sealed partial class ODataLanguageServer
                         }
                         catch (TimeoutException) { }
                     }
-                    if (environment != selected || !documents.TryGetValue(request.TextDocument.Uri, out var latest) ||
-                        !latest.Targets.TryGetValue(request.Position.Line, out var current) || current != target) return null;
                 }
+                if (date.Value is null && date.Pending is { } dateLoad)
+                {
+                    try
+                    {
+                        await dateLoad.WaitAsync(TimeSpan.FromMilliseconds(400), cancellationToken);
+                        date = dateBehaviors!.GetOrLoad(dateKey);
+                    }
+                    catch (TimeoutException) { }
+                }
+                if (environment != selected || !documents.TryGetValue(request.TextDocument.Uri, out var latest) ||
+                    !latest.Targets.TryGetValue(request.Position.Line, out var current) || current != target) return null;
 
                 string logicalName = key?.Column ?? name;
                 var content = new List<string>
@@ -66,6 +78,10 @@ internal sealed partial class ODataLanguageServer
                     $"Type: {column.Type}"
                 };
                 if (!string.IsNullOrWhiteSpace(details?.AttributeType)) content[1] = $"Type: {details.AttributeType} ({column.Type})";
+                if (DataverseEditorMetadata.DateBehaviorLine(date.Value?.GetValueOrDefault(logicalName)) is { } behaviorLine)
+                    content.Add(behaviorLine);
+                if (DataverseDateTime.DateLiteralExample(column.Type) is { } example)
+                    content.Add("Filter value: " + example);
                 if (key is { } attributeKey) content.Add("Table: " + attributeKey.Table);
                 if (!string.IsNullOrWhiteSpace(details?.SchemaName) && details.SchemaName != logicalName)
                     content.Add("Schema name: " + details.SchemaName);

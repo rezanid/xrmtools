@@ -71,6 +71,7 @@
     <Compile Include="OData\ODataExecutionCommands.cs" />
     <Compile Include="OData\ODataExplorerDropHandler.cs" />
     <Compile Include="CodeCompletion\DataverseCompletionMiddleLayer.cs" />
+    <Compile Include="CodeCompletion\DataverseCompletionItemManager.cs" />
     <Compile Include="OData\ODataEnvironmentFile.cs" />
     <Compile Include="OData\ODataExecutionCoordinator.cs" />
     <Compile Include="OData\ODataGoToDefinition.cs" />
@@ -214,6 +215,7 @@
     <Compile Include="DataverseExplorer\Services\CustomApiCommandProvider.cs" />
     <Compile Include="DataverseExplorer\Services\TableODataCommandProvider.cs" />
     <Compile Include="DataverseExplorer\Services\TableFetchXmlCommandProvider.cs" />
+    <Compile Include="DataverseExplorer\Services\TableSqlCommandProvider.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiClientGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiOpenApiGenerator.cs" />
     <Compile Include="CodeGen\CustomApi\CustomApiSourceReader.cs" />
@@ -461,6 +463,12 @@
       <DependentUpon>CustomMonikers.vsct</DependentUpon>
     </Compile>
     <Compile Include="FetchXml\CodeGen\FetchXmlCodeGenerator.cs" />
+    <Compile Include="Sql\SqlCodeGenerator.cs" />
+    <Compile Include="Sql\SqlEditor.cs" />
+    <Compile Include="Sql\SqlExplorerDropHandler.cs" />
+    <Compile Include="Sql\SqlEditorCommands.cs" />
+    <Compile Include="Sql\SqlLanguageClient.cs" />
+    <Compile Include="Sql\SqlClassifier.cs" />
     <Compile Include="FetchXml\CodeGen\FetchXmlParser.cs" />
     <Compile Include="FetchXml\FetchXmlDocument.cs" />
     <Compile Include="FetchXml\FetchQueryResultModel.cs" />
@@ -781,6 +789,10 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
     <Content Include="FetchXmlEditor.pkgdef">
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="SqlEditor.pkgdef">
       <IncludeInVSIX>true</IncludeInVSIX>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>

@@ -1,5 +1,6 @@
 using XrmTools.Connections;
 using XrmTools.Cli.FetchXml;
+using XrmTools.Cli.Sql;
 using System.Net;
 
 namespace XrmTools.Cli;
@@ -47,9 +48,35 @@ internal sealed class CliComposition : IDisposable
                  [new("lsp", "Run the FetchXML language server over standard I/O.", null, [new("--stdio", null, Required: true)],
                      ServeFetchXmlAsync),
                   new FetchXmlRunCommand(profiles, new(() => new(http.Value, profile => CreateAuthentication(profile)))).Command]),
+             new SqlCommands(profiles, new(() => new(http.Value, profile => CreateAuthentication(profile)))).Group(ServeSqlAsync),
              new CliGroup("backend", "Host the local editor backend.",
                  [new("serve", "Run the versioned standard-I/O backend protocol.", null, [],
                      ServeAsync)])]);
+    }
+
+    private async Task ServeSqlAsync(CommandContext context)
+    {
+        using var input = Console.OpenStandardInput();
+        await using var output = Console.OpenStandardOutput();
+        var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
+        var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
+        await SqlLanguageServer.RunAsync(input, output,
+            async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
+                connections.Value, await FindProfileAsync(environment, token), token),
+            async (environment, table, token) => await ExplorerTableMetadataReader.ReadAsync(
+                connections.Value, await FindProfileAsync(environment, token), table, token, includeAttributeTypeName: true),
+            context.CancellationToken,
+            async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(connections.Value,
+                await FindProfileAsync(environment, token), column, metadataType, token),
+            async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,
+                await FindProfileAsync(environment, token), table, token));
+
+        async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
+        {
+            var profile = await profiles.Value.FindAsync(environment.Name, token);
+            return profile is not null && profile.OrganizationUrl == environment.OrganizationUrl
+                ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+        }
     }
 
     private async Task ServeFetchXmlAsync(CommandContext context)
@@ -59,12 +86,14 @@ internal sealed class CliComposition : IDisposable
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
         var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
         await FetchXmlLanguageServer.RunAsync(input, output, context.CancellationToken,
-            async (environment, token) => await ExplorerTableMetadataReader.ListLogicalNamesAsync(
-                connections.Value, await FindProfileAsync(environment, token), token),
+            async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
+                connections.Value, await FindProfileAsync(environment, token), token, includeDisplayNames: false),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadAsync(
                 connections.Value, await FindProfileAsync(environment, token), table, token, includeAttributeTypeName: true),
             async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(
-                connections.Value, await FindProfileAsync(environment, token), column, metadataType, token));
+                connections.Value, await FindProfileAsync(environment, token), column, metadataType, token),
+            async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,
+                await FindProfileAsync(environment, token), table, token));
 
         async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
         {
@@ -86,7 +115,24 @@ internal sealed class CliComposition : IDisposable
             LoadChoiceOptionsAsync,
             (environment, column, token) => ReadMetadataAsync(environment,
                 column.MetadataPath + DataverseColumnDetails.Select, "application/json", DataverseColumnDetails.ReadAsync, token),
-            () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync));
+            () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync), LoadDateBehaviorsAsync, LoadTablesAsync);
+
+        async Task<DataverseTableSuggestion[]> LoadTablesAsync(ODataEnvironment environment, CancellationToken token)
+        {
+            var profile = await profiles.Value.FindAsync(environment.Name, token);
+            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
+                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+            return await ExplorerTableMetadataReader.ListTableSuggestionsAsync(connections.Value, profile, token, includeDisplayNames: false);
+        }
+
+        async Task<IReadOnlyDictionary<string, string?>> LoadDateBehaviorsAsync(ODataEnvironment environment, string table,
+            CancellationToken token)
+        {
+            var profile = await profiles.Value.FindAsync(environment.Name, token);
+            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
+                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+            return await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value, profile, table, token);
+        }
 
         async Task<EnvironmentProfile> FindExecutionProfileAsync(DataverseEnvironment selected, CancellationToken token)
         {

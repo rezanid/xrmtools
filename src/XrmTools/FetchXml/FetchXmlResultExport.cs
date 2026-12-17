@@ -78,9 +78,11 @@ internal sealed class FetchXmlResultExport(
     {
         var (firstPage, cookie) = run.ExportStart;
         long count = 0;
+        long read = 0;
         for (int page = firstPage; ; page = checked(page + 1))
         {
             var result = await run.FetchAsync(page, cookie, token).ConfigureAwait(false);
+            read += result.CountBeforeFiltering;
             foreach (var row in result.Rows.OfType<JObject>())
             {
                 token.ThrowIfCancellationRequested();
@@ -91,10 +93,10 @@ internal sealed class FetchXmlResultExport(
             if (run.IsLimitedByTop) return count;
 
             var next = FetchXmlRun.DecodeCookie(result.Cookie);
-            if (next is null && (cookie is null || result.More) && count >= FetchXmlRun.SimplePagingLimit)
+            if (next is null && (cookie is null || result.More) && read >= FetchXmlRun.SimplePagingLimit)
                 throw new InvalidOperationException("Dataverse reached the 50,000-row simple paging limit without a paging cookie. Narrow the query or change its sort to support paging cookies.");
             if (!result.More) return count;
-            if (result.Rows.Count == 0 || next is not null && next == cookie)
+            if (result.CountBeforeFiltering == 0 || next is not null && next == cookie)
                 throw new InvalidOperationException("Dataverse did not advance to the next page.");
             cookie = next;
         }

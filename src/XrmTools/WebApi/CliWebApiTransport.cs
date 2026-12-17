@@ -3,6 +3,7 @@ namespace XrmTools.WebApi;
 
 using Microsoft.VisualStudio.Threading;
 using Microsoft.Win32.SafeHandles;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -19,6 +20,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Environments;
+using XrmTools.FetchXml;
 
 [Export]
 internal sealed class CliWebApiTransport
@@ -75,6 +77,29 @@ internal sealed class CliWebApiTransport
 
     public Task<ExplorerSolution[]> ListSolutionsAsync(DataverseEnvironment environment, CancellationToken token) =>
         ReadExplorerAsync("explorer.solutions", environment, null, ExplorerMetadataJson.Default.ExplorerSolutionArray, token);
+
+    internal async Task<FetchXmlQueryPage> ReadSqlPageAsync(DataverseEnvironment environment, string entitySet, string fetchXml,
+        string[] columns, CancellationToken token)
+    {
+        using var response = await RelayAsync("sql.page", new
+        {
+            environment = environment.Name,
+            organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
+            entitySet,
+            fetchXml,
+            columns
+        }, request: null, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var text = new StreamReader(body);
+        using var json = new Newtonsoft.Json.JsonTextReader(text)
+        {
+            DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
+            FloatParseHandling = Newtonsoft.Json.FloatParseHandling.Decimal
+        };
+        var page = await JObject.LoadAsync(json, token).ConfigureAwait(false);
+        return new((JArray)page["rows"]!, (bool)page["more"]!, (string?)page["cookie"]);
+    }
 
     private async Task<T> ReadExplorerAsync<T>(string operation, DataverseEnvironment environment, string? logicalName,
         JsonTypeInfo<T> type, CancellationToken token, Guid? solutionId = null) where T : class
