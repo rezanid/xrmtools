@@ -352,12 +352,19 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         await Publish(uri, document.Version, []);
         if (document.Analysis.Query is not { } query || environment is not { } selected) return;
         var revision = environmentRevision;
-        var metadata = new ExplorerTableMetadata[query.Joins.Length + 1];
+        var metadata = new ExplorerTableMetadata[query.Joins.Length + 1 + query.Existences.Count];
         List<Task>? pending = null;
-        for (int i = 0; i < metadata.Length; i++)
+        for (int i = 0; i <= query.Joins.Length; i++)
         {
             var snapshot = details.GetOrLoad((selected, query.SourceAt(i).Table.Text));
             if (snapshot.Value is { } value) metadata[i] = value;
+            else if (snapshot.Pending is { } load) (pending ??= []).Add(load);
+        }
+        for (int i = 0; i < query.Existences.Count; i++)
+        {
+            var table = query.Existences[i].Source.Table.Text;
+            var snapshot = details.GetOrLoad((selected, table));
+            if (snapshot.Value is { } value) metadata[query.Joins.Length + 1 + i] = value;
             else if (snapshot.Pending is { } load) (pending ??= []).Add(load);
         }
         if (pending is not null) await Task.WhenAll(pending);
@@ -365,7 +372,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         for (int i = 0; i < metadata.Length; i++)
         {
             if (metadata[i] is not null) continue;
-            var table = query.SourceAt(i).Table;
+            var table = i <= query.Joins.Length ? query.SourceAt(i).Table : query.Existences[i - query.Joins.Length - 1].Source.Table;
             if (pending is not null && details.GetOrLoad((selected, table.Text)).Value is { } value)
                 metadata[i] = value;
             else

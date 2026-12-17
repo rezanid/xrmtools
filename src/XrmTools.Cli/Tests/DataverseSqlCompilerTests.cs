@@ -99,6 +99,98 @@ public sealed class DataverseSqlCompilerTests
     }
 
     [Theory]
+    [InlineData("EXISTS", "any", "t.regardingobjectid = c.contactid")]
+    [InlineData("NOT EXISTS", "not any", "c.contactid = t.regardingobjectid")]
+    public void CompilesCorrelatedExistenceAsAParentFilter(string syntax, string linkType, string correlation)
+    {
+        var sql = $"""
+            SELECT TOP (20) c.contactid, c.fullname
+            FROM contact AS c
+            WHERE c.statecode = 0 AND {syntax} (
+                SELECT 1 FROM task AS t
+                WHERE {correlation} AND (t.statecode = 0 OR t.statecode = 1)
+            ) OR c.fullname = 'Unmatched'
+            ORDER BY c.fullname, c.contactid
+            """;
+        var plan = DataverseSqlCompiler.Emit(DataverseSqlCompiler.Parse(sql), sql.Length);
+
+        var fetch = XElement.Parse(plan.FetchXml);
+        Assert.Equal("20", (string?)fetch.Attribute("top"));
+        var root = fetch.Element("entity")!;
+        var filter = root.Element("filter")!;
+        Assert.Equal("or", (string?)filter.Attribute("type"));
+        var conjunction = Assert.Single(filter.Elements("filter"));
+        Assert.Equal("and", (string?)conjunction.Attribute("type"));
+        var existence = Assert.Single(conjunction.Elements("link-entity"));
+        Assert.Equal("task", (string?)existence.Attribute("name"));
+        Assert.Equal("regardingobjectid", (string?)existence.Attribute("from"));
+        Assert.Equal("contactid", (string?)existence.Attribute("to"));
+        Assert.Equal(linkType, (string?)existence.Attribute("link-type"));
+        Assert.Null(existence.Attribute("alias"));
+        Assert.Empty(existence.Elements("attribute"));
+        var childFilter = existence.Element("filter")!;
+        Assert.Equal("or", (string?)Assert.Single(childFilter.Elements("filter")).Attribute("type"));
+        Assert.Equal(["0", "1"], childFilter.Descendants("condition").Select(condition => (string?)condition.Attribute("value")));
+        Assert.Equal("fullname", (string?)filter.Elements("condition").Single().Attribute("attribute"));
+    }
+
+    [Theory]
+    [InlineData("SELECT name FROM account WHERE EXISTS (SELECT 1 FROM contact WHERE contact.parentcustomerid = account.accountid)", "explicit table alias")]
+    [InlineData("SELECT name FROM account WHERE EXISTS (SELECT name FROM contact AS c WHERE c.parentcustomerid = account.accountid)", "literal 1")]
+    [InlineData("SELECT name FROM account WHERE EXISTS (SELECT 1 FROM contact AS c WHERE c.parentcustomerid = account.accountid OR c.statecode = 0)", "direct correlation")]
+    [InlineData("SELECT name FROM account WHERE EXISTS (SELECT 1 FROM contact AS c WHERE c.parentcustomerid = account.accountid AND account.statecode = 0)", "only the inner table alias")]
+    [InlineData("SELECT name FROM account WHERE EXISTS (SELECT 1 FROM contact AS c WHERE c.parentcustomerid = account.accountid AND c.parentcustomerid = account.accountid)", "exactly one direct correlation")]
+    [InlineData("SELECT name FROM account WHERE EXISTS (SELECT 1 FROM contact AS c WHERE c.parentcustomerid = account.accountid AND EXISTS (SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid))", "Nested EXISTS")]
+    public void RejectsUnsupportedExistenceShapesWithSpecificDiagnostics(string sql, string diagnostic)
+    {
+        var error = Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Compile(sql));
+        Assert.Contains(diagnostic, error.Message);
+    }
+
+    [Fact]
+    public void CompletesQualifiedColumnsInTheExistenceScope()
+    {
+        const string prefix = "SELECT c.fullname FROM contact AS c WHERE EXISTS (SELECT 1 FROM task AS t WHERE t.";
+        var slot = DataverseSqlCompiler.FindColumnCompletion(prefix, prefix.Length);
+        Assert.NotNull(slot);
+        Assert.Equal("task", slot.Value.Table);
+        Assert.Equal(prefix.Length, slot.Value.Start);
+    }
+
+    [Fact]
+    public void CompletesInnerTableNamesInExistenceQueries()
+    {
+        const string prefix = "SELECT c.fullname FROM contact AS c WHERE EXISTS (SELECT 1 FROM ta";
+        var slot = DataverseSqlCompiler.FindTableCompletion(prefix);
+        Assert.NotNull(slot);
+        Assert.Equal(prefix.Length - 2, slot.Value.Start);
+        Assert.Null(slot.Value.JoinOffset);
+    }
+
+    [Fact]
+    public void CompletesInnerChoiceValuesInExistenceFilters()
+    {
+        const string prefix = "SELECT c.fullname FROM contact AS c WHERE EXISTS " +
+            "(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND t.statecode = ";
+        var slot = DataverseSqlCompiler.FindChoiceCompletion(prefix, prefix.Length);
+        Assert.NotNull(slot);
+        Assert.Equal(("task", "statecode", prefix.Length, prefix.Length),
+            (slot.Value.Table, slot.Value.Column, slot.Value.Start, slot.Value.End));
+    }
+
+    [Fact]
+    public void FormattingPreservesExistenceSemantics()
+    {
+        const string sql = "select c.fullname from contact as c where not exists (select 1 from task as t " +
+            "where t.regardingobjectid = c.contactid and (t.statecode = 0 or t.statecode = 1))";
+        var formatted = XrmTools.Cli.Sql.SqlFormatting.Format(sql, new(2, true));
+        Assert.Contains("NOT EXISTS", formatted);
+        Assert.Contains("SELECT 1", formatted);
+        Assert.Equal(DataverseSqlCompiler.Emit(DataverseSqlCompiler.Parse(sql), sql.Length).FetchXml,
+            DataverseSqlCompiler.Emit(DataverseSqlCompiler.Parse(formatted), formatted.Length).FetchXml);
+    }
+
+    [Theory]
     [InlineData("WHERE (statecode IN (|))", "")]
     [InlineData("WHERE (name IS NULL OR statecode IN (1, Ac|))", "Ac")]
     [InlineData("WHERE statecode IN (0) OR (statecode = Ac|)", "Ac")]

@@ -67,12 +67,14 @@ internal readonly record struct SqlHaving(SqlName Alias, string Operator, SqlOpe
     }
 }
 internal readonly record struct SqlPredicate(SqlColumn Column, string Operator, SqlOperand Operand = default, SqlOperand[]? List = null,
-    bool IsRangeBound = false)
+    bool IsRangeBound = false, SqlColumn? ColumnOperand = null)
 {
     internal int OperandCount => List?.Length ?? (Operand.Text is null && Operand.Parameter is null ? 0 : 1);
     internal SqlOperand GetOperand(int index) => List is null ? Operand : List[index];
 }
-internal readonly record struct SqlFilterTerm(int PredicateIndex, SqlFilterGroup? Group = null);
+internal sealed record SqlExists(SqlSource Source, SqlColumn InnerLookup, SqlColumn OuterKey, bool Negated,
+    IReadOnlyList<SqlPredicate> Predicates, SqlFilterGroup? Filter);
+internal readonly record struct SqlFilterTerm(int PredicateIndex, SqlFilterGroup? Group = null, int? ExistsIndex = null);
 internal sealed record SqlFilterGroup(bool IsOr, IReadOnlyList<SqlFilterTerm> Terms);
 internal readonly record struct SqlSort(SqlColumn Column, bool Descending);
 internal readonly record struct SqlSource(SqlName Table, SqlName? Alias)
@@ -82,8 +84,9 @@ internal readonly record struct SqlSource(SqlName Table, SqlName? Alias)
 internal readonly record struct SqlJoin(SqlSource Source, SqlName ParentColumn, SqlName LinkedColumn, int ParentIndex, bool IsLeft = false);
 internal sealed record SqlSelect(SqlName Table, SqlName? Alias, int? Limit, IReadOnlyList<SqlProjection> Columns,
     IReadOnlyList<SqlPredicate> Predicates, IReadOnlyList<SqlSort> Sort, SqlJoin[] Joins, IReadOnlyList<SqlColumn>? GroupBy = null,
-    SqlFilterGroup? Filter = null, SqlHaving? Having = null)
+    SqlFilterGroup? Filter = null, SqlHaving? Having = null, SqlExists[]? Exists = null)
 {
+    internal IReadOnlyList<SqlExists> Existences => Exists ?? [];
     internal bool IsLinked(SqlColumn column) => column.Qualifier is { } qualifier && qualifier.Text != (Alias ?? Table).Text;
     internal SqlSource SourceAt(int index) => index == 0 ? new(Table, Alias) : Joins[index - 1].Source;
     internal int SourceIndex(SqlName? qualifier)
@@ -101,6 +104,10 @@ internal sealed record SqlSelect(SqlName Table, SqlName? Alias, int? Limit, IRea
         foreach (var predicate in Predicates)
             for (int i = 0; i < predicate.OperandCount; i++)
                 if (predicate.GetOperand(i) is { Parameter: not null } operand) yield return operand;
+        foreach (var exists in Existences)
+            foreach (var predicate in exists.Predicates)
+                for (int i = 0; i < predicate.OperandCount; i++)
+                    if (predicate.GetOperand(i) is { Parameter: not null } operand) yield return operand;
         if (Having is { } having)
             foreach (var operand in having.ParameterOperands()) yield return operand;
     }
@@ -132,7 +139,7 @@ internal static class DataverseSqlCompiler
     {
         "select", "top", "distinct", "from", "where", "order", "by", "asc", "desc", "and", "or",
         "not", "is", "null", "as", "join", "inner", "left", "right", "full", "outer", "cross", "on", "union", "group", "having", "in", "like", "between",
-        "insert", "update", "delete", "merge", "into", "exec", "execute", "offset", "fetch", "go"
+        "exists", "insert", "update", "delete", "merge", "into", "exec", "execute", "offset", "fetch", "go"
     };
 
     internal static SqlFetchXmlPlan Compile(string sql)
@@ -141,6 +148,8 @@ internal static class DataverseSqlCompiler
         ValidateQualifiers(query);
         if (query.Joins.Length != 0)
             throw new DataverseSqlException("Join translation requires Dataverse relationship metadata.", query.Joins[0].Source.Table.Offset);
+        if (query.Existences.Count != 0)
+            throw new DataverseSqlException("EXISTS translation requires Dataverse relationship metadata.", query.Existences[0].Source.Table.Offset);
         if (query.IsAggregate)
             throw new DataverseSqlException("Aggregate translation requires Dataverse column metadata.", query.Table.Offset);
         return Emit(query, sql.Length);
@@ -170,8 +179,33 @@ internal static class DataverseSqlCompiler
             if (projection.Aggregate != SqlAggregateKind.CountRows) Validate(projection.Column);
         if (query.GroupBy is { } groupBy)
             foreach (var group in groupBy) Validate(group);
-        foreach (var predicate in query.Predicates) Validate(predicate.Column);
+        foreach (var predicate in query.Predicates)
+        {
+            if (predicate.ColumnOperand is not null)
+                throw new DataverseSqlException("Column-to-column comparisons are supported only for EXISTS correlation.", predicate.ColumnOperand.Value.Name.Offset);
+            Validate(predicate.Column);
+        }
         foreach (var sort in query.Sort) Validate(sort.Column);
+        foreach (var exists in query.Existences)
+        {
+            var innerQualifier = exists.Source.Qualifier.Text;
+            if (exists.InnerLookup.Qualifier?.Text != innerQualifier)
+                throw new DataverseSqlException("EXISTS correlation must use the inner table alias.", exists.InnerLookup.Name.Offset);
+            if (exists.OuterKey.Qualifier?.Text != (query.Alias ?? query.Table).Text)
+                throw new DataverseSqlException("EXISTS correlation must reference the outer FROM table.", exists.OuterKey.Name.Offset);
+            if (query.SourceIndex(exists.OuterKey.Qualifier) < 0)
+                throw new DataverseSqlException($"Unknown outer table qualifier '{exists.OuterKey.Qualifier?.Text}'.", exists.OuterKey.Name.Offset);
+            if (query.SourceIndex(exists.Source.Qualifier) >= 0)
+                throw new DataverseSqlException("EXISTS inner aliases must be distinct from outer table names and aliases.",
+                    exists.Source.Qualifier.Offset);
+            foreach (var predicate in exists.Predicates)
+            {
+                if (predicate.ColumnOperand is not null)
+                    throw new DataverseSqlException("EXISTS child filters must compare columns to literal values.", predicate.ColumnOperand.Value.Name.Offset);
+                if (predicate.Column.Qualifier?.Text != innerQualifier)
+                    throw new DataverseSqlException("EXISTS child filters must reference only the inner table alias.", predicate.Column.Name.Offset);
+            }
+        }
 
         void Validate(SqlColumn column)
         {
@@ -235,24 +269,35 @@ internal static class DataverseSqlCompiler
             }
         }
 
-        void WriteFilter(SqlFilterGroup group)
+        void WriteFilter(SqlFilterGroup group, IReadOnlyList<SqlPredicate>? predicates = null, bool root = true)
         {
+            predicates ??= query.Predicates;
             fetch.Append(group.IsOr ? "<filter type=\"or\">" : "<filter type=\"and\">");
             foreach (var term in group.Terms)
             {
-                if (term.Group is { } child) WriteFilter(child);
-                else WriteCondition(query.Predicates[term.PredicateIndex]);
+                if (term.Group is { } child) WriteFilter(child, predicates, root);
+                else if (term.ExistsIndex is { } existsIndex && root) WriteExists(query.Existences[existsIndex]);
+                else WriteCondition(predicates[term.PredicateIndex], root);
             }
             fetch.Append("</filter>");
         }
 
-        void WriteCondition(SqlPredicate predicate)
+        void WriteExists(SqlExists exists)
+        {
+            fetch.Append("<link-entity name=\"").Append(exists.Source.Table.Text).Append("\" from=\"")
+                .Append(exists.InnerLookup.Name.Text).Append("\" to=\"").Append(exists.OuterKey.Name.Text)
+                .Append("\" link-type=\"").Append(exists.Negated ? "not any" : "any").Append("\">");
+            if (exists.Filter is { } filter) WriteFilter(filter, exists.Predicates, root: false);
+            fetch.Append("</link-entity>");
+        }
+
+        void WriteCondition(SqlPredicate predicate, bool includeEntityName)
         {
             fetch.Append("<condition attribute=\"").Append(predicate.Column.Name.Text)
                 .Append("\" operator=\"").Append(predicate.Operator).Append('"');
             if (predicate.List is { } values)
             {
-                WriteEntityName(predicate.Column);
+                if (includeEntityName) WriteEntityName(predicate.Column);
                 fetch.Append('>');
                 foreach (var operand in values)
                 {
@@ -269,7 +314,7 @@ internal static class DataverseSqlCompiler
                 WriteAttributeValue(fetch, ReadValue(predicate.Operand));
                 fetch.Append('"');
             }
-            WriteEntityName(predicate.Column);
+            if (includeEntityName) WriteEntityName(predicate.Column);
             fetch.Append(" />");
         }
 
@@ -418,11 +463,56 @@ internal static class DataverseSqlCompiler
             }
             if (tokens.current.Offset != qualifierEnd || tokens.current.Kind != Kind.Symbol ||
                 preceding.Kind is not (Kind.Word or Kind.Identifier)) return null;
-            if (FindFrom() is not { } from) return null;
+            if ((FindExistenceFrom(caret) ?? FindFrom()) is not { } from) return null;
             var qualifier = sql.AsSpan(preceding.Offset, preceding.Length);
             if (preceding.Kind == Kind.Identifier) qualifier = qualifier.Slice(1, qualifier.Length - 2);
             var aggregate = caret < from.Table.Offset ? AggregateBefore(opening, function, beforeFunction) : SqlAggregateKind.None;
             return from.FindTable(qualifier) is { } table ? (table, start, aggregate) : null;
+        }
+
+        private SqlFrom? FindExistenceFrom(int caret) => FindExistenceScope(caret)?.From;
+
+        private (SqlFrom From, int WhereOffset)? FindExistenceScope(int caret)
+        {
+            var scan = new Parser(sql);
+            (SqlFrom From, int WhereOffset)? match = null;
+            while (scan.current.Kind != Kind.End && scan.current.Offset < caret)
+            {
+                if (!scan.Take("EXISTS"))
+                {
+                    scan.Advance();
+                    continue;
+                }
+                if (!scan.Is("(")) continue;
+                int opening = scan.current.Offset;
+                scan.Advance();
+                if (!scan.Take("SELECT") || scan.current.Kind != Kind.Number || !scan.CurrentText.SequenceEqual("1".AsSpan()))
+                    continue;
+                scan.Advance();
+                if (!scan.Take("FROM")) continue;
+                var (table, alias) = scan.ReadSource();
+                if (alias is null) continue;
+                int whereOffset = scan.current.Offset;
+                if (!scan.Take("WHERE")) continue;
+                int closing = scan.FindClosingParenthesis(opening);
+                if (caret > whereOffset && caret <= closing)
+                    match = (new(table, alias, []), whereOffset);
+            }
+            return match;
+        }
+
+        private int FindClosingParenthesis(int openingOffset)
+        {
+            var scan = new Parser(sql);
+            var depth = 0;
+            while (scan.current.Kind != Kind.End)
+            {
+                if (scan.current.Offset == openingOffset) depth = 1;
+                else if (depth != 0 && scan.Is("(")) depth++;
+                else if (depth != 0 && scan.Is(")") && --depth == 0) return scan.current.Offset;
+                scan.Advance();
+            }
+            return sql.Length;
         }
 
         internal string[]? ReadHavingAliases(int keywordStart)
@@ -452,7 +542,7 @@ internal static class DataverseSqlCompiler
 
         internal (string Table, int Start, SqlAggregateKind Aggregate)? FindUnqualifiedColumnCompletion(int caret)
         {
-            if (FindFrom() is not { Joined.Length: 0 } from) return null;
+            if ((FindExistenceFrom(caret) ?? FindFrom()) is not { Joined.Length: 0 } from) return null;
             var scan = new Parser(sql);
             Token previous = default, previousPrevious = default, beforePrevious = default;
             var inProjection = true;
@@ -531,7 +621,16 @@ internal static class DataverseSqlCompiler
 
         internal (string Table, string Column, int Start, int End)? FindChoiceCompletion(int caret)
         {
-            if (FindFrom() is not { } from || caret <= from.Table.Offset) return null;
+            var scope = FindExistenceScope(caret);
+            var from = scope?.From ?? FindFrom();
+            if (from is null || caret <= from.Value.Table.Offset) return null;
+            var activeFrom = from.Value;
+            if (scope is { } existenceScope)
+            {
+                while (current.Kind != Kind.End && current.Offset < existenceScope.WhereOffset) Advance();
+                if (current.Offset != existenceScope.WhereOffset || !Take("WHERE")) return null;
+                return FindValueSlotInFilter();
+            }
             while (current.Offset < caret)
             {
                 if (Take("WHERE")) return FindValueSlotInFilter();
@@ -598,6 +697,17 @@ internal static class DataverseSqlCompiler
 
             bool SkipValue()
             {
+                if (current.Kind is (Kind.Word or Kind.Identifier) && current.Offset + current.Length < caret)
+                {
+                    Advance();
+                    if (Take("."))
+                    {
+                        if (current.Kind is not (Kind.Word or Kind.Identifier) || current.Offset + current.Length >= caret)
+                            return false;
+                        Advance();
+                    }
+                    return true;
+                }
                 if (current.Kind is not (Kind.Number or Kind.String or Kind.Parameter or Kind.Word) ||
                     current.Offset + current.Length >= caret) return false;
                 Advance();
@@ -612,7 +722,7 @@ internal static class DataverseSqlCompiler
                 if (!partial && (caret > current.Offset || !OnlyWhitespace(start, caret) ||
                     caret == current.Offset && current.Kind is Kind.String or Kind.Parameter)) return null;
                 var qualifier = column.Qualifier?.Text;
-                var table = qualifier is null ? (from.Joined.Length == 0 ? from.Table.Text : null) : from.FindTable(qualifier.AsSpan());
+                var table = qualifier is null ? (activeFrom.Joined.Length == 0 ? activeFrom.Table.Text : null) : activeFrom.FindTable(qualifier.AsSpan());
                 return table is null ? null : partial ? (table, column.Name.Text, current.Offset, current.Offset + current.Length) :
                     (table, column.Name.Text, caret, caret);
             }
@@ -626,7 +736,7 @@ internal static class DataverseSqlCompiler
                 if (current.Kind == Kind.Symbol && CurrentText[0] == ';') return null;
                 if (current.Kind == Kind.Word)
                 {
-                    if (Is("WHERE") || Is("GROUP") || Is("ORDER")) return null;
+                    if (Is("GROUP") || Is("ORDER")) return null;
                     var sourceOffset = current.Offset;
                     if (Take("FROM"))
                     {
@@ -704,11 +814,13 @@ internal static class DataverseSqlCompiler
             }
 
             List<SqlPredicate>? predicates = null;
+            List<SqlExists>? existences = null;
             SqlFilterGroup? filter = null;
             if (Take("WHERE"))
             {
                 predicates = new();
-                var term = ReadOr(predicates, 0);
+                existences = new();
+                var term = ReadOr(predicates, existences, 0);
                 filter = term.Group ?? new(false, [term]);
             }
 
@@ -741,7 +853,8 @@ internal static class DataverseSqlCompiler
             if (current.Kind != Kind.End)
                 throw Error("This SQL clause is outside the supported SELECT subset.");
             return new(table, alias, limit, columns, predicates ?? (IReadOnlyList<SqlPredicate>)Array.Empty<SqlPredicate>(),
-                sort ?? (IReadOnlyList<SqlSort>)Array.Empty<SqlSort>(), joins?.ToArray() ?? [], groups, filter, having);
+                sort ?? (IReadOnlyList<SqlSort>)Array.Empty<SqlSort>(), joins?.ToArray() ?? [], groups, filter, having,
+                existences?.ToArray() ?? []);
         }
 
         private SqlProjection ReadProjection()
@@ -904,35 +1017,45 @@ internal static class DataverseSqlCompiler
             return Take(".") ? new(ReadName(), name) : new(name, null);
         }
 
-        private SqlFilterTerm ReadOr(List<SqlPredicate> predicates, int depth)
+        private SqlFilterTerm ReadOr(List<SqlPredicate> predicates, List<SqlExists>? existences, int depth)
         {
-            var first = ReadAnd(predicates, depth);
+            var first = ReadAnd(predicates, existences, depth);
             if (!Take("OR")) return first;
             var terms = new List<SqlFilterTerm> { first };
-            do terms.Add(ReadAnd(predicates, depth));
+            do terms.Add(ReadAnd(predicates, existences, depth));
             while (Take("OR"));
             return new(0, new(true, terms));
         }
 
-        private SqlFilterTerm ReadAnd(List<SqlPredicate> predicates, int depth)
+        private SqlFilterTerm ReadAnd(List<SqlPredicate> predicates, List<SqlExists>? existences, int depth)
         {
-            var first = ReadTerm(predicates, depth);
+            var first = ReadTerm(predicates, existences, depth);
             if (!Take("AND")) return first;
             var terms = new List<SqlFilterTerm> { first };
-            do terms.Add(ReadTerm(predicates, depth));
+            do terms.Add(ReadTerm(predicates, existences, depth));
             while (Take("AND"));
             return new(0, new(false, terms));
         }
 
-        private SqlFilterTerm ReadTerm(List<SqlPredicate> predicates, int depth)
+        private SqlFilterTerm ReadTerm(List<SqlPredicate> predicates, List<SqlExists>? existences, int depth)
         {
             if (Take("("))
             {
                 if (depth >= 64) throw Error("WHERE supports up to 64 nested groups.");
-                var group = ReadOr(predicates, depth + 1);
+                var group = ReadOr(predicates, existences, depth + 1);
                 Expect(")");
                 return group;
             }
+            bool negated = Take("NOT");
+            if (Take("EXISTS"))
+            {
+                if (existences is null) throw Error("Nested EXISTS predicates are not supported.");
+                var exists = ReadExists(negated);
+                int existenceIndex = existences.Count;
+                existences.Add(exists);
+                return new(0, ExistsIndex: existenceIndex);
+            }
+            if (negated) throw Error("Expected EXISTS after NOT.");
             int index = predicates.Count;
             var predicate = ReadPredicate(out var upperBound);
             predicates.Add(predicate);
@@ -947,6 +1070,68 @@ internal static class DataverseSqlCompiler
             // Keep the guard inside this term so other branches of an OR can still match.
             predicates.Add(new(predicate.Column, "not-null"));
             return new(0, new(false, [new(index), new(index + 1)]));
+        }
+
+        private SqlExists ReadExists(bool negated)
+        {
+            var predicates = new List<SqlPredicate>();
+            Expect("(");
+            Expect("SELECT");
+            if (current.Kind != Kind.Number || !CurrentText.SequenceEqual("1".AsSpan()))
+                throw Error("EXISTS subqueries must select the literal 1.");
+            Advance();
+            Expect("FROM");
+            var (table, alias) = ReadSource();
+            if (alias is null) throw new DataverseSqlException("EXISTS subqueries require an explicit table alias.", table.Offset);
+            Expect("WHERE");
+            var where = ReadOr(predicates, null, 0);
+            Expect(")");
+
+            var source = new SqlSource(table, alias);
+            var correlationIndices = new List<int>();
+            for (int i = 0; i < predicates.Count; i++)
+            {
+                var predicate = predicates[i];
+                if (predicate.Operator != "eq" || predicate.ColumnOperand is not { } other) continue;
+                bool leftIsInner = predicate.Column.Qualifier?.Text == source.Qualifier.Text;
+                bool rightIsInner = other.Qualifier?.Text == source.Qualifier.Text;
+                if (leftIsInner != rightIsInner) correlationIndices.Add(i);
+            }
+            if (where.Group is { IsOr: true })
+                throw new DataverseSqlException("EXISTS requires one direct correlation joined to child filters with AND.", table.Offset);
+
+            var rootTerms = where.Group?.Terms ?? [where];
+            var correlationTerms = rootTerms.Where(term => term.Group is null && term.ExistsIndex is null &&
+                term.PredicateIndex >= 0 && term.PredicateIndex < predicates.Count &&
+                correlationIndices.Contains(term.PredicateIndex)).ToArray();
+            if (correlationIndices.Count != 1 || correlationTerms.Length != 1 ||
+                correlationTerms[0].PredicateIndex != correlationIndices[0])
+                throw new DataverseSqlException("EXISTS requires exactly one direct correlation in the top-level AND group.", table.Offset);
+
+            var predicateIndex = correlationTerms[0].PredicateIndex;
+            var correlated = predicates[predicateIndex];
+            var otherColumn = correlated.ColumnOperand!.Value;
+            var inner = correlated.Column.Qualifier?.Text == source.Qualifier.Text ? correlated.Column : otherColumn;
+            var outer = correlated.Column.Qualifier?.Text == source.Qualifier.Text ? otherColumn : correlated.Column;
+            if (outer.Qualifier is null)
+                throw new DataverseSqlException("EXISTS correlation must qualify both the inner and outer columns.", correlated.Column.Name.Offset);
+
+            var childPredicates = new List<SqlPredicate>(predicates.Count - 1);
+            var remappedIndices = new int[predicates.Count];
+            for (int i = 0; i < predicates.Count; i++)
+            {
+                if (i == predicateIndex) continue;
+                remappedIndices[i] = childPredicates.Count;
+                childPredicates.Add(predicates[i]);
+            }
+            SqlFilterTerm Remap(SqlFilterTerm term) => term.Group is { } group
+                ? term with { Group = new(group.IsOr, group.Terms.Select(Remap).ToArray()) }
+                : term.ExistsIndex is not null ? term
+                : term with { PredicateIndex = remappedIndices[term.PredicateIndex] };
+            var childTerms = rootTerms.Where(term => term.Group is not null || term.ExistsIndex is not null ||
+                term.PredicateIndex != predicateIndex).Select(Remap).ToArray();
+            SqlFilterGroup? childFilter = childTerms.Length == 0 ? null : new(false, childTerms);
+            return new(source, inner, outer, negated, childPredicates, childFilter);
         }
 
         private SqlPredicate ReadPredicate(out SqlPredicate? upperBound)
@@ -990,6 +1175,16 @@ internal static class DataverseSqlCompiler
             if (operation is null)
                 throw Error("Expected =, <>, !=, >, >=, <, <=, [NOT] BETWEEN, [NOT] IN, [NOT] LIKE, IS NULL, or IS NOT NULL.");
             Advance();
+            if (current.Kind is Kind.Word or Kind.Identifier)
+            {
+                var savedToken = current;
+                var savedCursor = cursor;
+                var qualifier = ReadName();
+                if (Take("."))
+                    return new(column, operation, ColumnOperand: new(ReadName(), qualifier));
+                current = savedToken;
+                cursor = savedCursor;
+            }
             return new(column, operation, ReadOperand());
         }
 

@@ -114,7 +114,7 @@ Start a query with **Generate Dataverse SQL query** on a table in Dataverse Expl
 
 See the [Dataverse SQL grammar](SQL-Grammar.md) for all supported syntax, including parameter examples, joins, null handling, aggregation, and paging.
 
-To generate a plugin helper in Visual Studio, select a Dataverse environment, set the `.xsql` file's **Custom Tool** to `XrmTools SQL Generator`, and run it. For the opening example in `Accounts.xsql`, call `service.QueryAccounts()` from your plugin. The generated method uses the project's Dataverse SDK and accepts typed values at runtime for queries with parameters.
+To generate a plugin helper in Visual Studio, select a Dataverse environment and use the SQL results toolbar's **Enable SQL code generation** icon on an `.xsql` file in a C# project. It sets the file's **Custom Tool** to `XrmTools SQL Generator`; use the icon again to disable it and remove the generated file. An existing different Custom Tool is not replaced. You can also set and run the Custom Tool manually. For the opening example in `Accounts.xsql`, call `service.QueryAccounts()` from your plugin. The generated method uses the project's Dataverse SDK and accepts typed values at runtime for queries with parameters.
 
 Explain and translate read table metadata when needed and do not request business rows. Execute writes a JSON array with projected columns in query order. Missing values appear as `null`. If no profile is selected, validation checks syntax and reports that it could not check Dataverse metadata.
 

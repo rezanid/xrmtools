@@ -198,7 +198,7 @@ internal sealed class SqlCodeGenerator : BaseCodeGeneratorWithSiteAsync
             var yieldRow = plan.Having is null ? "yield return row;" : "if (MatchesHaving(row)) yield return row;";
             code.AppendLine($$"""
                     query.SetAttributeValue("count", 500);
-                    string cookie = null;
+                    var cookie = default(string);
                     long count = 0;
                     for (int page = 1; ; page = checked(page + 1))
                     {

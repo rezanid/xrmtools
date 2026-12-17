@@ -81,7 +81,7 @@ internal static class SqlQueryService
         var values = CheckParameters(query, parameters);
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
         var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, loadDateBehaviors, token);
-        if (bound is not null) query = query with { Predicates = bound };
+        query = bound;
         var (plannedQuery, root) = PlanRead(query, metadata);
         query = plannedQuery;
         var entitySet = root.EntitySetName;
@@ -91,7 +91,7 @@ internal static class SqlQueryService
         if (query.Joins.Length != 0) delegated.Add("join");
         if (query.IsAggregate) delegated.Add("aggregate");
         if (query.GroupBy is not null) delegated.Add("group");
-        if (query.Predicates.Count != 0) delegated.Add("filter");
+        if (query.Predicates.Count != 0 || query.Existences.Count != 0) delegated.Add("filter");
         if (query.Sort.Count != 0) delegated.Add("order");
         if (query.Limit.HasValue) delegated.Add("top");
         return new(DataverseSqlCompiler.Emit(query, source.Length, root.PrimaryIdAttribute, aliasLinkedColumns: false),
@@ -136,28 +136,46 @@ internal static class SqlQueryService
         DataverseSqlCompiler.ValidateQualifiers(query);
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
         var (_, types, bound, having) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, token);
-        if (bound is not null) query = query with { Predicates = bound };
+        query = bound;
         // Generated helpers expose SDK Entity instances whose logical name and attributes depend on the FetchXML root.
         query = PlanOrder(query, metadata);
         if (types is null) return new(DataverseSqlCompiler.Emit(query, source.Length, metadata[0].PrimaryIdAttribute), [], having);
 
         var occurrences = new Dictionary<string, (List<int> Conditions, List<SqlCodeListValue> ListValues)>(types.Count, StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < query.Predicates.Count; i++)
-        {
-            var predicate = query.Predicates[i];
-            for (int j = 0; j < predicate.OperandCount; j++)
-            {
-                if (predicate.GetOperand(j).Parameter is not { } name) continue;
-                if (!occurrences.TryGetValue(name, out var positions)) occurrences.Add(name, positions = ([], []));
-                if (predicate.List is null) positions.Conditions.Add(i);
-                else positions.ListValues.Add(new(i, j));
-            }
-        }
+        int conditionIndex = 0;
+        if (query.Filter is { } filter) CollectParameters(filter, query.Predicates);
         if (query.Having is { } havingFilter)
             foreach (var operand in havingFilter.ParameterOperands()) occurrences.TryAdd(operand.Parameter!, ([], []));
         return new(DataverseSqlCompiler.Emit(query, source.Length, metadata[0].PrimaryIdAttribute, parameterPlaceholders: true),
             occurrences.Select(pair => new SqlCodeParameter(pair.Key, types[pair.Key], [.. pair.Value.Conditions],
                 pair.Value.ListValues.Count == 0 ? null : [.. pair.Value.ListValues])).ToArray(), having);
+
+        void CollectParameters(SqlFilterGroup group, IReadOnlyList<SqlPredicate> predicates)
+        {
+            // Match Emit's depth-first condition order, including conditions inside link-entity filters.
+            foreach (var term in group.Terms)
+            {
+                if (term.Group is { } nested) CollectParameters(nested, predicates);
+                else if (term.ExistsIndex is { } existsIndex)
+                {
+                    var exists = query.Existences[existsIndex];
+                    if (exists.Filter is { } childFilter) CollectParameters(childFilter, exists.Predicates);
+                }
+                else CollectPredicate(predicates[term.PredicateIndex]);
+            }
+        }
+
+        void CollectPredicate(SqlPredicate predicate)
+        {
+            for (int j = 0; j < predicate.OperandCount; j++)
+            {
+                if (predicate.GetOperand(j).Parameter is not { } name) continue;
+                if (!occurrences.TryGetValue(name, out var positions)) occurrences.Add(name, positions = ([], []));
+                if (predicate.List is null) positions.Conditions.Add(conditionIndex);
+                else positions.ListValues.Add(new(conditionIndex, j));
+            }
+            conditionIndex++;
+        }
     }
 
     internal static async Task ValidateAsync(SqlSelect query, ExplorerTableMetadata[] metadata,
@@ -223,9 +241,8 @@ internal static class SqlQueryService
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token)
     {
         var root = loadMetadata(query.Table.Text, token);
-        if (query.Joins.Length == 0) return [await root];
         var byTable = new Dictionary<string, Task<ExplorerTableMetadata>>(StringComparer.Ordinal) { [query.Table.Text] = root };
-        var tasks = new Task<ExplorerTableMetadata>[query.Joins.Length + 1];
+        var tasks = new Task<ExplorerTableMetadata>[query.Joins.Length + 1 + query.Existences.Count];
         tasks[0] = root;
         for (int i = 0; i < query.Joins.Length; i++)
         {
@@ -233,6 +250,13 @@ internal static class SqlQueryService
             if (!byTable.TryGetValue(table, out var load))
                 byTable.Add(table, load = loadMetadata(table, token));
             tasks[i + 1] = load;
+        }
+        for (int i = 0; i < query.Existences.Count; i++)
+        {
+            var table = query.Existences[i].Source.Table.Text;
+            if (!byTable.TryGetValue(table, out var load))
+                byTable.Add(table, load = loadMetadata(table, token));
+            tasks[query.Joins.Length + 1 + i] = load;
         }
         return await Task.WhenAll(tasks);
     }
@@ -265,7 +289,7 @@ internal static class SqlQueryService
         return values;
     }
 
-    private static async ValueTask<(SqlOutputColumn[] Columns, Dictionary<string, string>? Parameters, SqlPredicate[]? Bound,
+    private static async ValueTask<(SqlOutputColumn[] Columns, Dictionary<string, string>? Parameters, SqlSelect Bound,
         SqlHavingPlan? Having)> BindColumnsAsync(
         SqlSelect query, ExplorerTableMetadata[] metadata,
         IReadOnlyDictionary<string, string>? values,
@@ -277,6 +301,8 @@ internal static class SqlQueryService
         var aggregate = query.IsAggregate;
         if (aggregate && (query.Joins.Length != 0 || query.Limit.HasValue))
             throw new DataverseSqlException("Aggregate queries currently support one table and no TOP.", query.Table.Offset);
+        if (aggregate && query.Existences.Count != 0)
+            throw new DataverseSqlException("EXISTS predicates currently support nonaggregate queries.", query.Existences[0].Source.Table.Offset);
         for (int i = 0; i < query.Joins.Length; i++)
         {
             var join = query.Joins[i];
@@ -288,6 +314,15 @@ internal static class SqlQueryService
                 || HasLookup(left, right, linkedTable, join.LinkedColumn.Text, parent.Table.Text, join.ParentColumn.Text);
             if (!verified)
                 throw new DataverseSqlException("JOIN ON must match a Dataverse lookup relationship between the two tables.", join.LinkedColumn.Offset);
+        }
+        for (int i = 0; i < query.Existences.Count; i++)
+        {
+            var exists = query.Existences[i];
+            var inner = metadata[query.Joins.Length + 1 + i];
+            if (!HasLookup(inner, metadata[0], exists.Source.Table.Text, exists.InnerLookup.Name.Text,
+                query.Table.Text, exists.OuterKey.Name.Text))
+                throw new DataverseSqlException("EXISTS correlation must match a direct Dataverse lookup from the inner table to the outer FROM table.",
+                    exists.InnerLookup.Name.Offset);
         }
         if (query.Joins.Length != 0 && query.Columns.All(column => query.IsLinked(column.Column)))
             throw new DataverseSqlException("SELECT must include at least one column from the FROM table when using JOIN.", query.Columns[0].Column.Name.Offset);
@@ -340,28 +375,59 @@ internal static class SqlQueryService
                     throw new DataverseSqlException("Include every GROUP BY column in SELECT.", group.Name.Offset);
 
         Dictionary<string, string>? parameterTypes = null;
+        var boundQuery = query;
         SqlPredicate[]? bound = null;
         for (int i = 0; i < query.Predicates.Count; i++)
         {
             var predicate = query.Predicates[i];
             var type = GetType(FindColumn(predicate.Column));
+            bound = BindPredicate(predicate, i, type, query.SourceAt(query.SourceIndex(predicate.Column.Qualifier)).Table.Text, bound);
+        }
+        SqlExists[]? boundExistences = null;
+        for (int i = 0; i < query.Existences.Count; i++)
+        {
+            var exists = query.Existences[i];
+            var innerMetadataIndex = query.Joins.Length + 1 + i;
+            var innerColumns = columns[innerMetadataIndex];
+            SqlPredicate[]? innerBound = null;
+            for (int j = 0; j < exists.Predicates.Count; j++)
+            {
+                var predicate = exists.Predicates[j];
+                if (!innerColumns.TryGetValue(predicate.Column.Name.Text, out var column))
+                    throw new DataverseSqlException($"Unknown column '{predicate.Column.Name.Text}' on '{exists.Source.Table.Text}'.",
+                        predicate.Column.Name.Offset);
+                innerBound = BindPredicate(predicate, j, GetType(column), exists.Source.Table.Text, innerBound, exists.Predicates);
+            }
+            if (innerBound is not null)
+            {
+                boundExistences ??= query.Existences.ToArray();
+                boundExistences[i] = exists with { Predicates = innerBound };
+            }
+        }
+        if (bound is not null) boundQuery = boundQuery with { Predicates = bound };
+        if (boundExistences is not null) boundQuery = boundQuery with { Exists = boundExistences };
+
+        SqlPredicate[]? BindPredicate(SqlPredicate predicate, int index, string type, string table,
+            SqlPredicate[]? target, IReadOnlyList<SqlPredicate>? source = null)
+        {
             if (!CanReturn(type))
                 throw new DataverseSqlException($"Filtering on {type} columns is not supported.", predicate.Column.Name.Offset);
             SqlOperand[]? boundList = null;
             for (int j = 0; j < predicate.OperandCount; j++)
             {
                 var operand = predicate.GetOperand(j);
-                var resolved = BindOperand(predicate, operand, type);
+                var resolved = BindOperand(predicate, operand, type, table);
                 if (resolved == operand) continue;
-                bound ??= query.Predicates.ToArray();
-                if (predicate.List is null) bound[i] = predicate with { Operand = resolved };
+                target ??= (source ?? query.Predicates).ToArray();
+                if (predicate.List is null) target[index] = predicate with { Operand = resolved };
                 else
                 {
                     boundList ??= (SqlOperand[])predicate.List.Clone();
                     boundList[j] = resolved;
                 }
             }
-            if (boundList is not null) bound![i] = predicate with { List = boundList };
+            if (boundList is not null) target![index] = predicate with { List = boundList };
+            return target;
         }
 
         foreach (var sort in aggregate ? Array.Empty<SqlSort>() : query.Sort)
@@ -372,7 +438,7 @@ internal static class SqlQueryService
         }
 
         var having = query.Having is { } filter ? BindHaving(filter) : null;
-        return (output, parameterTypes, bound, having);
+        return (output, parameterTypes, boundQuery, having);
 
         SqlHavingPlan BindHaving(SqlHaving condition)
         {
@@ -386,7 +452,7 @@ internal static class SqlQueryService
 
             var operand = condition.Operand;
             if (operand.Parameter is not null)
-                operand = BindOperand(new(new(condition.Alias, null), condition.Operator), operand, type);
+                operand = BindOperand(new(new(condition.Alias, null), condition.Operator), operand, type, query.Table.Text);
             if (operand.Parameter is { } parameter) return new(alias, condition.Operator, null, parameter, FloatingPoint: type == "Double");
             if (!decimal.TryParse(operand.Text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                 CultureInfo.InvariantCulture, out var value))
@@ -394,7 +460,7 @@ internal static class SqlQueryService
             return new(alias, condition.Operator, value, FloatingPoint: type == "Double");
         }
 
-        SqlOperand BindOperand(SqlPredicate predicate, SqlOperand operand, string type)
+        SqlOperand BindOperand(SqlPredicate predicate, SqlOperand operand, string type, string table)
         {
             if (predicate.IsRangeBound && !IsNumeric(type) && type is not ("Picklist" or "State" or "Status" or "DateTime"))
                 throw new DataverseSqlException($"BETWEEN requires a numeric or date and time column. '{predicate.Column.Name.Text}' is {type}.", predicate.Column.Name.Offset);
@@ -408,7 +474,6 @@ internal static class SqlQueryService
             string? dateFormat = null;
             if (type == "DateTime" && SqlDateFilters.IsComparison(predicate.Operator))
             {
-                var table = query.SourceAt(query.SourceIndex(predicate.Column.Qualifier)).Table.Text;
                 if (dates?.TryGetValue(table, out var behaviors) == true)
                     behaviors.TryGetValue(predicate.Column.Name.Text, out dateBehavior);
                 dateFormat = SqlDateFilters.ExpectedFormat(dateBehavior);

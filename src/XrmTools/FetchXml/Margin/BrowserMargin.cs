@@ -1,6 +1,7 @@
 namespace XrmTools.FetchXml.Margin;
 
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Threading;
 using System;
@@ -44,6 +45,7 @@ internal class BrowserMargin : DockPanel, IDisposable
     private readonly FetchXmlDocument? document;
     private readonly Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>>? startSql;
     private readonly Func<SqlEditorInput, bool, CancellationToken, Task<string>>? previewSql;
+    private readonly SqlCodeGenerationToggle? codeGenerationToggle;
     private CancellationTokenSource? activePreview;
     private bool hasSqlPreview;
     private ShellReadOnlyCodeView? fetchXmlPreview;
@@ -82,14 +84,14 @@ internal class BrowserMargin : DockPanel, IDisposable
         : this(textView, queries, textView.TextBuffer.GetFetchXmlDocument(logger), null, null, null)
     { }
 
-    internal BrowserMargin(ITextView textView, string? fileName,
+    internal BrowserMargin(ITextView textView, ITextDocument? sqlDocument,
         Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>> startSql,
         Func<SqlEditorInput, bool, CancellationToken, Task<string>> previewSql)
-        : this(textView, null, null, fileName, startSql, previewSql)
+        : this(textView, null, null, sqlDocument, startSql, previewSql)
     { }
 
     private BrowserMargin(ITextView textView, FetchXmlQueryService? queries, FetchXmlDocument? document,
-        string? fileName, Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>>? startSql,
+        ITextDocument? sqlDocument, Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>>? startSql,
         Func<SqlEditorInput, bool, CancellationToken, Task<string>>? previewSql)
     {
         this.queries = queries;
@@ -97,7 +99,9 @@ internal class BrowserMargin : DockPanel, IDisposable
         this.document = document;
         this.startSql = startSql;
         this.previewSql = previewSql;
-        this.fileName = document?.FileName ?? fileName;
+        fileName = document?.FileName ?? sqlDocument?.FilePath;
+        if (startSql is not null)
+            codeGenerationToggle = new SqlCodeGenerationToggle(textView, sqlDocument, ShowCodeGenerationError);
 
         Visibility = document is null || previewEnabled ? Visibility.Visible : Visibility.Collapsed;
         SetResourceReference(BackgroundProperty, VsBrushes.ToolWindowBackgroundKey);
@@ -123,6 +127,7 @@ internal class BrowserMargin : DockPanel, IDisposable
         {
             textView.TextBuffer.Changed += SqlTextChanged;
             DataverseEnvironmentProvider.EnvironmentChanged += SqlEnvironmentChanged;
+            codeGenerationToggle?.Refresh();
         }
     }
 
@@ -149,6 +154,7 @@ internal class BrowserMargin : DockPanel, IDisposable
         actionButton.Click -= ActionButtonClick;
         resultActions.CancelExport();
         fetchXmlPreview?.Dispose();
+        codeGenerationToggle?.Dispose();
 
         activePreview?.Cancel();
         activeFetchCts?.Cancel();
@@ -214,6 +220,11 @@ internal class BrowserMargin : DockPanel, IDisposable
         {
             fetchXmlPreviewButton = AddPreviewButton("View FetchXML", explain: false);
             AddPreviewButton("Explain", explain: true);
+            if (codeGenerationToggle is not null)
+            {
+                DockPanel.SetDock(codeGenerationToggle.Button, Dock.Right);
+                toolbar.Children.Add(codeGenerationToggle.Button);
+            }
         }
         statusLabel = new TextBlock { FontWeight = FontWeights.SemiBold };
         statusBadge = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 4, 10, 4),
@@ -671,6 +682,14 @@ internal class BrowserMargin : DockPanel, IDisposable
     {
         SetStatus("Error", 500);
         statusText.Text = displayedResults is not null ? "Previous results retained." : "Query failed.";
+        errorDetails.Text = message;
+        errorDetails.Visibility = Visibility.Visible;
+    }
+
+    private void ShowCodeGenerationError(string message)
+    {
+        SetStatus("Error", 500);
+        statusText.Text = "Code generation setting failed.";
         errorDetails.Text = message;
         errorDetails.Visibility = Visibility.Visible;
     }

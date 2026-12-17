@@ -18,11 +18,15 @@ internal static class SqlDateFilters
             if (!IsComparison(predicate.Operator)) continue;
             int source = query.SourceIndex(predicate.Column.Qualifier);
             var table = query.SourceAt(source).Table.Text;
-            if (tables?.ContainsKey(table) == true) continue;
-
-            if (!columns[source].TryGetValue(predicate.Column.Name.Text, out var column) ||
-                column.ColumnType is not ("DateTime" or "DateTimeType")) continue;
-            (tables ??= new(StringComparer.Ordinal)).Add(table, load(table, token));
+            Add(table, columns[source], predicate);
+        }
+        for (int i = 0; i < query.Existences.Count; i++)
+        {
+            var exists = query.Existences[i];
+            var table = exists.Source.Table.Text;
+            foreach (var predicate in exists.Predicates)
+                if (IsComparison(predicate.Operator))
+                    Add(table, columns[query.Joins.Length + 1 + i], predicate);
         }
 
         if (tables is null) return null;
@@ -30,6 +34,14 @@ internal static class SqlDateFilters
         var results = new Dictionary<string, IReadOnlyDictionary<string, string?>>(tables.Count, StringComparer.Ordinal);
         foreach (var (table, result) in tables) results.Add(table, await result);
         return results;
+
+        void Add(string table, Dictionary<string, ExplorerColumn> tableColumns, SqlPredicate predicate)
+        {
+            if (tables?.ContainsKey(table) == true) return;
+            if (!tableColumns.TryGetValue(predicate.Column.Name.Text, out var column) ||
+                column.ColumnType is not ("DateTime" or "DateTimeType")) return;
+            (tables ??= new(StringComparer.Ordinal)).Add(table, load(table, token));
+        }
     }
 
     internal static string? ExpectedFormat(string? behavior) => behavior switch

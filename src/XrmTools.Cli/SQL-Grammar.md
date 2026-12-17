@@ -22,13 +22,18 @@ qualified-column = name "." name
 sort       = column [ ASC | DESC ]
 filter     = and-group { OR and-group }
 and-group  = term { AND term }
-term       = "(" filter ")" | column predicate
+term       = "(" filter ")" | [ NOT ] EXISTS "(" existence-query ")" | column predicate
 predicate  = ("=" | "<>" | "!=" | ">" | ">=" | "<" | "<=") operand
            | IS [ NOT ] NULL
            | [ NOT ] BETWEEN operand AND operand
            | [ NOT ] IN "(" operand { "," operand } ")"
            | [ NOT ] LIKE (string | parameter)
 operand    = string | number | parameter
+existence-query = SELECT 1 FROM source AS alias
+                  WHERE qualified-column "=" qualified-column [ AND inner-filter ]
+inner-filter = inner-and-group { OR inner-and-group }
+inner-and-group = inner-term { AND inner-term }
+inner-term = "(" inner-filter ")" | column predicate
 aggregate-reference = alias | selected-aggregate-expression
 having-filter = having-and-group { OR having-and-group }
 having-and-group = having-term { AND having-term }
@@ -40,6 +45,7 @@ aggregate-test = ("=" | "<>" | "!=" | ">" | ">=" | "<" | "<=") (number | paramet
 - **Names and literals.** Keywords and names are case-insensitive. Use Dataverse logical names and write aliases with `AS`. Names start with an ASCII letter or underscore, followed by ASCII letters, digits, or underscores. Brackets and double quotes can quote names, as in `[name]` and `"name"`. Strings use single quotes with doubled apostrophes, as in `'O''Brien'`. The `N'…'` spelling also works. Numbers support an optional minus sign and an optional decimal fraction. Comments use `--` or `/* … */`, including nested block comments.
 - **Source prefix.** `dbo.` is optional on tables in `FROM` and `JOIN`, and `dbo` is the only accepted schema prefix. The translator uses the Dataverse logical table name in FetchXML. For columns, use the table name or its alias as the qualifier, as in `account.name` or `a.name`.
 - **Predicates.** `AND` binds before `OR`. Parenthesized filters can nest up to 64 levels. `LIKE` and `NOT LIKE` take a complete FetchXML pattern, such as `'Test%'`. A list must contain at least one operand. Null comparisons use `IS NULL` or `IS NOT NULL`. The translator adds a null check inside each negated comparison so an unmatched `LEFT JOIN` row can still qualify through a separate `OR` branch. [FetchXML operators][operators]
+- **Existence predicates.** `EXISTS` and `NOT EXISTS` accept one explicitly aliased child table and one direct lookup correlation to the outer `FROM` table. Write the correlation as an equality in either column order, followed by optional child-only predicates joined with `AND`; child predicates may use normal `AND`/`OR` groups. The translator and generated plugin helpers use FetchXML `any`/`not any` link types, which filter parent rows without multiplying them for duplicate children. Inner aliases must differ from outer aliases. Nested existence queries, child joins, other subquery projections or clauses, correlations in `OR` branches, and correlations to outer joined tables are unsupported. Aggregate queries do not support existence predicates yet.
 - **Ranges.** `BETWEEN` includes both endpoints on numeric and date/time columns. `NOT BETWEEN` matches values strictly below the lower endpoint or strictly above the upper endpoint. Use `OR column IS NULL` to also keep nulls.
 - **Parameters.** Use `@name` wherever the grammar accepts a parameter. Each parameter binds one typed value, including when used inside a list. A name can recur where the inferred types agree. Supply CLI values with repeatable flags such as `--param state=1 --param "pattern=Test Account%"`. Omit the `@` in the flag. Visual Studio prompts for values on **Execute**, **Explain**, and **View FetchXML**. Validation can check a template before values are supplied, and without an environment it checks syntax and qualifier scope.
 
@@ -68,7 +74,19 @@ For a half-open date/time window, write `createdon >= @start AND createdon < @en
 
 **Completing joins.** After typing `JOIN`, completion ranks tables directly related to the root or an earlier inner-joined table first. For a table with one relationship, selecting it fills in the alias and `ON` clause. For a table with several relationships, choose the entry with the lookup columns you want. The clause already typed determines whether the join is inner or left outer.
 
-Common unsupported SQL includes wildcard projections (`*` is allowed inside `COUNT(*)`), `SELECT DISTINCT`, scalar expressions, other aggregates, general `NOT`, subqueries, set operations, `OFFSET/FETCH`, batches, and writes.
+Common unsupported SQL includes wildcard projections (`*` is allowed inside `COUNT(*)`), `SELECT DISTINCT`, scalar expressions, other aggregates, general `NOT`, unsupported subquery shapes, set operations, `OFFSET/FETCH`, batches, and writes.
+
+```sql
+SELECT c.contactid, c.fullname
+FROM contact AS c
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM task AS t
+    WHERE t.regardingobjectid = c.contactid
+      AND t.statecode = 0
+)
+ORDER BY c.fullname, c.contactid;
+```
 
 ```sql
 SELECT TOP (10) a.name, c.fullname AS contact_name

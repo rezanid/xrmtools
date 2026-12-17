@@ -1402,6 +1402,211 @@ public sealed class DataverseSqlIntegrationTests
     }
 
     [Fact]
+    public Task ScopedExistencePlansAndExecutesAsAParentFilter()
+    {
+        const string sql = """
+            SELECT c.contactid, c.fullname
+            FROM contact AS c
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM task AS t
+                WHERE t.regardingobjectid = c.contactid
+                  AND t.statecode = @state
+            )
+            ORDER BY c.fullname, c.contactid
+            """;
+        int dataRequests = 0;
+        XElement? executed = null;
+        return WithCliAsync(sql, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid",
+                     "Attributes":[{"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                                   {"LogicalName":"fullname","AttributeType":"String"}]}
+                    """);
+            if (path.Contains("EntityDefinitions(LogicalName='task')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"tasks","PrimaryIdAttribute":"activityid",
+                     "Attributes":[{"LogicalName":"regardingobjectid","AttributeType":"Lookup"},
+                                   {"LogicalName":"statecode","AttributeType":"State"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"contact","ReferencedAttribute":"contactid",
+                                                "ReferencingEntity":"task","ReferencingAttribute":"regardingobjectid"}]}
+                    """);
+
+            Interlocked.Increment(ref dataRequests);
+            Assert.EndsWith("/contacts", path);
+            executed = XElement.Parse(WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..]));
+            return Json("""{"value":[{"contactid":"00000000-0000-0000-0000-000000000001","fullname":"Ada"}]}""");
+        }, async run =>
+        {
+            string[] arguments = ["--param", "state=0"];
+            var validated = await run("validate", arguments);
+            Assert.Equal(0, validated.Code);
+            var explained = await run("explain", arguments);
+            Assert.Equal(0, explained.Code);
+            using (var plan = JsonDocument.Parse(explained.Output))
+                Assert.Contains("filter", plan.RootElement.GetProperty("operators")[0].GetProperty("delegated")
+                    .EnumerateArray().Select(value => value.GetString()));
+            var translated = await run("translate", ["--to", "fetchxml", .. arguments]);
+            Assert.Equal(0, translated.Code);
+            var fetch = XElement.Parse(translated.Output);
+            AssertExistence(fetch);
+            Assert.Equal(0, dataRequests);
+
+            var execution = await run("execute", arguments);
+            Assert.Equal(0, execution.Code);
+            Assert.Equal(1, dataRequests);
+            AssertExistence(executed!);
+            using var rows = JsonDocument.Parse(execution.Output);
+            Assert.Equal("Ada", rows.RootElement[0].GetProperty("fullname").GetString());
+            Assert.False(XElement.Parse(translated.Output).Descendants("link-entity").Any(link => link.Elements("attribute").Any()));
+        });
+
+        static void AssertExistence(XElement fetch)
+        {
+            var existence = Assert.Single(fetch.Descendants("link-entity"));
+            Assert.Equal("task", (string?)existence.Attribute("name"));
+            Assert.Equal("regardingobjectid", (string?)existence.Attribute("from"));
+            Assert.Equal("contactid", (string?)existence.Attribute("to"));
+            Assert.Equal("not any", (string?)existence.Attribute("link-type"));
+            var childCondition = Assert.Single(existence.Descendants("condition"));
+            Assert.Equal("statecode", (string?)childCondition.Attribute("attribute"));
+            Assert.Equal("0", (string?)childCondition.Attribute("value"));
+            Assert.Null(childCondition.Attribute("entityname"));
+        }
+    }
+
+    [Fact]
+    public Task ScopedExistenceRejectsAnUnverifiedLookupBeforeReadingRows() =>
+        WithCliAsync("SELECT c.fullname FROM contact AS c WHERE EXISTS " +
+            "(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid)", request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"contacts","Attributes":[{"LogicalName":"fullname","AttributeType":"String"}]}
+                    """);
+            if (path.Contains("EntityDefinitions(LogicalName='task')", StringComparison.Ordinal))
+                return Json("""{"EntitySetName":"tasks","Attributes":[{"LogicalName":"regardingobjectid","AttributeType":"Lookup"}]}""");
+            throw new InvalidOperationException("An unverified correlation must fail before reading Dataverse rows.");
+        }, async run =>
+        {
+            var validation = await run("validate", []);
+            Assert.Equal(2, validation.Code);
+            Assert.Contains("direct Dataverse lookup", validation.Error);
+        });
+
+    [Fact]
+    public async Task SqlPluginGeneratorPlansExistenceParametersInFetchXmlOrder()
+    {
+        const string source = """
+            SELECT c.fullname FROM contact AS c
+            WHERE c.fullname = @shared
+              AND EXISTS (SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid
+                AND t.subject = @shared AND t.statecode IN (0, @state)
+                AND (t.subject = @other OR t.subject IS NULL))
+              AND c.fullname = @tail
+              AND NOT EXISTS (SELECT 1 FROM task AS t2 WHERE t2.regardingobjectid = c.contactid
+                AND t2.subject = @tail)
+            """;
+        var query = DataverseSqlCompiler.Parse(source);
+        var plan = await SqlQueryService.PrepareCodeAsync(source, query, LoadExistenceMetadata, TestContext.Current.CancellationToken);
+        var fetch = XElement.Parse(plan.Translation.FetchXml);
+        Assert.Equal(["any", "not any"], fetch.Descendants("link-entity").Select(link => (string?)link.Attribute("link-type")));
+        Assert.All(fetch.Descendants("link-entity"), link => Assert.Empty(link.Elements("attribute")));
+        Assert.Equal(["fullname", "subject", "statecode", "subject", "subject", "fullname", "subject"],
+            fetch.Descendants("condition").Select(condition => (string?)condition.Attribute("attribute")));
+
+        var parameters = plan.Parameters.ToDictionary(parameter => parameter.Name, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal([0, 1], parameters["shared"].Conditions);
+        Assert.Equal("String", parameters["shared"].Type);
+        Assert.Equal("Integer", parameters["state"].Type);
+        Assert.Equal([new SqlCodeListValue(2, 1)], Assert.IsType<SqlCodeListValue[]>(parameters["state"].ListValues));
+        Assert.Equal([3], parameters["other"].Conditions);
+        Assert.Equal([5, 6], parameters["tail"].Conditions);
+    }
+
+    [Theory]
+    [InlineData("EXISTS", "any")]
+    [InlineData("NOT EXISTS", "not any")]
+    public async Task SqlPluginGeneratorPlansExistenceWithoutParameters(string keyword, string linkType)
+    {
+        var source = $"SELECT c.fullname FROM contact AS c WHERE {keyword} " +
+            "(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND t.statecode = 0)";
+        var plan = await SqlQueryService.PrepareCodeAsync(source, DataverseSqlCompiler.Parse(source),
+            LoadExistenceMetadata, TestContext.Current.CancellationToken);
+        Assert.Empty(plan.Parameters);
+        var link = Assert.Single(XElement.Parse(plan.Translation.FetchXml).Descendants("link-entity"));
+        Assert.Equal(linkType, (string?)link.Attribute("link-type"));
+        Assert.Equal("0", (string?)Assert.Single(link.Descendants("condition")).Attribute("value"));
+    }
+
+    [Fact]
+    public async Task SqlPluginGeneratorUsesChildDateBehaviorForExistenceParameters()
+    {
+        const string source = "SELECT c.fullname FROM contact AS c WHERE EXISTS " +
+            "(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND t.scheduledstart >= @start)";
+        var plan = await SqlQueryService.PrepareCodeAsync(source, DataverseSqlCompiler.Parse(source),
+            LoadExistenceMetadata, TestContext.Current.CancellationToken, (table, token) =>
+            {
+                Assert.Equal("task", table);
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult<IReadOnlyDictionary<string, string?>>(
+                    new Dictionary<string, string?> { ["scheduledstart"] = "UserLocal" });
+            });
+        var parameter = Assert.Single(plan.Parameters);
+        Assert.Equal("UserLocal", parameter.Type);
+        Assert.Equal([0], parameter.Conditions);
+    }
+
+    [Theory]
+    [InlineData("t.statecode = @value AND t.subject = @value", "incompatible column types")]
+    [InlineData("t.missing = @value", "Unknown column")]
+    public async Task SqlPluginGeneratorRejectsInvalidExistenceFilters(string filter, string message)
+    {
+        var source = "SELECT c.fullname FROM contact AS c WHERE EXISTS " +
+            $"(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND {filter})";
+        var error = await Assert.ThrowsAsync<DataverseSqlException>(() => SqlQueryService.PrepareCodeAsync(
+            source, DataverseSqlCompiler.Parse(source), LoadExistenceMetadata, TestContext.Current.CancellationToken));
+        Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
+    public async Task SqlPluginGeneratorRejectsAnUnverifiedExistenceRelationship()
+    {
+        const string source = "SELECT c.fullname FROM contact AS c WHERE EXISTS " +
+            "(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid)";
+        async Task<ExplorerTableMetadata> LoadWithoutRelations(string table, CancellationToken token)
+        {
+            var metadata = await LoadExistenceMetadata(table, token);
+            return metadata with { Relations = [] };
+        }
+        var error = await Assert.ThrowsAsync<DataverseSqlException>(() => SqlQueryService.PrepareCodeAsync(
+            source, DataverseSqlCompiler.Parse(source), LoadWithoutRelations, TestContext.Current.CancellationToken));
+        Assert.Contains("direct Dataverse lookup", error.Message);
+    }
+
+    private static Task<ExplorerTableMetadata> LoadExistenceMetadata(string table, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(table switch
+        {
+            "contact" => new ExplorerTableMetadata(
+                [new("fullname", null, "Full name", "", "String", null, null, null, null)], [], [],
+                PrimaryIdAttribute: "contactid", EntitySetName: "contacts"),
+            "task" => new ExplorerTableMetadata(
+                [new("subject", null, "Subject", "", "String", null, null, null, null),
+                 new("statecode", null, "State", "", "State", null, null, null, null),
+                 new("scheduledstart", null, "Start", "", "DateTime", null, null, null, null)],
+                [new(ExplorerRelationKind.ManyToOne, null, "contact", "contactid", "task", "regardingobjectid", null)], [],
+                PrimaryIdAttribute: "activityid", EntitySetName: "tasks"),
+            _ => throw new InvalidOperationException($"Unexpected table '{table}'.")
+        });
+    }
+
+    [Fact]
     public async Task LanguageServerCompletesCompatibleColumnsInsideAggregateCalls()
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

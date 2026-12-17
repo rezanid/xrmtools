@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -16,6 +17,103 @@ using Xunit;
 
 public sealed class SqlCodeGeneratorTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void CodeGenerationCanBeEnabledWhenNoCustomToolIsSet(string current)
+    {
+        Assert.True(SqlCodeGenerationSettings.CanToggle(current));
+        Assert.Equal(SqlCodeGenerator.Name, SqlCodeGenerationSettings.NextGenerator(current));
+    }
+
+    [Theory]
+    [InlineData("XrmTools SQL Generator")]
+    [InlineData("xrmtools sql generator")]
+    public void CodeGenerationCanBeDisabledWithoutReplacingAnotherTool(string current)
+    {
+        Assert.True(SqlCodeGenerationSettings.IsEnabled(current));
+        Assert.Null(SqlCodeGenerationSettings.NextGenerator(current));
+    }
+
+    [Fact]
+    public void CodeGenerationDoesNotReplaceAnotherCustomTool()
+    {
+        Assert.False(SqlCodeGenerationSettings.CanToggle("Another Generator"));
+        Assert.Throws<InvalidOperationException>(() => SqlCodeGenerationSettings.NextGenerator("Another Generator"));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("Other.g.cs", true)]
+    [InlineData("Other.g.cs", false)]
+    public void CodeGenerationDoesNotReplaceUnrelatedOutput(string lastOutput, bool exists)
+    {
+        Assert.Throws<InvalidOperationException>(() => SqlCodeGenerationSettings.ValidateOutput("Query.g.cs", lastOutput, exists));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("query.g.cs", true)]
+    [InlineData("query.g.cs", false)]
+    public void CodeGenerationCanReuseItsOwnOutput(string lastOutput, bool exists)
+    {
+        SqlCodeGenerationSettings.ValidateOutput("Query.g.cs", lastOutput, exists);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisablingRemovesOwnedOutputOnlyAfterProjectRemoval(bool projectRemovalSucceeds)
+    {
+        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".g.cs");
+        File.WriteAllText(output, "generated");
+        try
+        {
+            if (projectRemovalSucceeds)
+                await SqlCodeGenerationSettings.RemoveOutputAsync(output, Path.GetFileName(output), () => Task.FromResult(true));
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    SqlCodeGenerationSettings.RemoveOutputAsync(output, Path.GetFileName(output), () => Task.FromResult(false)));
+
+            Assert.Equal(!projectRemovalSucceeds, File.Exists(output));
+        }
+        finally { File.Delete(output); }
+    }
+
+    [Fact]
+    public async Task DisablingDoesNotRemoveUnownedOutput()
+    {
+        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".g.cs");
+        File.WriteAllText(output, "unrelated");
+        bool removeCalled = false;
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                SqlCodeGenerationSettings.RemoveOutputAsync(output, null, () =>
+                {
+                    removeCalled = true;
+                    return Task.FromResult(true);
+                }));
+            Assert.False(removeCalled);
+            Assert.True(File.Exists(output));
+        }
+        finally { File.Delete(output); }
+    }
+
+    [Fact]
+    public async Task DisablingAllowsMissingGeneratedOutput()
+    {
+        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".g.cs");
+        bool removeCalled = false;
+        await SqlCodeGenerationSettings.RemoveOutputAsync(output, Path.GetFileName(output), () =>
+        {
+            removeCalled = true;
+            return Task.FromResult(true);
+        });
+        Assert.False(removeCalled);
+    }
+
     [Fact]
     public void GeneratedHavingFiltersAliasedMoneyAndKeepsPaging()
     {
@@ -187,6 +285,52 @@ public sealed class SqlCodeGeneratorTests
     }
 
     [Theory]
+    [InlineData("any", true, false)]
+    [InlineData("any", true, true)]
+    [InlineData("not any", false, false)]
+    [InlineData("not any", false, true)]
+    public void GeneratedExistenceMethodPreservesFiltersAndBindsParameters(string linkType, bool limited, bool nullableEnabled)
+    {
+        var fetch = "<fetch" + (limited ? " top=\"1\"" : "") + """
+            ><entity name="contact"><attribute name="fullname" /><filter type="and">
+            <condition attribute="fullname" operator="eq" value="" />
+            <link-entity name="task" from="regardingobjectid" to="contactid" link-type="
+            """ + linkType + """
+            "><filter type="and"><condition attribute="subject" operator="eq" value="" />
+            <condition attribute="statecode" operator="in"><value>0</value><value></value></condition>
+            </filter></link-entity><condition attribute="fullname" operator="eq" value="" />
+            </filter></entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, limited ? 1 : (int?)null),
+            [new("shared", "String", [0, 1]), new("state", "Integer", [], [new(2, 1)]), new("tail", "String", [3])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, limited);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        const string shared = "A&B <test>";
+        var rows = ((IEnumerable)query.Invoke(null, new object[] { service, shared, 1, "last" })).Cast<object>().ToArray();
+        var requests = (List<string>)serviceType.GetField("Requests").GetValue(service);
+        Assert.Equal(limited ? 1 : 2, rows.Length);
+        Assert.Equal(limited ? 1 : 2, requests.Count);
+        foreach (var request in requests)
+        {
+            var document = XElement.Parse(request);
+            var link = Assert.Single(document.Descendants("link-entity"));
+            Assert.Equal(linkType, (string)link.Attribute("link-type"));
+            Assert.Equal("regardingobjectid", (string)link.Attribute("from"));
+            Assert.Equal("contactid", (string)link.Attribute("to"));
+            Assert.Empty(link.Elements("attribute"));
+            var conditions = document.Descendants("condition").ToArray();
+            Assert.Equal(shared, (string)conditions[0].Attribute("value"));
+            Assert.Equal(shared, (string)conditions[1].Attribute("value"));
+            Assert.Equal(new[] { "0", "1" }, conditions[2].Elements("value").Select(value => value.Value));
+            Assert.Equal("last", (string)conditions[3].Attribute("value"));
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void GeneratedMethodCompilesWithoutXrmToolsAndExecutesThePlan(bool limited)
@@ -220,17 +364,21 @@ public sealed class SqlCodeGeneratorTests
         }
     }
 
-    private static Assembly Compile(string generated)
+    private static Assembly Compile(string generated, bool nullableEnabled = false)
     {
-        var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        var parseOptions = new CSharpParseOptions(nullableEnabled ? LanguageVersion.CSharp8 : LanguageVersion.CSharp7_3);
         var references = new[] { typeof(object), typeof(Enumerable), typeof(XElement), typeof(XmlReader) }
             .Select(type => MetadataReference.CreateFromFile(type.Assembly.Location));
         var compilation = CSharpCompilation.Create("GeneratedSql" + Guid.NewGuid().ToString("N"),
-            new[] { CSharpSyntaxTree.ParseText(generated, parseOptions), CSharpSyntaxTree.ParseText(DataverseContract, parseOptions) },
+            new[] { CSharpSyntaxTree.ParseText(nullableEnabled ? "#nullable enable\n" + generated : generated, parseOptions),
+                CSharpSyntaxTree.ParseText(DataverseContract, parseOptions) },
             references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var output = new MemoryStream();
         var result = compilation.Emit(output);
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        if (nullableEnabled)
+            Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Warning &&
+                diagnostic.Id.StartsWith("CS86", StringComparison.Ordinal));
         return Assembly.Load(output.ToArray());
     }
 

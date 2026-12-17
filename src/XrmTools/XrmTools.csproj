@@ -465,6 +465,7 @@
     <Compile Include="FetchXml\CodeGen\FetchXmlCodeGenerator.cs" />
     <Compile Include="Sql\SqlCodeGenerator.cs" />
     <Compile Include="Sql\SqlEditor.cs" />
+    <Compile Include="Sql\SqlCodeGenerationToggle.cs" />
     <Compile Include="Sql\SqlExplorerDropHandler.cs" />
     <Compile Include="Sql\SqlEditorCommands.cs" />
     <Compile Include="Sql\SqlLanguageClient.cs" />

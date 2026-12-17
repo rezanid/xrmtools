@@ -140,7 +140,7 @@ internal sealed class SqlResultsMarginProvider(SqlEditor editor, ITextDocumentFa
         if (!view.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
         documents.TryGetTextDocument(view.TextDataModel.DocumentBuffer, out var document);
         var margin = view.Properties.GetOrCreateSingletonProperty(() =>
-            new BrowserMargin(view, document?.FilePath, editor.StartAsync, editor.PreviewAsync));
+            new BrowserMargin(view, document, editor.StartAsync, editor.PreviewAsync));
         return new EditorMarginHost(margin.Placement, name, isRight);
     }
 }
