@@ -8,6 +8,7 @@ using System.ComponentModel.DataAnnotations;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using XrmTools.Analyzers;
@@ -259,14 +260,12 @@ internal sealed class PluginRegistrationService(
         try
         {
             var assemblyQuery = await _webApi.RetrieveMultipleAsync<PluginAssembly>(
-                $"{PluginAssembly.Metadata.EntitySetName}?$select=name" +
-                $"&$filter=name eq '{model.Name}'" +
-                $"&$expand=PackageId($select=name),pluginassembly_plugintype($select=name,typename" +
-                $";$expand=plugintype_sdkmessageprocessingstep($select=name,stage),CustomAPIId($select=uniquename))");
+                ExistingAssemblyQuery(model.Name!), cancellationToken: cancellationToken);
 
             existingAssembly = assemblyQuery?.Value?.SingleOrDefault();
             if (existingAssembly is not null)
             {
+                ValidateExistingApiShapes(model, existingAssembly);
                 model.Id = existingAssembly.Id;
                 _log.LogInformation("Found existing assembly '{AssemblyName}' ({AssemblyId}); registration will update it.", model.Name, existingAssembly.Id);
 
@@ -277,6 +276,12 @@ internal sealed class PluginRegistrationService(
                 // unknown (null), we conservatively treat nothing as removed. Steps, images and custom
                 // APIs are still reconciled against annotations by GenerateDeleteRequestsForCleanup.
                 var removedPlugins = ComputeRemovedPluginTypes(existingAssembly.PluginTypes, model.AssemblyPluginTypeNames);
+                var retainedApiOnRemovedType = removedPlugins.SelectMany(plugin => plugin.CustomApi)
+                    .FirstOrDefault(existingApi => model.PluginTypes.Any(type =>
+                        type.CustomApi is not null &&
+                        string.Equals(type.CustomApi.UniqueName, existingApi.UniqueName, StringComparison.OrdinalIgnoreCase)));
+                if (retainedApiOnRemovedType is not null)
+                    throw new InvalidOperationException($"Custom API '{retainedApiOnRemovedType.UniqueName}' is still attached to a removed plugin type. Move it while retaining the old type before removing that type.");
 
                 if (removedPlugins.Count > 0)
                 {
@@ -315,6 +320,7 @@ internal sealed class PluginRegistrationService(
             return PluginRegistrationResult.Failure("Plugin registration failed due to an error while querying existing registrations. " + ex.Message);
         }
 
+        var hasDependentSteps = HasCustomApiSteps(model);
         DataverseEnvironment? environment;
         Dictionary<string, SdkMessage>? sdkMessages;
         BatchRequest? batch;
@@ -335,15 +341,18 @@ internal sealed class PluginRegistrationService(
             }
 
             _log.LogInformation("Connected to the active Dataverse environment.");
+            ValidateCustomApiSteps(model);
             sdkMessages = await FetchSdkMessagesAsync(model, cancellationToken);
-            var builder = new UpsertRequestBuilder(model, sdkMessages);
+            var builder = new UpsertRequestBuilder(model, sdkMessages, existingAssembly);
 
             if (model.Package is null)
             {
-                var upserts = builder
-                    .WithAssembly()
-                    .WithPluginTypesAndStepsAndCustomApis()
-                    .Build();
+                builder.WithAssembly();
+                if (hasDependentSteps)
+                    builder.WithPluginTypes();
+                else
+                    builder.WithPluginTypesAndStepsAndCustomApis();
+                var upserts = builder.Build();
 
                 requests.AddRange(upserts);
 
@@ -394,19 +403,22 @@ internal sealed class PluginRegistrationService(
                     {
                         var error = await response.AsServiceExceptionAsync().ConfigureAwait(false);
                         _log.LogCritical(error.ToString());
-                        return PluginRegistrationResult.Failure(error.Message);
+                        return PluginRegistrationResult.Failure("Plugin registration failed during the assembly/package phase: " + error.Message);
                     }
                     else if (response.GetEntityReference() is EntityReference entityReference)
                     {
                         _log.LogTrace($"Registered ({entityReference.Path}).");
                     }
                 }
+                if ((int)batchResponse.StatusCode is < 200 or >= 300 || responses.Count != requests.Count)
+                    return PluginRegistrationResult.Failure("Plugin registration failed during the assembly/package phase: Dataverse did not confirm every request.");
                 registrationChanged = responses.Count > 0 && (int)batchResponse.StatusCode is >= 200 and < 300;
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 _log.LogError(ex, "An error occurred while sending the batch request.");
-                return PluginRegistrationResult.Failure("Plugin registration failed. " + ex.Message);
+                return PluginRegistrationResult.Failure("Plugin registration failed during the assembly/package phase: " + ex.Message);
             }
 
             if (model.Package is not null)
@@ -415,47 +427,49 @@ internal sealed class PluginRegistrationService(
                 {
                     _log.LogInformation("Preparing the follow-up registration of plugin steps and custom APIs.");
                     var assemblyQuery = await _webApi.RetrieveMultipleAsync<PluginAssembly>(
-                        new Uri(environment!.BaseServiceUrl!, $"{PluginAssembly.Metadata.EntitySetName}?$select=name" +
-                        $"&$filter=name eq '{model.Name}'" +
-                        $"&$expand=PackageId($select=name),pluginassembly_plugintype($select=name,typename" +
-                        $";$expand=plugintype_sdkmessageprocessingstep($select=name,stage),CustomAPIId($select=uniquename))").AbsoluteUri,
+                        new Uri(environment!.BaseServiceUrl!, ExistingAssemblyQuery(model.Name!)).AbsoluteUri,
                         cancellationToken: cancellationToken);
 
                     var existing = assemblyQuery?.Value?.SingleOrDefault();
+                    if (hasDependentSteps && (existing is null || model.PluginTypes.Any(type =>
+                        !existing.PluginTypes.Any(found => found.Id is Guid id && id != Guid.Empty &&
+                            string.Equals(found.TypeName, type.TypeName, StringComparison.OrdinalIgnoreCase)))))
+                        throw new InvalidOperationException("Dataverse did not return all plugin types after the package upload.");
                     AssignIds(model, existing);
+                    existingAssembly ??= existing;
 
-                    var builder = new UpsertRequestBuilder(model, sdkMessages!);
-                    var upserts = builder.WithStepsAndCustomApis().Build();
-                    _log.LogInformation("Prepared {RequestCount} follow-up request(s) for plugin steps and custom APIs.", upserts.Count);
-
-                    var followupBatch = new BatchRequest(environment.BaseServiceUrl!)
+                    if (!hasDependentSteps)
                     {
-                        RequestUri = new Uri(environment.BaseServiceUrl!, "$batch"),
-                        ChangeSets = [new(upserts)]
-                    };
-
-                    var followupResponse = await _webApi.SendAsync(followupBatch, noThrow: true, cancellationToken: cancellationToken).ConfigureAwait(false);
-                    var followupParts = await followupResponse.ParseResponseAsync(cancellationToken).ConfigureAwait(false);
-                    _log.LogInformation("Follow-up registration batch completed with {ResponseCount} response(s).", followupParts.Count);
-
-                    foreach (var response in followupParts)
-                    {
-                        if (!response.IsSuccessStatusCode)
-                        {
-                            var error = await response.AsServiceExceptionAsync().ConfigureAwait(false);
-                            _log.LogCritical(error.ToString());
-                            return PluginRegistrationResult.Failure(error.Message);
-                        }
-                        else if (response.GetEntityReference() is EntityReference entityReference)
-                        {
-                            _log.LogTrace($"Registered ({entityReference.Path}).");
-                        }
+                        var upserts = new UpsertRequestBuilder(model, sdkMessages!, existingAssembly).WithStepsAndCustomApis().Build();
+                        await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, upserts, "steps/custom APIs", cancellationToken);
                     }
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "An error occurred while registering steps/custom APIs after package upload.");
-                    return PluginRegistrationResult.Failure("Plugin registration failed during follow-up registration of steps/custom APIs. Please check the Output window for more details.");
+                    return PluginRegistrationResult.Failure("Plugin registration failed after package upload: " + ex.Message);
+                }
+            }
+
+            if (hasDependentSteps)
+            {
+                string phase = "custom API registration";
+                try
+                {
+                    var apiRequests = new UpsertRequestBuilder(model, sdkMessages!, existingAssembly).WithCustomApis().Build();
+                    await SendRegistrationPhaseAsync(environment!.BaseServiceUrl!, apiRequests, phase, cancellationToken);
+                    phase = "SDK message lookup";
+                    await RefreshCustomApiMessagesAsync(model, sdkMessages!, environment.BaseServiceUrl!, cancellationToken);
+                    phase = "step and image registration";
+                    var stepRequests = new UpsertRequestBuilder(model, sdkMessages!, existingAssembly).WithSteps().Build();
+                    await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, stepRequests, phase, cancellationToken);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    _log.LogError(ex, "Plugin registration failed during {Phase}.", phase);
+                    return PluginRegistrationResult.Failure($"Plugin registration failed during {phase}: {ex.Message}");
                 }
             }
 
@@ -467,6 +481,154 @@ internal sealed class PluginRegistrationService(
             // A package upload can commit even when its subsequent steps/API batch fails.
             if (registrationChanged)
                 NotifyRegistrationChanged(environment!.BaseServiceUrl!, model.Package?.Id ?? existingAssembly?.Package?.Id, model.Id);
+        }
+    }
+
+    private static string ExistingAssemblyQuery(string name) =>
+        $"{PluginAssembly.Metadata.EntitySetName}?$select=pluginassemblyid,name" +
+        $"&$filter=name eq '{EscapeODataString(name)}'" +
+        "&$expand=PackageId($select=pluginpackageid,name),pluginassembly_plugintype($select=plugintypeid,name,typename" +
+        ";$expand=plugintype_sdkmessageprocessingstep($select=sdkmessageprocessingstepid,name,stage" +
+        ";$expand=sdkmessageprocessingstepid_sdkmessageprocessingstepimage($select=sdkmessageprocessingstepimageid,name))," +
+        "CustomAPIId($select=customapiid,uniquename,allowedcustomprocessingsteptype,bindingtype,boundentitylogicalname,isfunction;" +
+        "$expand=CustomAPIRequestParameters($select=customapirequestparameterid,uniquename,type,isoptional,logicalentityname)," +
+        "CustomAPIResponseProperties($select=customapiresponsepropertyid,uniquename,type,logicalentityname)))";
+
+    private static void ValidateExistingApiShapes(PluginAssemblyConfig model, PluginAssembly existing)
+    {
+        var existingApis = existing.PluginTypes.SelectMany(type => type.CustomApi).ToArray();
+        foreach (var api in model.PluginTypes.Select(type => type.CustomApi).Where(api => api is not null))
+        {
+            var previous = existingApis.FirstOrDefault(item =>
+                string.Equals(item.UniqueName, api!.UniqueName, StringComparison.OrdinalIgnoreCase));
+            if (previous is null) continue;
+            foreach (var step in model.PluginTypes.SelectMany(type => type.Steps)
+                .Where(step => step.Stage != Stages.MainOperation &&
+                    string.Equals(step.MessageName, previous.UniqueName, StringComparison.OrdinalIgnoreCase)))
+                ValidateApiStep(previous, step);
+            if (previous.StepType != api!.StepType || previous.BindingType != api.BindingType ||
+                previous.IsFunction != api.IsFunction || !SameLogicalName(previous.BoundEntityLogicalName, api.BoundEntityLogicalName))
+                throw new InvalidOperationException($"Custom API '{api.UniqueName}' changes an immutable setting (processing step type, binding, bound entity, or function).");
+            foreach (var parameter in api.RequestParameters)
+            {
+                var saved = previous.RequestParameters.FirstOrDefault(item => string.Equals(item.UniqueName, parameter.UniqueName, StringComparison.OrdinalIgnoreCase));
+                if (saved is not null && (saved.Type != parameter.Type || saved.IsOptional != parameter.IsOptional ||
+                    !SameLogicalName(saved.LogicalEntityName, parameter.LogicalEntityName)))
+                    throw new InvalidOperationException($"Custom API '{api.UniqueName}' request parameter '{parameter.UniqueName}' changes an immutable setting.");
+            }
+            foreach (var property in api.ResponseProperties)
+            {
+                var saved = previous.ResponseProperties.FirstOrDefault(item => string.Equals(item.UniqueName, property.UniqueName, StringComparison.OrdinalIgnoreCase));
+                if (saved is not null && (saved.Type != property.Type || !SameLogicalName(saved.LogicalEntityName, property.LogicalEntityName)))
+                    throw new InvalidOperationException($"Custom API '{api.UniqueName}' response property '{property.UniqueName}' changes an immutable setting.");
+            }
+        }
+    }
+
+    private static bool SameLogicalName(string? left, string? right) =>
+        string.Equals(string.IsNullOrWhiteSpace(left) ? null : left, string.IsNullOrWhiteSpace(right) ? null : right, StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasCustomApiSteps(PluginAssemblyConfig model)
+    {
+        var names = new HashSet<string>(model.PluginTypes.Select(type => type.CustomApi?.UniqueName)
+            .Where(name => !string.IsNullOrWhiteSpace(name))!, StringComparer.OrdinalIgnoreCase);
+        return model.PluginTypes.SelectMany(type => type.Steps).Any(step =>
+            step.Stage != Stages.MainOperation && step.MessageName is not null && names.Contains(step.MessageName));
+    }
+
+    private static void ValidateCustomApiSteps(PluginAssemblyConfig model)
+    {
+        var apis = model.PluginTypes.Where(type => type.CustomApi?.UniqueName is not null)
+            .ToDictionary(type => type.CustomApi!.UniqueName!, type => type.CustomApi!, StringComparer.OrdinalIgnoreCase);
+        foreach (var type in model.PluginTypes)
+        foreach (var step in type.Steps)
+        {
+            if (step.MessageName is null || !apis.TryGetValue(step.MessageName, out var api))
+                continue;
+            if (step.Stage == Stages.MainOperation)
+            {
+                if (!ReferenceEquals(type.CustomApi, api))
+                    throw new InvalidOperationException($"Custom API '{api.UniqueName}' must use its main-operation plugin type, not a separate main-operation step '{step.Name}'.");
+                continue;
+            }
+            ValidateApiStep(api, step);
+        }
+    }
+
+    private static void ValidateApiStep(CustomApi api, PluginStepConfig step)
+    {
+        if (api.StepType == CustomApi.ProcessingStepTypes.None ||
+            api.StepType == CustomApi.ProcessingStepTypes.AsyncOnly && step.Mode != ExecutionMode.Asynchronous)
+            throw new InvalidOperationException($"Custom API '{api.UniqueName}' allows '{api.StepType}' processing steps; step '{step.Name}' requests '{step.Mode ?? ExecutionMode.Synchronous}'.");
+    }
+
+    private async Task RefreshCustomApiMessagesAsync(PluginAssemblyConfig model, Dictionary<string, SdkMessage> messages,
+        Uri baseUrl, CancellationToken cancellationToken)
+    {
+        var apis = model.PluginTypes.Where(type => !string.IsNullOrWhiteSpace(type.CustomApi?.UniqueName))
+            .ToDictionary(type => type.CustomApi!.UniqueName!, type => type.CustomApi!, StringComparer.OrdinalIgnoreCase);
+        var dependentNames = model.PluginTypes.SelectMany(type => type.Steps)
+            .Where(step => step.Stage != Stages.MainOperation && step.MessageName is not null && apis.ContainsKey(step.MessageName))
+            .Select(step => step.MessageName!).Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in dependentNames)
+        {
+            var api = apis[name];
+            if (api.Id is not Guid apiId || apiId == Guid.Empty)
+                throw new InvalidOperationException($"Custom API '{name}' has no record ID.");
+            var query = "customapis?$select=customapiid,uniquename" +
+                $"&$filter=customapiid eq {apiId}" +
+                "&$expand=SdkMessageId($select=sdkmessageid,name;" +
+                "$expand=sdkmessageid_sdkmessagefilter($select=sdkmessagefilterid,primaryobjecttypecode;$filter=iscustomprocessingstepallowed eq true))";
+            using var request = new RetrieveMultipleRequest<CustomApiMessageLookup>(new Uri(baseUrl, query).AbsoluteUri);
+            request.Headers.TryAddWithoutValidation("If-None-Match", "null");
+            var response = await _webApi.SendAsync(request, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var records = response.Value.ToArray();
+            var message = records.Length == 1 ? records[0].Message : null;
+            if (message?.Id is not Guid id || id == Guid.Empty ||
+                !string.Equals(message.Name, name, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"The SDK message for custom API '{name}' is unavailable or does not match the saved API.");
+            if (api.BindingType != CustomApi.BindingTypes.Global)
+            {
+                foreach (var step in model.PluginTypes.SelectMany(type => type.Steps)
+                    .Where(step => step.Stage != Stages.MainOperation &&
+                        string.Equals(step.MessageName, name, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(step.PrimaryEntityName)))
+                    if (!message.Filters.Any(filter => filter.Id is Guid filterId && filterId != Guid.Empty &&
+                        string.Equals(filter.PrimaryObjectTypeCode, step.PrimaryEntityName, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException($"No SDK message filter for entity '{step.PrimaryEntityName}' is available for step '{step.Name}' on custom API '{name}'.");
+            }
+            messages[name] = message;
+        }
+    }
+
+    internal sealed class CustomApiMessageLookup
+    {
+        [JsonPropertyName("SdkMessageId")]
+        [Newtonsoft.Json.JsonProperty("SdkMessageId")]
+        public SdkMessage? Message { get; set; }
+    }
+
+    private async Task SendRegistrationPhaseAsync(Uri baseUrl, List<HttpRequestMessage> requests, string phase, CancellationToken cancellationToken)
+    {
+        if (requests.Count == 0) return;
+        using var batch = new BatchRequest(baseUrl)
+        {
+            RequestUri = new Uri(baseUrl, "$batch"),
+            ChangeSets = [new(requests)]
+        };
+        var result = await _webApi.SendAsync(batch, noThrow: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var parts = await result.ParseResponseAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            foreach (var part in parts)
+                if (!part.IsSuccessStatusCode)
+                    throw await part.AsServiceExceptionAsync().ConfigureAwait(false);
+            if ((int)result.StatusCode is < 200 or >= 300 || parts.Count != requests.Count)
+                throw new InvalidOperationException($"Dataverse did not confirm every request in the {phase} batch.");
+        }
+        finally
+        {
+            foreach (var part in parts) part.Dispose();
         }
     }
 
@@ -550,31 +712,32 @@ internal sealed class PluginRegistrationService(
         }
         foreach (var pluginType in pluginAssembly.PluginTypes)
         {
-            var existingPluginType = existingPluginAssembly?.PluginTypes.FirstOrDefault(p => p.TypeName!.Equals(pluginType.TypeName, StringComparison.OrdinalIgnoreCase));
-            pluginType.Id = existingPluginType?.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.PluginType, pluginType.TypeName!);
+            var existingPluginType = existingPluginAssembly?.PluginTypes.FirstOrDefault(p => string.Equals(p.TypeName, pluginType.TypeName, StringComparison.OrdinalIgnoreCase));
+            pluginType.Id = existingPluginType?.Id ?? pluginType.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.PluginType, pluginType.TypeName!);
             foreach (var step in pluginType.Steps)
             {
                 var existingStep = existingPluginType?.Steps.FirstOrDefault(s => s.Name == step.Name);
-                step.Id = existingStep?.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.Step, pluginType.TypeName + step.Name!);
+                step.Id = existingStep?.Id ?? step.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.Step, pluginType.TypeName + step.Name!);
                 foreach (var image in step.Images)
                 {
                     var existingImage = existingStep?.Images.FirstOrDefault(i => i.Name == image.Name);
-                    image.Id = existingImage?.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.Image, pluginType.TypeName + step.Name! + image.Name);
+                    image.Id = existingImage?.Id ?? image.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.Image, pluginType.TypeName + step.Name! + image.Name);
                 }
             }
             if (pluginType.CustomApi is CustomApi customApi)
             {
-                var existingCustomApi = existingPluginType?.CustomApi.FirstOrDefault(c => string.Equals(c.UniqueName, customApi.UniqueName, StringComparison.OrdinalIgnoreCase));
-                customApi.Id = existingCustomApi?.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.CustomApi, customApi.UniqueName!);
+                var existingCustomApi = existingPluginAssembly?.PluginTypes.SelectMany(type => type.CustomApi)
+                    .FirstOrDefault(c => string.Equals(c.UniqueName, customApi.UniqueName, StringComparison.OrdinalIgnoreCase));
+                customApi.Id = existingCustomApi?.Id ?? customApi.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.CustomApi, customApi.UniqueName!);
                 foreach (var parameter in customApi.RequestParameters)
                 {
-                    var existingParameter = existingCustomApi?.RequestParameters.FirstOrDefault(p => p.UniqueName == parameter.UniqueName);
-                    parameter.Id = existingParameter?.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.CustomApiRequestParameter, customApi.UniqueName + parameter.UniqueName!);
+                    var existingParameter = existingCustomApi?.RequestParameters.FirstOrDefault(p => string.Equals(p.UniqueName, parameter.UniqueName, StringComparison.OrdinalIgnoreCase));
+                    parameter.Id = existingParameter?.Id ?? parameter.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.CustomApiRequestParameter, customApi.UniqueName + parameter.UniqueName!);
                 }
                 foreach (var parameter in customApi.ResponseProperties)
                 {
-                    var existingParameter = existingCustomApi?.ResponseProperties.FirstOrDefault(p => p.UniqueName == parameter.UniqueName);
-                    parameter.Id = existingParameter?.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.CustomApiResponseProperty, customApi.UniqueName + parameter.UniqueName!);
+                    var existingParameter = existingCustomApi?.ResponseProperties.FirstOrDefault(p => string.Equals(p.UniqueName, parameter.UniqueName, StringComparison.OrdinalIgnoreCase));
+                    parameter.Id = existingParameter?.Id ?? parameter.Id ?? GuidFactory.DeterministicGuid(GuidFactory.Namespace.CustomApiResponseProperty, customApi.UniqueName + parameter.UniqueName!);
                 }
             }
         }
@@ -589,19 +752,38 @@ internal sealed class PluginRegistrationService(
         {
             if (string.IsNullOrEmpty(existingPlugin.Name)) continue;
 
-            if (newAssembly.PluginTypes.FirstOrDefault(p => string.Equals(p.TypeName, existingPlugin.TypeName, StringComparison.InvariantCulture)) is not null)
+            if (newAssembly.PluginTypes.FirstOrDefault(p => string.Equals(p.TypeName, existingPlugin.TypeName, StringComparison.OrdinalIgnoreCase)) is PluginTypeConfig configured)
             {
                 foreach (var step in existingPlugin.Steps)
                 {
-                    if (step.Stage != Stages.MainOperation)
+                    var configuredStep = configured.Steps.FirstOrDefault(s => string.Equals(s.Name, step.Name, StringComparison.Ordinal));
+                    if (step.Stage != Stages.MainOperation && configuredStep is null)
                         deleteRequests.Add(new DeleteRequest(step.ToReference()));
+                    else if (configuredStep is not null)
+                        foreach (var image in step.Images)
+                            if (!configuredStep.Images.Any(i => string.Equals(i.Name, image.Name, StringComparison.Ordinal)) && image.Id.HasValue)
+                                deleteRequests.Add(new DeleteRequest(image.ToReference()));
                 }
 
                 if (existingPlugin.CustomApi != null)
                 {
                     foreach (var customApi in existingPlugin.CustomApi)
                     {
-                        deleteRequests.Add(new DeleteRequest(customApi.ToReference()));
+                        var configuredApi = newAssembly.PluginTypes.Select(type => type.CustomApi).FirstOrDefault(api =>
+                            api is not null && string.Equals(api.UniqueName, customApi.UniqueName, StringComparison.OrdinalIgnoreCase));
+                        if (configuredApi is null)
+                            deleteRequests.Add(new DeleteRequest(customApi.ToReference()));
+                        else
+                        {
+                            foreach (var parameter in customApi.RequestParameters)
+                                if (!(customApi.BindingType != CustomApi.BindingTypes.Global &&
+                                      string.Equals(parameter.UniqueName, "Target", StringComparison.OrdinalIgnoreCase)) &&
+                                    !configuredApi.RequestParameters.Any(p => string.Equals(p.UniqueName, parameter.UniqueName, StringComparison.OrdinalIgnoreCase)) && parameter.Id.HasValue)
+                                    deleteRequests.Add(new DeleteRequest(parameter.ToReference()));
+                            foreach (var property in customApi.ResponseProperties)
+                                if (!configuredApi.ResponseProperties.Any(p => string.Equals(p.UniqueName, property.UniqueName, StringComparison.OrdinalIgnoreCase)) && property.Id.HasValue)
+                                    deleteRequests.Add(new DeleteRequest(property.ToReference()));
+                        }
                     }
                 }
             }
