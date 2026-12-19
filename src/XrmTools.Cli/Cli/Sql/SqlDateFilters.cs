@@ -15,7 +15,7 @@ internal static class SqlDateFilters
         Dictionary<string, Task<IReadOnlyDictionary<string, string?>>>? tables = null;
         foreach (var predicate in query.Predicates)
         {
-            if (!IsComparison(predicate.Operator)) continue;
+            if (predicate.ColumnOperand is not null || !IsComparison(predicate.Operator)) continue;
             int source = query.SourceIndex(predicate.Column.Qualifier);
             var table = query.SourceAt(source).Table.Text;
             Add(table, columns[source], predicate);

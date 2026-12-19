@@ -54,13 +54,15 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
                 ExplorerTableMetadataReader.ReadAsync(connections.Value, selected, name, ct, includeAttributeTypeName: true);
             Task<IReadOnlyDictionary<string, string?>> LoadDatesAsync(string name, CancellationToken ct) =>
                 ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value, selected, name, ct);
+            Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string name, CancellationToken ct) =>
+                ExplorerTableMetadataReader.ReadStringLengthsAsync(connections.Value, selected, name, ct);
             if (action == "validate" && parameters is null)
             {
-                await SqlQueryService.ValidateAsync(query, LoadAsync, token, LoadDatesAsync);
+                await SqlQueryService.ValidateAsync(query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync);
                 await context.WriteLineAsync("Dataverse SQL is valid.");
                 return;
             }
-            var prepared = await SqlQueryService.PrepareAsync(source, query, LoadAsync, token, parameters, LoadDatesAsync);
+            var prepared = await SqlQueryService.PrepareAsync(source, query, LoadAsync, token, parameters, LoadDatesAsync, LoadLengthsAsync);
             switch (action)
             {
                 case "validate":

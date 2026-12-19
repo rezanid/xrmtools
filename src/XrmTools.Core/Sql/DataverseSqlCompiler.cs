@@ -84,7 +84,7 @@ internal readonly record struct SqlSource(SqlName Table, SqlName? Alias)
 internal readonly record struct SqlJoin(SqlSource Source, SqlName ParentColumn, SqlName LinkedColumn, int ParentIndex, bool IsLeft = false);
 internal sealed record SqlSelect(SqlName Table, SqlName? Alias, int? Limit, IReadOnlyList<SqlProjection> Columns,
     IReadOnlyList<SqlPredicate> Predicates, IReadOnlyList<SqlSort> Sort, SqlJoin[] Joins, IReadOnlyList<SqlColumn>? GroupBy = null,
-    SqlFilterGroup? Filter = null, SqlHaving? Having = null, SqlExists[]? Exists = null)
+    SqlFilterGroup? Filter = null, SqlHaving? Having = null, SqlExists[]? Exists = null, bool Distinct = false)
 {
     internal IReadOnlyList<SqlExists> Existences => Exists ?? [];
     internal bool IsLinked(SqlColumn column) => column.Qualifier is { } qualifier && qualifier.Text != (Alias ?? Table).Text;
@@ -152,6 +152,8 @@ internal static class DataverseSqlCompiler
             throw new DataverseSqlException("EXISTS translation requires Dataverse relationship metadata.", query.Existences[0].Source.Table.Offset);
         if (query.IsAggregate)
             throw new DataverseSqlException("Aggregate translation requires Dataverse column metadata.", query.Table.Offset);
+        if (query.Distinct)
+            throw new DataverseSqlException("DISTINCT translation requires Dataverse column metadata.", query.Table.Offset);
         return Emit(query, sql.Length);
     }
 
@@ -168,7 +170,13 @@ internal static class DataverseSqlCompiler
         }
         catch (DataverseSqlException error)
         {
-            try { return new(null, error, new Parser(sql).FindFrom()); }
+            try
+            {
+                var recovery = new Parser(sql);
+                var from = recovery.FindFrom();
+                return recovery.IsIncompleteColumnOperand(error.Offset)
+                    ? new(null, null, from) : new(null, error, from);
+            }
             catch (DataverseSqlException) { return new(null, error); }
         }
     }
@@ -181,9 +189,9 @@ internal static class DataverseSqlCompiler
             foreach (var group in groupBy) Validate(group);
         foreach (var predicate in query.Predicates)
         {
-            if (predicate.ColumnOperand is not null)
-                throw new DataverseSqlException("Column-to-column comparisons are supported only for EXISTS correlation.", predicate.ColumnOperand.Value.Name.Offset);
             Validate(predicate.Column);
+            if (predicate.ColumnOperand is { Qualifier: { } qualifier } operand)
+                Validate(new(operand.Name, qualifier));
         }
         foreach (var sort in query.Sort) Validate(sort.Column);
         foreach (var exists in query.Existences)
@@ -223,6 +231,7 @@ internal static class DataverseSqlCompiler
         var fetch = new StringBuilder(Math.Min(sourceLength, 1024));
         fetch.Append("<fetch");
         if (aggregate) fetch.Append(" aggregate=\"true\"");
+        if (query.Distinct) fetch.Append(" distinct=\"true\"");
         if (query.Limit is int limit) fetch.Append(" top=\"").Append(limit).Append('"');
         if (query.Sort.Count != 0) fetch.Append(" useraworderby=\"true\"");
         fetch.Append("><entity name=\"").Append(query.Table.Text).Append("\">");
@@ -308,7 +317,9 @@ internal static class DataverseSqlCompiler
                 fetch.Append("</condition>");
                 return;
             }
-            if (predicate.OperandCount != 0)
+            if (predicate.ColumnOperand is { } other)
+                fetch.Append(" valueof=\"").Append(other.Name.Text).Append('"');
+            else if (predicate.OperandCount != 0)
             {
                 fetch.Append(" value=\"");
                 WriteAttributeValue(fetch, ReadValue(predicate.Operand));
@@ -566,6 +577,9 @@ internal static class DataverseSqlCompiler
             var aggregate = inProjection ? AggregateBefore(previous, previousPrevious, beforePrevious) : SqlAggregateKind.None;
             bool slot = aggregate != SqlAggregateKind.None ||
                 word.Equals("SELECT".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                inProjection && word.Equals("DISTINCT".AsSpan(), StringComparison.OrdinalIgnoreCase) &&
+                    !before.Equals("COUNT".AsSpan(), StringComparison.OrdinalIgnoreCase) &&
+                    !before.SequenceEqual("(".AsSpan()) ||
                 word.Equals("WHERE".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
                 word.Equals("AND".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
                 word.Equals("OR".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
@@ -573,6 +587,7 @@ internal static class DataverseSqlCompiler
                     !before.Equals("IN".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
                 word.Equals("BY".AsSpan(), StringComparison.OrdinalIgnoreCase) &&
                     (before.Equals("ORDER".AsSpan(), StringComparison.OrdinalIgnoreCase) || before.Equals("GROUP".AsSpan(), StringComparison.OrdinalIgnoreCase)) ||
+                previous.Kind == Kind.Symbol && IsComparison(previous) ||
                 word.SequenceEqual(",".AsSpan()) && (inProjection || inSortOrGroup) ||
                 inProjection && (word.SequenceEqual(")".AsSpan()) || previous.Kind == Kind.Number &&
                     before.Equals("TOP".AsSpan(), StringComparison.OrdinalIgnoreCase));
@@ -617,6 +632,21 @@ internal static class DataverseSqlCompiler
                 Advance();
             }
             return null;
+        }
+
+        internal bool IsIncompleteColumnOperand(int errorOffset)
+        {
+            if (errorOffset != sql.Length) return false;
+            var scan = new Parser(sql);
+            Token previousPrevious = default, previous = default, last = default;
+            while (scan.current.Kind != Kind.End)
+            {
+                (previousPrevious, previous, last) = (previous, last, scan.current);
+                scan.Advance();
+            }
+            return previousPrevious.Kind == Kind.Symbol && IsComparison(previousPrevious) &&
+                (previous.Kind is Kind.Word or Kind.Identifier) &&
+                last.Kind == Kind.Symbol && sql.AsSpan(last.Offset, last.Length).SequenceEqual(".".AsSpan());
         }
 
         internal (string Table, string Column, int Start, int End)? FindChoiceCompletion(int caret)
@@ -688,6 +718,8 @@ internal static class DataverseSqlCompiler
                         if (negated || ComparisonOperator() is null) return null;
                         int afterOperator = current.Offset + current.Length;
                         Advance();
+                        if (current.Kind is Kind.Word or Kind.Identifier && HasDotAfterCurrent())
+                            return null;
                         if (ValueSlot(column, afterOperator) is { } slot) return slot;
                         if (!SkipValue()) return null;
                     }
@@ -725,6 +757,17 @@ internal static class DataverseSqlCompiler
                 var table = qualifier is null ? (activeFrom.Joined.Length == 0 ? activeFrom.Table.Text : null) : activeFrom.FindTable(qualifier.AsSpan());
                 return table is null ? null : partial ? (table, column.Name.Text, current.Offset, current.Offset + current.Length) :
                     (table, column.Name.Text, caret, caret);
+            }
+
+            bool HasDotAfterCurrent()
+            {
+                int index = current.Offset + current.Length;
+                while (index < sql.Length && char.IsWhiteSpace(sql[index])) index++;
+                if (index >= sql.Length || sql[index] != '.' || caret <= index) return false;
+                index++;
+                while (index < sql.Length && char.IsWhiteSpace(sql[index])) index++;
+                while (index < sql.Length && IsIdentifierPart(sql[index])) index++;
+                return caret <= index;
             }
         }
 
@@ -788,6 +831,7 @@ internal static class DataverseSqlCompiler
         internal SqlSelect Parse()
         {
             Expect("SELECT");
+            bool distinct = Take("DISTINCT");
             int? limit = null;
             if (Take("TOP"))
             {
@@ -854,7 +898,7 @@ internal static class DataverseSqlCompiler
                 throw Error("This SQL clause is outside the supported SELECT subset.");
             return new(table, alias, limit, columns, predicates ?? (IReadOnlyList<SqlPredicate>)Array.Empty<SqlPredicate>(),
                 sort ?? (IReadOnlyList<SqlSort>)Array.Empty<SqlSort>(), joins?.ToArray() ?? [], groups, filter, having,
-                existences?.ToArray() ?? []);
+                existences?.ToArray() ?? [], distinct);
         }
 
         private SqlProjection ReadProjection()
@@ -1175,17 +1219,18 @@ internal static class DataverseSqlCompiler
             if (operation is null)
                 throw Error("Expected =, <>, !=, >, >=, <, <=, [NOT] BETWEEN, [NOT] IN, [NOT] LIKE, IS NULL, or IS NOT NULL.");
             Advance();
-            if (current.Kind is Kind.Word or Kind.Identifier)
-            {
-                var savedToken = current;
-                var savedCursor = cursor;
-                var qualifier = ReadName();
-                if (Take("."))
-                    return new(column, operation, ColumnOperand: new(ReadName(), qualifier));
-                current = savedToken;
-                cursor = savedCursor;
-            }
+            if (current.Kind == Kind.Identifier || current.Kind == Kind.Word && !IsKeyword(CurrentText) && !Is("NULL"))
+                return new(column, operation, ColumnOperand: ReadColumn());
             return new(column, operation, ReadOperand());
+        }
+
+        private bool IsComparison(Token token)
+        {
+            if (token.Kind != Kind.Symbol) return false;
+            var text = sql.AsSpan(token.Offset, token.Length);
+            return text.SequenceEqual("=".AsSpan()) || text.SequenceEqual("<>".AsSpan()) || text.SequenceEqual("!=".AsSpan()) ||
+                text.SequenceEqual(">".AsSpan()) || text.SequenceEqual(">=".AsSpan()) ||
+                text.SequenceEqual("<".AsSpan()) || text.SequenceEqual("<=".AsSpan());
         }
 
         private string? ComparisonOperator() => current.Kind == Kind.Symbol ? CurrentText switch

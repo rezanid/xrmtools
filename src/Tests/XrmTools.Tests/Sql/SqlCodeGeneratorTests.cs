@@ -17,6 +17,27 @@ using Xunit;
 
 public sealed class SqlCodeGeneratorTests
 {
+    [Fact]
+    public void GeneratedMethodPreservesColumnComparison()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="fullname" />
+            <filter><condition attribute="createdon" operator="le" valueof="modifiedon" /></filter>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        var condition = Assert.Single(request.Descendants("condition"));
+        Assert.Equal("modifiedon", (string)condition.Attribute("valueof"));
+        Assert.Null(condition.Attribute("value"));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -361,6 +382,67 @@ public sealed class SqlCodeGeneratorTests
             Assert.Equal("2", (string)second.Attribute("page"));
             Assert.Equal("<cookie page='1' />", (string)second.Attribute("paging-cookie"));
             Assert.True(XNode.DeepEquals(XElement.Parse(plan.FetchXml).Element("entity"), second.Element("entity")));
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public void GeneratedCodeHasConsistentIndentation(bool hasNamespace, bool limited, bool hasParameters)
+    {
+        var fetch = "<fetch" + (limited ? " top=\"1\"" : "") +
+            "><entity name=\"account\"><attribute name=\"name\" />" +
+            (hasParameters ? "<filter><condition attribute=\"name\" operator=\"eq\" value=\"\" /></filter>" : "") +
+            "</entity></fetch>";
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, limited ? 1 : (int?)null),
+            hasParameters ? [new("name", "String", [0])] : []);
+        var code = SqlCodeGenerator.Render(plan, "Query1", hasNamespace ? "Sample" : null);
+        var syntax = CSharpSyntaxTree.ParseText(code).GetRoot();
+        var sqlClass = syntax.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>().Single();
+        var method = sqlClass.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>().Single();
+        int classIndent = hasNamespace ? 4 : 0;
+        Assert.Equal(classIndent, Indentation(sqlClass.GetFirstToken().SpanStart));
+        Assert.Equal(classIndent + 4, Indentation(method.GetFirstToken().SpanStart));
+        Assert.All(method.Body.Statements, statement =>
+            Assert.Equal(classIndent + 8, Indentation(statement.GetFirstToken().SpanStart)));
+        Compile(code);
+
+        int Indentation(int offset)
+        {
+            int lineStart = code.LastIndexOf('\n', offset - 1) + 1;
+            return offset - lineStart;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedDistinctMethodPreservesDistinctPaging(bool nullableEnabled)
+    {
+        const string fetch = """
+            <fetch distinct="true" useraworderby="true"><entity name="account"><attribute name="name" />
+            <link-entity name="contact" from="parentcustomerid" to="accountid" link-type="inner" alias="c">
+            <attribute name="fullname" alias="fullname" /></link-entity>
+            <order attribute="name" descending="false" /><order attribute="fullname" descending="false" entityname="c" />
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, null), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Distinct", "Sample"), nullableEnabled);
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        var method = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryDistinct");
+        Assert.Equal(2, ((IEnumerable)method.Invoke(null, new[] { service })).Cast<object>().Count());
+        var requests = (List<string>)serviceType.GetField("Requests").GetValue(service);
+        Assert.Equal(2, requests.Count);
+        foreach (var request in requests)
+        {
+            var xml = XElement.Parse(request);
+            Assert.Equal("true", (string)xml.Attribute("distinct"));
+            Assert.Equal(new[] { "name", "fullname" }, xml.Descendants("attribute").Select(attribute => (string)attribute.Attribute("name")));
+            Assert.Equal(new[] { "name", "fullname" }, xml.Descendants("order").Select(order => (string)order.Attribute("attribute")));
         }
     }
 

@@ -17,7 +17,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     ODataMetadataCache<ODataEnvironment, DataverseTableSuggestion[]> tables,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), ExplorerTableMetadata> details,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string Type), DataverseChoiceOptions>? choices,
-    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors)
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, int?>>? stringLengths)
 {
     private readonly Dictionary<string, Document> documents = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,7 +34,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>> loadTables,
         Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>> loadDetails, CancellationToken token,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
-        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null)
+        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
+        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var formatter = new LspFormatter
@@ -53,7 +55,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         var server = new SqlLanguageServer(rpc, new(loadTables, lifetime.Token),
             new((key, ct) => loadDetails(key.Environment, key.Table, ct), lifetime.Token, capacity: 128),
             loadChoices is null ? null : new((key, ct) => loadChoices(key.Environment, key.Column, key.Type, ct), lifetime.Token, capacity: 128),
-            loadDateBehaviors is null ? null : new((key, ct) => loadDateBehaviors(key.Environment, key.Table, ct), lifetime.Token, capacity: 128));
+            loadDateBehaviors is null ? null : new((key, ct) => loadDateBehaviors(key.Environment, key.Table, ct), lifetime.Token, capacity: 128),
+            loadStringLengths is null ? null : new((key, ct) => loadStringLengths(key.Environment, key.Table, ct), lifetime.Token, capacity: 128));
         rpc.AddLocalRpcTarget(server);
         rpc.StartListening();
         try
@@ -384,7 +387,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         }
         try
         {
-            await SqlQueryService.ValidateAsync(query, metadata, dateBehaviors is null ? null : LoadDatesAsync, CancellationToken.None);
+            await SqlQueryService.ValidateAsync(query, metadata, dateBehaviors is null ? null : LoadDatesAsync, CancellationToken.None,
+                stringLengths is null ? null : LoadLengthsAsync);
         }
         catch (DataverseSqlException error)
         {
@@ -402,6 +406,18 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                 snapshot = dateBehaviors.GetOrLoad(key);
             }
             return snapshot.Value ?? new Dictionary<string, string?>();
+        }
+
+        async Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string table, CancellationToken _)
+        {
+            var key = (selected, table);
+            var snapshot = stringLengths!.GetOrLoad(key);
+            if (snapshot.Value is null && snapshot.Pending is { } load)
+            {
+                await load;
+                snapshot = stringLengths.GetOrLoad(key);
+            }
+            return snapshot.Value ?? new Dictionary<string, int?>();
         }
     }
 

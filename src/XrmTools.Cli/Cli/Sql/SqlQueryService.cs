@@ -74,13 +74,14 @@ internal static class SqlQueryService
     internal static async Task<SqlPreparedQuery> PrepareAsync(string source, SqlSelect query,
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
         IReadOnlyDictionary<string, string>? parameters = null,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null)
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
         token.ThrowIfCancellationRequested();
         DataverseSqlCompiler.ValidateQualifiers(query);
         var values = CheckParameters(query, parameters);
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
-        var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, loadDateBehaviors, token);
+        var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, loadDateBehaviors, loadStringLengths, token);
         query = bound;
         var (plannedQuery, root) = PlanRead(query, metadata);
         query = plannedQuery;
@@ -90,6 +91,7 @@ internal static class SqlQueryService
         var delegated = new List<string> { "project" };
         if (query.Joins.Length != 0) delegated.Add("join");
         if (query.IsAggregate) delegated.Add("aggregate");
+        if (query.Distinct) delegated.Add("distinct");
         if (query.GroupBy is not null) delegated.Add("group");
         if (query.Predicates.Count != 0 || query.Existences.Count != 0) delegated.Add("filter");
         if (query.Sort.Count != 0) delegated.Add("order");
@@ -101,7 +103,7 @@ internal static class SqlQueryService
     private static (SqlSelect Query, ExplorerTableMetadata Root) PlanRead(
         SqlSelect query, ExplorerTableMetadata[] metadata)
     {
-        return query.Joins.Length == 1 && ReverseJoinForPaging(query, metadata[0], metadata[1]) is { } reversed
+        return !query.Distinct && query.Joins.Length == 1 && ReverseJoinForPaging(query, metadata[0], metadata[1]) is { } reversed
             ? (PlanOrder(reversed, [metadata[1], metadata[0]]), metadata[1])
             : (PlanOrder(query, metadata), metadata[0]);
     }
@@ -109,7 +111,7 @@ internal static class SqlQueryService
     private static SqlSelect? ReverseJoinForPaging(SqlSelect query, ExplorerTableMetadata root, ExplorerTableMetadata linked)
     {
         var join = query.Joins[0];
-        if (join.IsLeft || query.Limit.HasValue ||
+        if (join.IsLeft || query.Limit.HasValue || query.Predicates.Any(predicate => predicate.ColumnOperand is not null) ||
             query.Sort.Any(order => !query.IsLinked(order.Column)) ||
             root.PrimaryIdAttribute != join.ParentColumn.Text ||
             !IsLogicalName(linked.PrimaryIdAttribute) || !IsLogicalName(linked.EntitySetName) ||
@@ -131,11 +133,12 @@ internal static class SqlQueryService
 
     internal static async Task<SqlCodeGenerationPlan> PrepareCodeAsync(string source, SqlSelect query,
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null)
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
         DataverseSqlCompiler.ValidateQualifiers(query);
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
-        var (_, types, bound, having) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, token);
+        var (_, types, bound, having) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
         query = bound;
         // Generated helpers expose SDK Entity instances whose logical name and attributes depend on the FetchXML root.
         query = PlanOrder(query, metadata);
@@ -179,14 +182,30 @@ internal static class SqlQueryService
     }
 
     internal static async Task ValidateAsync(SqlSelect query, ExplorerTableMetadata[] metadata,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors, CancellationToken token)
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors, CancellationToken token,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
-        await BindColumnsAsync(query, metadata, null, loadDateBehaviors, token);
+        await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
         PlanRead(query, metadata);
     }
 
     private static SqlSelect PlanOrder(SqlSelect query, ExplorerTableMetadata[] metadata)
     {
+        if (query.Distinct)
+        {
+            var distinctSort = new List<SqlSort>(query.Sort);
+            foreach (var term in distinctSort)
+                if (!query.Columns.Any(column => SameColumn(column.Column, term.Column)))
+                    throw new DataverseSqlException("ORDER BY in a DISTINCT query must reference a SELECT column.", term.Column.Name.Offset);
+            if (!query.Limit.HasValue)
+                foreach (var projection in query.Columns)
+                    if (!distinctSort.Any(term => SameColumn(projection.Column, term.Column)))
+                        distinctSort.Add(new(projection.Column, false));
+            return query with { Sort = distinctSort };
+
+            bool SameColumn(SqlColumn left, SqlColumn right) =>
+                query.SourceIndex(left.Qualifier) == query.SourceIndex(right.Qualifier) && left.Name.Text == right.Name.Text;
+        }
         if (query.IsAggregate)
         {
             var aggregateOrder = new List<SqlSort>(query.Sort.Count + (query.GroupBy?.Count ?? 0));
@@ -231,10 +250,11 @@ internal static class SqlQueryService
     }
 
     internal static async Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
-        CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null)
+        CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
-        await ValidateAsync(query, metadata, loadDateBehaviors, token);
+        await ValidateAsync(query, metadata, loadDateBehaviors, token, loadStringLengths);
     }
 
     private static async Task<ExplorerTableMetadata[]> LoadMetadataAsync(SqlSelect query,
@@ -293,12 +313,15 @@ internal static class SqlQueryService
         SqlHavingPlan? Having)> BindColumnsAsync(
         SqlSelect query, ExplorerTableMetadata[] metadata,
         IReadOnlyDictionary<string, string>? values,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors, CancellationToken token)
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths, CancellationToken token)
     {
         var columns = Array.ConvertAll(metadata, IndexColumns);
         var dates = loadDateBehaviors is null ? null : await SqlDateFilters.LoadBehaviorsAsync(query, columns, loadDateBehaviors, token);
         token.ThrowIfCancellationRequested();
         var aggregate = query.IsAggregate;
+        if (query.Distinct && aggregate)
+            throw new DataverseSqlException("SELECT DISTINCT does not support GROUP BY or aggregate projections.", query.Table.Offset);
         if (aggregate && (query.Joins.Length != 0 || query.Limit.HasValue))
             throw new DataverseSqlException("Aggregate queries currently support one table and no TOP.", query.Table.Offset);
         if (aggregate && query.Existences.Count != 0)
@@ -329,6 +352,7 @@ internal static class SqlQueryService
 
         var output = new SqlOutputColumn[query.Columns.Count];
         var projected = new HashSet<string>(StringComparer.Ordinal);
+        var lengthsByTable = new Dictionary<string, IReadOnlyDictionary<string, int?>>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < output.Length; i++)
         {
             var projection = query.Columns[i];
@@ -344,6 +368,22 @@ internal static class SqlQueryService
             }
             var column = FindColumn(projection.Column);
             var type = GetType(column);
+            if (query.Distinct && type == "Memo")
+                throw new DataverseSqlException("SELECT DISTINCT does not support Memo columns.", projection.Column.Name.Offset);
+            if (query.Distinct && type == "String")
+            {
+                string table = query.SourceAt(query.SourceIndex(projection.Column.Qualifier)).Table.Text;
+                if (!lengthsByTable.TryGetValue(table, out var lengths))
+                {
+                    if (loadStringLengths is null)
+                        throw new DataverseSqlException($"String length metadata is unavailable for '{projection.Column.Name.Text}'.", projection.Column.Name.Offset);
+                    lengthsByTable.Add(table, lengths = await loadStringLengths(table, token));
+                }
+                if (!lengths.TryGetValue(projection.Column.Name.Text, out var length) || length is null or <= 0)
+                    throw new DataverseSqlException($"String length metadata is unavailable for '{projection.Column.Name.Text}'.", projection.Column.Name.Offset);
+                if (length > 2000)
+                    throw new DataverseSqlException($"SELECT DISTINCT cannot safely return '{projection.Column.Name.Text}' because its maximum length exceeds 2000 characters.", projection.Column.Name.Offset);
+            }
             if (projection.Aggregate is SqlAggregateKind.CountColumn or SqlAggregateKind.CountDistinct)
             {
                 output[i] = new(name.Text, "Integer");
@@ -381,6 +421,24 @@ internal static class SqlQueryService
         {
             var predicate = query.Predicates[i];
             var type = GetType(FindColumn(predicate.Column));
+            if (predicate.ColumnOperand is { } other)
+            {
+                var leftSource = query.SourceIndex(predicate.Column.Qualifier);
+                var rightSource = ResolveRightColumn(other);
+                if (rightSource != leftSource)
+                    throw new DataverseSqlException("Column-to-column comparisons across table scopes are not supported; both columns must belong to the same table.",
+                        other.Name.Offset);
+                if (leftSource != 0)
+                    throw new DataverseSqlException("Column-to-column comparisons are currently supported only for the FROM table.",
+                        other.Name.Offset);
+                var rightType = GetType(columns[rightSource][other.Name.Text]);
+                if (type != rightType)
+                    throw new DataverseSqlException(
+                        $"Column-to-column comparisons require matching column types. '{predicate.Column.Name.Text}' is {type}, but '{other.Name.Text}' is {rightType}.",
+                        other.Name.Offset);
+                if (type == "Memo" || !CanReturn(type))
+                    throw new DataverseSqlException($"Column-to-column comparisons are not supported for {type} columns.", other.Name.Offset);
+            }
             bound = BindPredicate(predicate, i, type, query.SourceAt(query.SourceIndex(predicate.Column.Qualifier)).Table.Text, bound);
         }
         SqlExists[]? boundExistences = null;
@@ -528,6 +586,26 @@ internal static class SqlQueryService
             if (columns[source].TryGetValue(name.Name.Text, out var column)) return column;
             var table = query.SourceAt(source).Table.Text;
             throw new DataverseSqlException($"Unknown column '{name.Name.Text}' on '{table}'.", name.Name.Offset);
+        }
+
+        int ResolveRightColumn(SqlColumn name)
+        {
+            if (name.Qualifier is { } qualifier)
+            {
+                var source = query.SourceIndex(qualifier);
+                if (!columns[source].ContainsKey(name.Name.Text))
+                    throw new DataverseSqlException($"Unknown right-hand column '{name.Name.Text}' on '{query.SourceAt(source).Table.Text}'.",
+                        name.Name.Offset);
+                return source;
+            }
+            var matches = Enumerable.Range(0, query.Joins.Length + 1)
+                .Where(index => columns[index].ContainsKey(name.Name.Text)).ToArray();
+            if (matches.Length > 1)
+                throw new DataverseSqlException($"Ambiguous right-hand column '{name.Name.Text}'. Qualify it with the table alias.",
+                    name.Name.Offset);
+            if (matches.Length == 0)
+                throw new DataverseSqlException($"Unknown right-hand column '{name.Name.Text}'.", name.Name.Offset);
+            return matches[0];
         }
     }
 

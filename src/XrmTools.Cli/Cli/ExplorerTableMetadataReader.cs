@@ -194,6 +194,19 @@ internal static class ExplorerTableMetadataReader
         return behaviors;
     }
 
+    internal static async Task<IReadOnlyDictionary<string, int?>> ReadStringLengthsAsync(
+        BackendConnections connections, EnvironmentProfile profile, string table, CancellationToken token)
+    {
+        ValidateLogicalName(table);
+        var attributes = await ListPagesAsync(connections, profile,
+            $"EntityDefinitions(LogicalName='{table}')/Attributes/Microsoft.Dynamics.CRM.StringAttributeMetadata?$select=LogicalName,MaxLength",
+            $"string metadata for '{table}'", DataverseMetadataJson.Default.PageOfStringAttribute, token);
+        var lengths = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var attribute in attributes)
+            if (attribute.LogicalName is { } name) lengths[name] = attribute.MaxLength;
+        return lengths;
+    }
+
     private static ExplorerRelation ToRelation(Relationship relation, ExplorerRelationKind kind) =>
         new(kind, relation.SchemaName, relation.ReferencedEntity, relation.ReferencedAttribute,
             relation.ReferencingEntity, relation.ReferencingAttribute, null,
@@ -228,6 +241,7 @@ internal static class ExplorerTableMetadataReader
         DateTime? ModifiedOn, string? AttributeOf);
     internal sealed record TypeName(string? Value);
     internal sealed record DateAttribute(string? LogicalName, TypeName? DateTimeBehavior);
+    internal sealed record StringAttribute(string? LogicalName, int? MaxLength);
     internal sealed record Label(LocalizedLabel? UserLocalizedLabel, LocalizedLabel[]? LocalizedLabels);
     internal sealed record LocalizedLabel(string? Label);
     internal sealed record Relationship(string? SchemaName, string? ReferencedEntity, string? ReferencedAttribute,
@@ -242,6 +256,7 @@ internal static class ExplorerTableMetadataReader
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.TableMetadata))]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.DateAttribute>), TypeInfoPropertyName = "PageOfDateAttribute")]
+[JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.StringAttribute>), TypeInfoPropertyName = "PageOfStringAttribute")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.TableSummary>), TypeInfoPropertyName = "PageOfTableSummary")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.SolutionComponent>), TypeInfoPropertyName = "PageOfSolutionComponent")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerSolution>), TypeInfoPropertyName = "PageOfExplorerSolution")]

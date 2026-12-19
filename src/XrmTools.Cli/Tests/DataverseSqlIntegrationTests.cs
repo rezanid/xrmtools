@@ -13,6 +13,150 @@ using XrmTools.Sql;
 
 public sealed class DataverseSqlIntegrationTests
 {
+    private const string ContactComparisonSql = """
+        SELECT TOP (25) c.fullname, c.createdon, c.modifiedon
+        FROM contact AS c
+        WHERE c.createdon <= c.modifiedon AND c.statecode = 0
+        ORDER BY c.createdon
+        """;
+    private const string ContactComparisonMetadata = """
+        {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+          {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+          {"LogicalName":"fullname","AttributeType":"String"},
+          {"LogicalName":"createdon","AttributeType":"DateTime"},
+          {"LogicalName":"modifiedon","AttributeType":"DateTime"},
+          {"LogicalName":"statecode","AttributeType":"State"}]}
+        """;
+
+    [Fact]
+    public Task ContactColumnComparisonFlowsThroughCliAndExecution() =>
+        WithCliAsync(ContactComparisonSql, request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal))
+                return Json(ContactComparisonMetadata);
+            Assert.EndsWith("/contacts", request.RequestUri.AbsolutePath);
+            var fetch = XElement.Parse(WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..]));
+            var condition = fetch.Descendants("condition").First();
+            Assert.Equal("createdon", (string?)condition.Attribute("attribute"));
+            Assert.Equal("le", (string?)condition.Attribute("operator"));
+            Assert.Equal("modifiedon", (string?)condition.Attribute("valueof"));
+            return Json("""{"value":[{"fullname":"Test Contact"}]}""");
+        }, async run =>
+        {
+            var validation = await run("validate", []);
+            Assert.True(validation.Code == 0, validation.Error);
+            var explain = await run("explain", []);
+            Assert.True(explain.Code == 0, explain.Error);
+            var translation = await run("translate", ["--to", "fetchxml"]);
+            Assert.True(translation.Code == 0, translation.Error);
+            var condition = XElement.Parse(translation.Output).Descendants("condition").First();
+            Assert.Equal("modifiedon", (string?)condition.Attribute("valueof"));
+            var execution = await run("execute", []);
+            Assert.True(execution.Code == 0, execution.Error);
+            using var rows = JsonDocument.Parse(execution.Output);
+            Assert.Equal("Test Contact", rows.RootElement[0].GetProperty("fullname").GetString());
+        });
+
+    [Theory]
+    [InlineData("createdon > fullname", "matching column types")]
+    [InlineData("createdon > missingcolumn", "Unknown right-hand column")]
+    public Task ColumnComparisonRejectsInvalidMetadata(string predicate, string diagnostic) =>
+        WithCliAsync("SELECT fullname FROM contact WHERE " + predicate,
+            request => request.RequestUri!.AbsolutePath.Contains("EntityDefinitions", StringComparison.Ordinal)
+                ? Json(ContactComparisonMetadata) : throw new InvalidOperationException("Unexpected request."),
+            async run =>
+            {
+                var validation = await run("validate", []);
+                Assert.Equal(2, validation.Code);
+                Assert.Contains(diagnostic, validation.Error);
+            });
+
+    [Fact]
+    public async Task PluginPlanPreservesColumnComparison()
+    {
+        var query = DataverseSqlCompiler.Parse(ContactComparisonSql);
+        var plan = await SqlQueryService.PrepareCodeAsync(ContactComparisonSql, query,
+            (_, _) => Task.FromResult(new ExplorerTableMetadata(
+                [new("contactid", null, "Contact", "", "Uniqueidentifier", null, null, null, null),
+                 new("fullname", null, "Name", "", "String", null, null, null, null),
+                 new("createdon", null, "Created", "", "DateTime", null, null, null, null),
+                 new("modifiedon", null, "Modified", "", "DateTime", null, null, null, null),
+                 new("statecode", null, "State", "", "State", null, null, null, null)],
+                [], [], PrimaryIdAttribute: "contactid", EntitySetName: "contacts")),
+            TestContext.Current.CancellationToken);
+        var condition = XElement.Parse(plan.Translation.FetchXml).Descendants("condition").First();
+        Assert.Equal("modifiedon", (string?)condition.Attribute("valueof"));
+    }
+
+    [Fact]
+    public Task ColumnComparisonWithParameterKeepsOriginalRootAcrossJoin() =>
+        WithCliAsync("""
+            SELECT a.name, c.fullname FROM account AS a
+            JOIN contact AS c ON c.parentcustomerid = a.accountid
+            WHERE (a.actualrevenue > a.estimatedvalue AND a.name = @name) OR a.actualrevenue IS NULL
+            ORDER BY c.fullname
+            """, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("EntityDefinitions(LogicalName='account')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
+                      {"LogicalName":"accountid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"name","AttributeType":"String"},
+                      {"LogicalName":"actualrevenue","AttributeType":"Money"},
+                      {"LogicalName":"estimatedvalue","AttributeType":"Money"}]}
+                    """);
+            if (path.Contains("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"parentcustomerid","AttributeType":"Lookup"},
+                      {"LogicalName":"fullname","AttributeType":"String"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                                                "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                    """);
+            throw new InvalidOperationException("Translation must not fetch rows.");
+        }, async run =>
+        {
+            var result = await run("translate", ["--to", "fetchxml", "--param", "name=Fabrikam"]);
+            Assert.True(result.Code == 0, result.Error);
+            var fetch = XElement.Parse(result.Output);
+            Assert.Equal("account", (string?)fetch.Element("entity")!.Attribute("name"));
+            var conditions = fetch.Descendants("condition").ToArray();
+            Assert.Equal("estimatedvalue", (string?)conditions[0].Attribute("valueof"));
+            Assert.Equal("Fabrikam", (string?)conditions[1].Attribute("value"));
+            Assert.Equal("null", (string?)conditions[2].Attribute("operator"));
+        });
+
+    [Theory]
+    [InlineData("a.statecode = c.statecode", "across table scopes")]
+    [InlineData("a.statecode = statecode", "Ambiguous right-hand column")]
+    [InlineData("c.statecode = c.statecode", "only for the FROM table")]
+    public Task ColumnComparisonRejectsUnsupportedJoinScopes(string predicate, string diagnostic) =>
+        WithCliAsync("SELECT a.name, c.fullname FROM account AS a " +
+            "JOIN contact AS c ON c.parentcustomerid = a.accountid WHERE " + predicate, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("EntityDefinitions(LogicalName='account')", StringComparison.Ordinal))
+                return Json(MetadataJson);
+            if (path.Contains("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"parentcustomerid","AttributeType":"Lookup"},
+                      {"LogicalName":"fullname","AttributeType":"String"},
+                      {"LogicalName":"statecode","AttributeType":"State"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                                                "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                    """);
+            throw new InvalidOperationException("Validation must not fetch rows.");
+        }, async run =>
+        {
+            var validation = await run("validate", []);
+            Assert.Equal(2, validation.Code);
+            Assert.Contains(diagnostic, validation.Error);
+        });
+
     private const string DateColumns = """
         {"EntitySetName":"accounts","Attributes":[
           {"LogicalName":"name","AttributeType":"String"},
@@ -161,6 +305,58 @@ public sealed class DataverseSqlIntegrationTests
                 var diagnostics = notification.GetProperty("diagnostics");
                 if (diagnostics.GetArrayLength() == 0) continue;
                 Assert.Contains("explicit offset", Assert.Single(diagnostics.EnumerateArray()).GetProperty("message").GetString());
+                return;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LanguageServerChecksAndCachesDistinctStringLengths()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var notifications = Channel.CreateUnbounded<JsonElement>();
+        var (clientStream, serverStream) = FullDuplexStream.CreatePair();
+        using var clientTransport = clientStream;
+        using var serverTransport = serverStream;
+        int loads = 0;
+        var server = SqlLanguageServer.RunAsync(serverStream, serverStream, (_, _) => Task.FromResult(Array.Empty<DataverseTableSuggestion>()),
+            (_, _, _) => Task.FromResult(new ExplorerTableMetadata([new("name", null, "Name", "", "String", null, null, null, null)], [], [])),
+            token, loadStringLengths: (_, table, _) =>
+            {
+                Assert.Equal("account", table);
+                Interlocked.Increment(ref loads);
+                return Task.FromResult<IReadOnlyDictionary<string, int?>>(new Dictionary<string, int?> { ["name"] = 4000 });
+            });
+        using var formatter = new SystemTextJsonFormatter();
+        using var client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
+        client.AddLocalRpcTarget(new DiagnosticsReceiver(notifications.Writer));
+        client.StartListening();
+        await client.InvokeWithParameterObjectAsync<JsonElement>("initialize", new { }, token);
+        await client.NotifyWithParameterObjectAsync("xrmtools/sql/setEnvironment",
+            new { name = "test", organizationUrl = "https://test.crm.dynamics.com/" });
+        const string uri = "file:///distinct.xsql";
+        const string sql = "SELECT DISTINCT name FROM account";
+        await client.NotifyWithParameterObjectAsync("textDocument/didOpen", new { textDocument = new { uri, version = 1, text = sql } });
+        await ExpectDiagnosticAsync(1);
+        await client.NotifyWithParameterObjectAsync("textDocument/didChange",
+            new { textDocument = new { uri, version = 2 }, contentChanges = new[] { new { text = sql + " ORDER BY name" } } });
+        await ExpectDiagnosticAsync(2);
+        Assert.Equal(1, Volatile.Read(ref loads));
+        await client.InvokeWithCancellationAsync("shutdown", [], token);
+        await client.NotifyAsync("exit");
+        await server.WaitAsync(token);
+
+        async Task ExpectDiagnosticAsync(int version)
+        {
+            while (true)
+            {
+                var notification = await notifications.Reader.ReadAsync(token);
+                if (!notification.TryGetProperty("version", out var current) || current.GetInt32() != version) continue;
+                var diagnostics = notification.GetProperty("diagnostics");
+                if (diagnostics.GetArrayLength() == 0) continue;
+                Assert.Contains("exceeds 2000", Assert.Single(diagnostics.EnumerateArray()).GetProperty("message").GetString());
                 return;
             }
         }
@@ -917,6 +1113,176 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(["first", "second"], rows.RootElement.EnumerateArray().Select(row => row.GetProperty("name").GetString()));
             Assert.Equal(["1", "2"], pages);
         });
+    }
+
+    [Theory]
+    [InlineData("JOIN")]
+    [InlineData("LEFT JOIN")]
+    public Task DistinctJoinUsesOnlyProjectedColumnsForPaging(string join)
+    {
+        var sql = $"""
+            SELECT DISTINCT a.name, c.fullname AS contact_name
+            FROM account AS a {join} contact AS c ON c.parentcustomerid = a.accountid
+            ORDER BY c.fullname DESC
+            """;
+        int pages = 0;
+        return WithCliAsync(sql, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/Attributes/Microsoft.Dynamics.CRM.StringAttributeMetadata", StringComparison.Ordinal))
+                return Json(path.Contains("'account'") ? """{"value":[{"LogicalName":"name","MaxLength":2000}]}"""
+                    : """{"value":[{"LogicalName":"fullname","MaxLength":100}]}""");
+            if (path.Contains("EntityDefinitions(LogicalName='account')")) return Json(MetadataJson);
+            if (path.Contains("EntityDefinitions(LogicalName='contact')")) return Json("""
+                {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid",
+                 "Attributes":[{"LogicalName":"fullname","AttributeType":"String"}],
+                 "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                   "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                """);
+            Assert.EndsWith("/accounts", path);
+            var fetch = XElement.Parse(WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..]));
+            AssertPlan(fetch);
+            Assert.Equal((++pages).ToString(), (string?)fetch.Attribute("page"));
+            return pages == 1
+                ? Json("""{"value":[{"name":"Fabrikam","contact_name":"Alice"}],"@Microsoft.Dynamics.CRM.morerecords":true}""")
+                : Json("""{"value":[{"name":"Contoso","contact_name":null}],"@Microsoft.Dynamics.CRM.morerecords":false}""");
+        }, async run =>
+        {
+            var validation = await run("validate", []);
+            Assert.True(validation.Code == 0, validation.Error);
+            var translation = await run("translate", ["--to", "fetchxml"]);
+            Assert.True(translation.Code == 0, translation.Error);
+            AssertPlan(XElement.Parse(translation.Output));
+            var explanation = await run("explain", []);
+            Assert.True(explanation.Code == 0, explanation.Error);
+            Assert.Contains("distinct", explanation.Output);
+            Assert.Equal(0, pages);
+            var result = await run("execute", []);
+            Assert.True(result.Code == 0, result.Error);
+            using var rows = JsonDocument.Parse(result.Output);
+            Assert.Equal(2, rows.RootElement.GetArrayLength());
+            Assert.Equal("Alice", rows.RootElement[0].GetProperty("contact_name").GetString());
+            Assert.Equal(JsonValueKind.Null, rows.RootElement[1].GetProperty("contact_name").ValueKind);
+            Assert.Equal(2, pages);
+        });
+
+        void AssertPlan(XElement fetch)
+        {
+            Assert.Equal("true", (string?)fetch.Attribute("distinct"));
+            Assert.Equal(new string?[] { "fullname", "name" }, (IEnumerable<string?>)Attributes(fetch, "order", "attribute"));
+            Assert.Equal(new string?[] { "true", "false" }, (IEnumerable<string?>)Attributes(fetch, "order", "descending"));
+            Assert.Equal(new string?[] { "name", "fullname" }, (IEnumerable<string?>)Attributes(fetch, "attribute", "name"));
+            Assert.Equal("account", (string?)fetch.Element("entity")!.Attribute("name"));
+        }
+    }
+
+    [Theory]
+    [InlineData(2001, "exceeds 2000")]
+    [InlineData(null, "length metadata is unavailable")]
+    public Task DistinctRejectsLongOrUnknownStringLengthsBeforeReadingRows(int? maxLength, string diagnostic) =>
+        WithCliAsync("SELECT DISTINCT name FROM account", request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/Attributes/Microsoft.Dynamics.CRM.StringAttributeMetadata", StringComparison.Ordinal))
+                return Json(JsonSerializer.Serialize(new { value = new[] { new { LogicalName = "name", MaxLength = maxLength } } }));
+            if (path.Contains("EntityDefinitions")) return Json(MetadataJson);
+            throw new InvalidOperationException("The query must fail before reading rows.");
+        }, async run =>
+        {
+            var result = await run("execute", []);
+            Assert.Equal(2, result.Code);
+            Assert.Contains(diagnostic, result.Error);
+        });
+
+    [Fact]
+    public Task DistinctJoinCanProjectOnlyTheRootColumn() =>
+        WithCliAsync("SELECT DISTINCT a.name FROM account AS a JOIN contact AS c ON c.parentcustomerid = a.accountid", request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/Attributes/Microsoft.Dynamics.CRM.StringAttributeMetadata", StringComparison.Ordinal))
+                return Json("""{"value":[{"LogicalName":"name","MaxLength":100}]}""");
+            if (path.Contains("EntityDefinitions(LogicalName='account')")) return Json(MetadataJson);
+            if (path.Contains("EntityDefinitions(LogicalName='contact')")) return Json("""
+                {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[],
+                 "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                   "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                """);
+            throw new InvalidOperationException("Translation must not read rows.");
+        }, async run =>
+        {
+            var result = await run("translate", ["--to", "fetchxml"]);
+            Assert.True(result.Code == 0, result.Error);
+            var fetch = XElement.Parse(result.Output);
+            Assert.Equal("true", (string?)fetch.Attribute("distinct"));
+            Assert.Equal("name", (string?)Assert.Single(fetch.Descendants("attribute")).Attribute("name"));
+            Assert.Equal("name", (string?)Assert.Single(fetch.Descendants("order")).Attribute("attribute"));
+            Assert.Empty(Assert.Single(fetch.Descendants("link-entity")).Elements("attribute"));
+        });
+
+    [Fact]
+    public Task DistinctRejectsMemoBeforeReadingRows() =>
+        WithCliAsync("SELECT DISTINCT description FROM account", request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("EntityDefinitions")) return Json("""
+                {"EntitySetName":"accounts","Attributes":[{"LogicalName":"description","AttributeType":"Memo"}]}
+                """);
+            throw new InvalidOperationException("The query must fail before reading rows.");
+        }, async run =>
+        {
+            var result = await run("execute", []);
+            Assert.Equal(2, result.Code);
+            Assert.Contains("does not support Memo", result.Error);
+        });
+
+    [Theory]
+    [InlineData("SELECT DISTINCT statecode FROM account ORDER BY revenue", "must reference a SELECT column")]
+    [InlineData("SELECT DISTINCT COUNT(*) AS total FROM account", "does not support GROUP BY or aggregate")]
+    public Task DistinctRejectsUnsupportedShapesBeforeReadingRows(string sql, string diagnostic) =>
+        WithCliAsync(sql, request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("EntityDefinitions")) return Json(MetadataJson);
+            throw new InvalidOperationException("The query must fail before reading rows.");
+        }, async run =>
+        {
+            var result = await run("execute", []);
+            Assert.Equal(2, result.Code);
+            Assert.Contains(diagnostic, result.Error);
+        });
+
+    [Fact]
+    public Task DistinctTopPreservesExplicitPrimaryKeyWithoutAutomaticOrdering() =>
+        WithCliAsync("SELECT DISTINCT TOP 10 accountid, statecode FROM account", request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("EntityDefinitions")) return Json(MetadataJson);
+            throw new InvalidOperationException("Translation must not read rows.");
+        }, async run =>
+        {
+            var result = await run("translate", ["--to", "fetchxml"]);
+            Assert.True(result.Code == 0, result.Error);
+            var fetch = XElement.Parse(result.Output);
+            Assert.Equal("true", (string?)fetch.Attribute("distinct"));
+            Assert.Equal("10", (string?)fetch.Attribute("top"));
+            Assert.Equal(new string?[] { "accountid", "statecode" }, (IEnumerable<string?>)Attributes(fetch, "attribute", "name"));
+            Assert.Empty(fetch.Descendants("order"));
+        });
+
+    [Fact]
+    public async Task DistinctGeneratedPlanPreservesRootAndProjectedOrdering()
+    {
+        const string sql = """
+            SELECT DISTINCT c.fullname, t.subject
+            FROM contact AS c JOIN task AS t ON t.regardingobjectid = c.contactid
+            """;
+        var plan = await SqlQueryService.PrepareCodeAsync(sql, DataverseSqlCompiler.Parse(sql), LoadExistenceMetadata,
+            TestContext.Current.CancellationToken, loadStringLengths: (table, _) =>
+                Task.FromResult<IReadOnlyDictionary<string, int?>>(table == "contact"
+                    ? new Dictionary<string, int?> { ["fullname"] = 100 }
+                    : new Dictionary<string, int?> { ["subject"] = 200 }));
+        var fetch = XElement.Parse(plan.Translation.FetchXml);
+        Assert.Equal("contact", (string?)fetch.Element("entity")!.Attribute("name"));
+        Assert.Equal("true", (string?)fetch.Attribute("distinct"));
+        Assert.Equal(new string?[] { "fullname", "subject" }, (IEnumerable<string?>)Attributes(fetch, "order", "attribute"));
+        Assert.Equal(new string?[] { "fullname", "subject" }, (IEnumerable<string?>)Attributes(fetch, "attribute", "name"));
     }
 
     [Theory]

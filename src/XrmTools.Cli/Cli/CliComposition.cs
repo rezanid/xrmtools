@@ -69,6 +69,8 @@ internal sealed class CliComposition : IDisposable
             async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(connections.Value,
                 await FindProfileAsync(environment, token), column, metadataType, token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,
+                await FindProfileAsync(environment, token), table, token),
+            async (environment, table, token) => await ExplorerTableMetadataReader.ReadStringLengthsAsync(connections.Value,
                 await FindProfileAsync(environment, token), table, token));
 
         async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)

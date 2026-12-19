@@ -6,6 +6,34 @@ namespace XrmTools.Cli.Tests;
 
 public sealed class DataverseSqlCompilerTests
 {
+    [Theory]
+    [InlineData("=", "eq")]
+    [InlineData("<>", "ne")]
+    [InlineData("!=", "ne")]
+    [InlineData(">", "gt")]
+    [InlineData(">=", "ge")]
+    [InlineData("<", "lt")]
+    [InlineData("<=", "le")]
+    public void CompilesSameRowColumnComparisons(string sqlOperator, string fetchOperator)
+    {
+        var plan = DataverseSqlCompiler.Compile(
+            $"SELECT c.fullname FROM contact AS c WHERE c.createdon {sqlOperator} c.modifiedon");
+        var condition = XElement.Parse(plan.FetchXml).Descendants("condition").First();
+        Assert.Equal(fetchOperator, (string?)condition.Attribute("operator"));
+        Assert.Equal("modifiedon", (string?)condition.Attribute("valueof"));
+        Assert.Null(condition.Attribute("value"));
+    }
+
+    [Fact]
+    public void RecoversAndCompletesRightHandColumnWhileEditing()
+    {
+        const string prefix = "SELECT c.fullname FROM contact AS c WHERE c.createdon <= c.";
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix).Error);
+        Assert.Equal(("contact", prefix.Length, SqlAggregateKind.None),
+            DataverseSqlCompiler.FindColumnCompletion(prefix, prefix.Length));
+        Assert.Null(DataverseSqlCompiler.FindChoiceCompletion(prefix, prefix.Length));
+    }
+
     [Fact]
     public void CompilesAnAliasInANonAggregateProjection()
     {
@@ -280,7 +308,6 @@ public sealed class DataverseSqlCompilerTests
     [InlineData("SELECT COUNT(DISTINCT name, accountid) AS total FROM account", ",")]
     [InlineData("SELECT avg(revenue) FROM account", "FROM")]
     [InlineData("SELECT name FROM account; UPDATE account SET name = 'x'", "UPDATE")]
-    [InlineData("SELECT DISTINCT name FROM account", "DISTINCT")]
     [InlineData("SELECT name FROM account WHERE name = @", "@")]
     [InlineData("SELECT name FROM account WHERE name = NULL", "NULL")]
     [InlineData("SELECT name FROM account WHERE name IN ()", ")")]
@@ -295,6 +322,19 @@ public sealed class DataverseSqlCompilerTests
     {
         var error = Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Compile(sql));
         Assert.Equal(sql.IndexOf(token, StringComparison.Ordinal), error.Offset);
+    }
+
+    [Fact]
+    public void ParsesDistinctAndCompletesItsProjection()
+    {
+        const string sql = "SELECT DISTINCT TOP (5) name FROM account";
+        var query = DataverseSqlCompiler.Parse(sql);
+        Assert.True(query.Distinct);
+        Assert.Equal(5, query.Limit);
+        Assert.Equal("true", (string?)XElement.Parse(DataverseSqlCompiler.Emit(query, sql.Length).FetchXml).Attribute("distinct"));
+        const string completion = "SELECT DISTINCT na FROM account";
+        Assert.Equal(("account", "SELECT DISTINCT ".Length, SqlAggregateKind.None),
+            DataverseSqlCompiler.FindColumnCompletion(completion, "SELECT DISTINCT na".Length));
     }
 
     [Fact]

@@ -240,9 +240,11 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                         ExplorerTableMetadataReader.ReadAsync(connections, sqlProfile, name, ct, includeAttributeTypeName: true);
                     Task<IReadOnlyDictionary<string, string?>> LoadDatesAsync(string name, CancellationToken ct) =>
                         ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections, sqlProfile, name, ct);
+                    Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string name, CancellationToken ct) =>
+                        ExplorerTableMetadataReader.ReadStringLengthsAsync(connections, sqlProfile, name, ct);
                     if (request.SqlCodeGeneration)
-                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeAsync(sql, query, LoadAsync, token, LoadDatesAsync) };
-                    var plan = await SqlQueryService.PrepareAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync);
+                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeAsync(sql, query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync) };
+                    var plan = await SqlQueryService.PrepareAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync, LoadLengthsAsync);
                     if (request.SqlFormatFetchXml)
                     {
                         var xml = XrmTools.FetchXml.FetchXmlRun.Serialize(

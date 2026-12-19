@@ -244,7 +244,8 @@ internal sealed class SqlCodeGenerator : BaseCodeGeneratorWithSiteAsync
                 """);
         code.AppendLine("    }").AppendLine("}");
         if (hasNamespace) code.AppendLine("}");
-        return code.ToString();
+        return CSharpSyntaxTree.ParseText(code.ToString()).GetRoot()
+            .NormalizeWhitespace(indentation: "    ", eol: "\n").ToFullString() + "\n";
     }
 
     private static string RenderHavingExpression(SqlHavingPlan filter, List<SqlHavingPlan> predicates)
