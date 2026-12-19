@@ -284,8 +284,12 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         var catalog = context is { EntitySet: null, Filter: null, OrderBy: null, Operation: null }
             ? tableCatalog?.GetOrLoad(selected) : null;
         var state = await GetCompletionMetadataAsync(selected);
-        var tableTypes = catalog is { Loading: true, Value: null }
-            ? tableCatalog?.GetOrLoad(selected).Value : catalog?.Value;
+        if (catalog is { Value: null, Pending: { } pending })
+        {
+            await pending.WaitAsync(cancellationToken);
+            catalog = tableCatalog?.GetOrLoad(selected);
+        }
+        var tableTypes = catalog?.Value;
         var keys = context.Key.HasValue && context.EntitySet is { } set && state.Value?.GetKeyShape(set) is not null
             ? GetAlternateKeys(selected) : default;
         bool emptyFilter = context.Filter is { } filter && filter.Value.Slice(text).Trim().IsEmpty;

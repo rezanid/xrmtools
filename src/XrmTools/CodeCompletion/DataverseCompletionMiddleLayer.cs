@@ -34,6 +34,11 @@ internal sealed class DataverseCompletionMiddleLayer : ILanguageClientMiddleLaye
                 ["ImageId"] = new JObject { ["Guid"] = filter.Image.ImageId.Guid, ["Id"] = filter.Image.ImageId.Id },
                 ["AutomationName"] = category
             };
+
+            // Visual Studio adds its built-in filter from kind before the item manager runs.
+            // Table suggestions already have a Dataverse category and icon.
+            if (symbol is "table" or "standardTable" or "activityTable" or "elasticTable" or "virtualTable")
+                entry.Remove("kind");
         }
         return result;
     }

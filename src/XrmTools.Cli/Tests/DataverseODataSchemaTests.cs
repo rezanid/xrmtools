@@ -18,6 +18,26 @@ public sealed class DataverseODataSchemaTests
     }
 
     [Fact]
+    public async Task OmitsClassesFromEntitySetCompletion()
+    {
+        var schema = await ReadSchemaAsync("Classes", "Customers", "activityRecords", "elasticRecords", "virtualRecords");
+        var catalog = new Dictionary<string, DataverseTableSuggestion>(StringComparer.Ordinal)
+        {
+            ["Customers"] = new("customer", Type: "Standard", EntitySetName: "Customers"),
+            ["activityRecords"] = new("activityrecord", IsActivity: true, EntitySetName: "activityRecords"),
+            ["elasticRecords"] = new("elasticrecord", Type: "Elastic", EntitySetName: "elasticRecords"),
+            ["virtualRecords"] = new("virtualrecord", Type: "Virtual", EntitySetName: "virtualRecords")
+        };
+        var items = new ODataCompletionContext(default, null).GetItems(schema, "", 0, tableCatalog: catalog);
+
+        Assert.Equal("standardTable", Assert.Single(items.Where(item => item.Name == "Customers")).Symbol);
+        Assert.Equal("activityTable", Assert.Single(items.Where(item => item.Name == "activityRecords")).Symbol);
+        Assert.Equal("elasticTable", Assert.Single(items.Where(item => item.Name == "elasticRecords")).Symbol);
+        Assert.Equal("virtualTable", Assert.Single(items.Where(item => item.Name == "virtualRecords")).Symbol);
+        Assert.DoesNotContain(items, item => item.Name.Equals("Classes", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task RejectsDtd()
     {
         await using var stream = new MemoryStream(Encoding.UTF8.GetBytes("""<!DOCTYPE root [<!ENTITY x "x">]><root>&x;</root>"""));
@@ -47,8 +67,10 @@ public sealed class DataverseODataSchemaTests
         Assert.Equal(2, loads);
     }
 
-    internal static async Task<DataverseODataSchema> ReadSchemaAsync(string set)
+    internal static async Task<DataverseODataSchema> ReadSchemaAsync(string set, params string[] additionalSets)
     {
+        var extraEntitySets = string.Concat(additionalSets.Select(additionalSet =>
+            $"""<EntitySet Name="{additionalSet}" EntityType="mscrm.account" />"""));
         await using var stream = new MemoryStream(Encoding.UTF8.GetBytes($"""
             <edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
               <edmx:DataServices>
@@ -80,6 +102,7 @@ public sealed class DataverseODataSchemaTests
                   </Action>
                   <EntityContainer Name="Default">
                     <EntitySet Name="{set}" EntityType="mscrm.account" />
+                    {extraEntitySets}
                     <FunctionImport Name="WhoAmI" Function="mscrm.WhoAmI" />
                     <FunctionImport Name="GetBySize" Function="mscrm.GetBySize" />
                   </EntityContainer>

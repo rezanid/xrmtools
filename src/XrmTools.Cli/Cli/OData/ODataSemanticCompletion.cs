@@ -60,6 +60,7 @@ internal readonly record struct ODataCompletionContext(UrlSpan Replacement, stri
         var operations = ODataOperationCompletion.GetNames(schema, null, prefix, Replacement, method, HasArguments);
         foreach (var name in schema.EntitySets)
         {
+            if (name.Equals("Classes", StringComparison.OrdinalIgnoreCase)) continue;
             if (DataverseEditorMetadata.MatchesName(name, prefix))
             {
                 var table = tableCatalog?.GetValueOrDefault(name);
