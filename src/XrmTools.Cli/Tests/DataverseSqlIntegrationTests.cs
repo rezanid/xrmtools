@@ -13,6 +13,121 @@ using XrmTools.Sql;
 
 public sealed class DataverseSqlIntegrationTests
 {
+    [Fact]
+    public Task RelativeDatesFlowThroughCliAndExecution() =>
+        WithCliAsync("""
+            SELECT TOP (25) c.fullname FROM contact AS c
+            WHERE (TODAY(c.createdon) OR YESTERDAY(c.modifiedon))
+              AND LAST_X_DAYS(c.createdon, @days) AND c.statecode = 0
+            """, request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("EntityDefinitions", StringComparison.Ordinal))
+                return Json(ContactComparisonMetadata);
+            Assert.EndsWith("/contacts", request.RequestUri.AbsolutePath);
+            var fetch = XElement.Parse(WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..]));
+            AssertRelativeConditions(fetch);
+            return Json("""{"value":[{"fullname":"Test Contact"}]}""");
+        }, async run =>
+        {
+            var validation = await run("validate", []);
+            Assert.True(validation.Code == 0, validation.Error);
+            var explain = await run("explain", ["--param", "days=7"]);
+            Assert.True(explain.Code == 0, explain.Error);
+            Assert.Contains("FetchXmlQuery", explain.Output);
+            var translation = await run("translate", ["--to", "fetchxml", "--param", "days=7"]);
+            Assert.True(translation.Code == 0, translation.Error);
+            AssertRelativeConditions(XElement.Parse(translation.Output));
+            var execution = await run("execute", ["--param", "days=7"]);
+            Assert.True(execution.Code == 0, execution.Error);
+            using var rows = JsonDocument.Parse(execution.Output);
+            Assert.Equal("Test Contact", rows.RootElement[0].GetProperty("fullname").GetString());
+        });
+
+    private static void AssertRelativeConditions(XElement fetch)
+    {
+        var conditions = fetch.Descendants("condition").ToArray();
+        Assert.Equal(["today", "yesterday", "last-x-days", "eq"],
+            conditions.Select(c => (string?)c.Attribute("operator")));
+        Assert.Null(conditions[0].Attribute("value"));
+        Assert.Null(conditions[1].Attribute("value"));
+        Assert.Equal("7", (string?)conditions[2].Attribute("value"));
+        Assert.Equal("or", (string?)conditions[0].Parent!.Attribute("type"));
+        Assert.Same(conditions[0].Parent, conditions[1].Parent);
+    }
+
+    [Theory]
+    [InlineData("TODAY(fullname)", null, "require a DateTime column")]
+    [InlineData("LAST_X_DAYS(createdon, 1.5)", null, "signed 64-bit integer")]
+    [InlineData("LAST_X_DAYS(createdon, 9223372036854775808)", null, "signed 64-bit integer")]
+    [InlineData("NEXT_X_DAYS(createdon, @days)", "days=abc", "signed 64-bit integer")]
+    public Task RelativeDatesRejectInvalidTypesAndCounts(string predicate, string? parameter, string diagnostic) =>
+        WithCliAsync("SELECT fullname FROM contact WHERE " + predicate,
+            request => request.RequestUri!.AbsolutePath.Contains("EntityDefinitions", StringComparison.Ordinal)
+                ? Json(ContactComparisonMetadata) : throw new InvalidOperationException("Unexpected request."),
+            async run =>
+            {
+                var result = parameter is null
+                    ? await run("validate", [])
+                    : await run("translate", ["--to", "fetchxml", "--param", parameter]);
+                Assert.Equal(2, result.Code);
+                Assert.Contains(diagnostic, result.Error);
+            });
+
+    [Fact]
+    public async Task RelativeDatePluginPlanSupportsExistsChildAndRuntimeCount()
+    {
+        const string sql = """
+            SELECT c.fullname FROM contact AS c
+            WHERE EXISTS (SELECT 1 FROM task AS t
+              WHERE t.regardingobjectid = c.contactid
+                AND (NEXT_X_DAYS(t.scheduledstart, @days) OR TODAY(t.scheduledstart)))
+            """;
+        var plan = await SqlQueryService.PrepareCodeAsync(sql, DataverseSqlCompiler.Parse(sql),
+            LoadExistenceMetadata, TestContext.Current.CancellationToken);
+        var link = Assert.Single(XElement.Parse(plan.Translation.FetchXml).Descendants("link-entity"));
+        var conditions = link.Descendants("condition").ToArray();
+        Assert.Equal(["next-x-days", "today"], conditions.Select(c => (string?)c.Attribute("operator")));
+        Assert.Null(conditions[1].Attribute("value"));
+        var parameter = Assert.Single(plan.Parameters);
+        Assert.Equal("days", parameter.Name);
+        Assert.Equal("BigInt", parameter.Type);
+    }
+
+    [Fact]
+    public Task RelativeDateOnLeftJoinedColumnStaysInOuterFilter() =>
+        WithCliAsync("""
+            SELECT a.name, c.fullname FROM account AS a
+            LEFT JOIN contact AS c ON c.parentcustomerid = a.accountid
+            WHERE TODAY(c.createdon) OR c.contactid IS NULL
+            """, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("EntityDefinitions(LogicalName='account')", StringComparison.Ordinal))
+                return Json(MetadataJson);
+            if (path.Contains("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal))
+                return Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"parentcustomerid","AttributeType":"Lookup"},
+                      {"LogicalName":"fullname","AttributeType":"String"},
+                      {"LogicalName":"createdon","AttributeType":"DateTime"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                                                "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                    """);
+            throw new InvalidOperationException("Translation must not fetch rows.");
+        }, async run =>
+        {
+            var result = await run("translate", ["--to", "fetchxml"]);
+            Assert.True(result.Code == 0, result.Error);
+            var entity = XElement.Parse(result.Output).Element("entity")!;
+            var filter = entity.Element("filter")!;
+            var condition = filter.Descendants("condition").First();
+            Assert.Equal("today", (string?)condition.Attribute("operator"));
+            Assert.Equal("c", (string?)condition.Attribute("entityname"));
+            Assert.Null(condition.Attribute("value"));
+            Assert.Null(entity.Element("link-entity")!.Element("filter"));
+        });
+
     private const string ContactComparisonSql = """
         SELECT TOP (25) c.fullname, c.createdon, c.modifiedon
         FROM contact AS c
@@ -2025,6 +2140,17 @@ public sealed class DataverseSqlIntegrationTests
         await ChangeAsync(6, "SELECT COUNT(DISTINCT a.na) AS unique_names FROM account AS a");
         var qualifiedDistinct = await CompleteAsync("SELECT COUNT(DISTINCT a.na".Length);
         Assert.Equal("name", Assert.Single(qualifiedDistinct.EnumerateArray()).GetProperty("label").GetString());
+
+        await ChangeAsync(7, "SELECT name FROM account AS a WHERE TODAY(a.)");
+        var dates = await CompleteAsync("SELECT name FROM account AS a WHERE TODAY(a.".Length);
+        Assert.Equal("createdon", Assert.Single(dates.EnumerateArray()).GetProperty("label").GetString());
+        await ChangeAsync(8, "SELECT name FROM account WHERE LA");
+        var names = await CompleteAsync("SELECT name FROM account WHERE LA".Length);
+        Assert.Contains(names.EnumerateArray(), item => item.GetProperty("label").GetString() == "LAST_X_DAYS");
+        await ChangeAsync(9, "SELECT name FROM account WHERE ");
+        var predicates = await CompleteAsync("SELECT name FROM account WHERE ".Length);
+        Assert.Contains(predicates.EnumerateArray(), item => item.GetProperty("label").GetString() == "TODAY");
+        Assert.Contains(predicates.EnumerateArray(), item => item.GetProperty("label").GetString() == "name");
         await client.InvokeWithCancellationAsync("shutdown", [], token);
         await client.NotifyAsync("exit");
         await server.WaitAsync(token);

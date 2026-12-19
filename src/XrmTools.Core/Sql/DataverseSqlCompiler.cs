@@ -54,6 +54,7 @@ internal readonly record struct SqlProjection(SqlColumn Column, SqlName? Alias, 
     internal SqlName OutputName => Alias ?? Column.Name;
 }
 internal readonly record struct SqlOperand(string? Text, bool IsString, int Offset, string? Parameter = null);
+internal enum SqlRelativeDate { None, Today, Yesterday, LastXDays, NextXDays }
 internal readonly record struct SqlHaving(SqlName Alias, string Operator, SqlOperand Operand = default, SqlHaving[]? Terms = null)
 {
     internal IEnumerable<SqlOperand> ParameterOperands()
@@ -67,7 +68,7 @@ internal readonly record struct SqlHaving(SqlName Alias, string Operator, SqlOpe
     }
 }
 internal readonly record struct SqlPredicate(SqlColumn Column, string Operator, SqlOperand Operand = default, SqlOperand[]? List = null,
-    bool IsRangeBound = false, SqlColumn? ColumnOperand = null)
+    bool IsRangeBound = false, SqlColumn? ColumnOperand = null, SqlRelativeDate RelativeDate = SqlRelativeDate.None)
 {
     internal int OperandCount => List?.Length ?? (Operand.Text is null && Operand.Parameter is null ? 0 : 1);
     internal SqlOperand GetOperand(int index) => List is null ? Operand : List[index];
@@ -139,7 +140,8 @@ internal static class DataverseSqlCompiler
     {
         "select", "top", "distinct", "from", "where", "order", "by", "asc", "desc", "and", "or",
         "not", "is", "null", "as", "join", "inner", "left", "right", "full", "outer", "cross", "on", "union", "group", "having", "in", "like", "between",
-        "exists", "insert", "update", "delete", "merge", "into", "exec", "execute", "offset", "fetch", "go"
+        "exists", "today", "yesterday", "last_x_days", "next_x_days",
+        "insert", "update", "delete", "merge", "into", "exec", "execute", "offset", "fetch", "go"
     };
 
     internal static SqlFetchXmlPlan Compile(string sql)
@@ -174,7 +176,7 @@ internal static class DataverseSqlCompiler
             {
                 var recovery = new Parser(sql);
                 var from = recovery.FindFrom();
-                return recovery.IsIncompleteColumnOperand(error.Offset)
+                return recovery.IsIncompleteColumnOperand(error.Offset) || recovery.IsIncompleteRelativeDate(error.Offset)
                     ? new(null, null, from) : new(null, error, from);
             }
             catch (DataverseSqlException) { return new(null, error); }
@@ -379,6 +381,18 @@ internal static class DataverseSqlCompiler
     {
         try { return new Parser(source).FindColumnCompletion(caret) ?? new Parser(source).FindUnqualifiedColumnCompletion(caret); }
         catch (DataverseSqlException) { return null; }
+    }
+
+    internal static int? FindRelativePredicateCompletionStart(string source, int caret)
+    {
+        try { return new Parser(source).FindRelativePredicateCompletionStart(caret); }
+        catch (DataverseSqlException) { return null; }
+    }
+
+    internal static bool IsRelativeDateColumnCompletion(string source, int caret)
+    {
+        try { return new Parser(source).IsRelativeDateColumnCompletion(caret); }
+        catch (DataverseSqlException) { return false; }
     }
 
     internal static (string[] Aliases, int Start)? FindHavingAliasCompletion(string source, int caret)
@@ -644,9 +658,78 @@ internal static class DataverseSqlCompiler
                 (previousPrevious, previous, last) = (previous, last, scan.current);
                 scan.Advance();
             }
+
             return previousPrevious.Kind == Kind.Symbol && IsComparison(previousPrevious) &&
                 (previous.Kind is Kind.Word or Kind.Identifier) &&
                 last.Kind == Kind.Symbol && sql.AsSpan(last.Offset, last.Length).SequenceEqual(".".AsSpan());
+        }
+
+        internal bool IsIncompleteRelativeDate(int errorOffset) =>
+            errorOffset == sql.Length && FindRelativePredicateCompletionStart(errorOffset) is { } start && start < errorOffset ||
+            (errorOffset == sql.Length || errorOffset < sql.Length && sql[errorOffset] == ')') &&
+            RelativeDateArgument(errorOffset, allowCount: true);
+
+        internal bool IsRelativeDateColumnCompletion(int caret) => RelativeDateArgument(caret, allowCount: false);
+
+        private bool RelativeDateArgument(int caret, bool allowCount)
+        {
+            var scan = new Parser(sql);
+            var stack = new Stack<(bool Relative, bool Count)>();
+            Token previous = default;
+            while (scan.current.Kind != Kind.End && scan.current.Offset < caret)
+            {
+                if (scan.Is("("))
+                    stack.Push((IsRelativeFunction(previous), false));
+                else if (scan.Is(")") && stack.Count != 0)
+                    stack.Pop();
+                else if (scan.Is(",") && stack.Count != 0)
+                {
+                    var top = stack.Pop();
+                    stack.Push((top.Relative, true));
+                }
+                previous = scan.current;
+                scan.Advance();
+            }
+            return stack.Count != 0 && stack.Peek().Relative && (allowCount || !stack.Peek().Count);
+        }
+
+        internal int? FindRelativePredicateCompletionStart(int caret)
+        {
+            int start = caret;
+            while (start > 0 && IsIdentifierPart(sql[start - 1])) start--;
+            var prefix = sql.AsSpan(start, caret - start);
+            if (!"TODAY".AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                !"YESTERDAY".AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                !"LAST_X_DAYS".AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                !"NEXT_X_DAYS".AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return null;
+            var scan = new Parser(sql);
+            Token previous = default, before = default;
+            bool inWhere = false;
+            while (scan.current.Kind != Kind.End && scan.current.Offset < start)
+            {
+                if (scan.Is("WHERE")) inWhere = true;
+                else if (scan.Is("ORDER") || scan.Is("GROUP") || scan.Is("HAVING")) inWhere = false;
+                (before, previous) = (previous, scan.current);
+                scan.Advance();
+            }
+            if (!inWhere || previous.Length == 0) return null;
+            var text = sql.AsSpan(previous.Offset, previous.Length);
+            return text.Equals("WHERE".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                text.Equals("AND".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                text.Equals("OR".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                text.SequenceEqual("(".AsSpan()) && !IsRelativeFunction(before) &&
+                    !sql.AsSpan(before.Offset, before.Length).Equals("IN".AsSpan(), StringComparison.OrdinalIgnoreCase)
+                ? start : null;
+        }
+
+        private bool IsRelativeFunction(Token token)
+        {
+            var name = sql.AsSpan(token.Offset, token.Length);
+            return name.Equals("TODAY".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("YESTERDAY".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("LAST_X_DAYS".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("NEXT_X_DAYS".AsSpan(), StringComparison.OrdinalIgnoreCase);
         }
 
         internal (string Table, string Column, int Start, int End)? FindChoiceCompletion(int caret)
@@ -1181,6 +1264,37 @@ internal static class DataverseSqlCompiler
         private SqlPredicate ReadPredicate(out SqlPredicate? upperBound)
         {
             upperBound = null;
+            var relative = Is("TODAY") ? SqlRelativeDate.Today :
+                Is("YESTERDAY") ? SqlRelativeDate.Yesterday :
+                Is("LAST_X_DAYS") ? SqlRelativeDate.LastXDays :
+                Is("NEXT_X_DAYS") ? SqlRelativeDate.NextXDays : SqlRelativeDate.None;
+            if (relative != SqlRelativeDate.None)
+            {
+                Advance();
+                Expect("(");
+                var dateColumn = ReadColumn();
+                var relativeOperation = relative switch
+                {
+                    SqlRelativeDate.Today => "today",
+                    SqlRelativeDate.Yesterday => "yesterday",
+                    SqlRelativeDate.LastXDays => "last-x-days",
+                    _ => "next-x-days"
+                };
+                SqlOperand count = default;
+                if (relative is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays)
+                {
+                    Expect(",");
+                    if (current.Kind is not (Kind.Number or Kind.Parameter))
+                        throw Error("The day count must be an integer literal or named parameter.");
+                    count = ReadOperand();
+                    if (count.Parameter is null && !long.TryParse(count.Text,
+                        System.Globalization.NumberStyles.AllowLeadingSign,
+                        System.Globalization.CultureInfo.InvariantCulture, out _))
+                        throw new DataverseSqlException("The day count must be a signed 64-bit integer.", count.Offset);
+                }
+                Expect(")");
+                return new(dateColumn, relativeOperation, count, RelativeDate: relative);
+            }
             var column = ReadColumn();
             if (Take("IS"))
             {

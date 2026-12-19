@@ -1,11 +1,69 @@
 using System.Xml.Linq;
 using XrmTools.Cli.FetchXml;
+using XrmTools.Cli.Sql;
 using XrmTools.Sql;
 
 namespace XrmTools.Cli.Tests;
 
 public sealed class DataverseSqlCompilerTests
 {
+    [Theory]
+    [InlineData("today(c.createdon)", "today", null)]
+    [InlineData("YESTERDAY(c.createdon)", "yesterday", null)]
+    [InlineData("LAST_X_DAYS(c.createdon, 7)", "last-x-days", "7")]
+    [InlineData("NEXT_X_DAYS(c.createdon, 12)", "next-x-days", "12")]
+    public void CompilesRelativeDateConditions(string predicate, string operation, string? value)
+    {
+        var fetch = DataverseSqlCompiler.Compile($"SELECT c.fullname FROM contact AS c WHERE {predicate}").FetchXml;
+        var condition = XElement.Parse(fetch).Descendants("condition").Single();
+        Assert.Equal("createdon", (string?)condition.Attribute("attribute"));
+        Assert.Equal(operation, (string?)condition.Attribute("operator"));
+        Assert.Equal(value, (string?)condition.Attribute("value"));
+    }
+
+    [Theory]
+    [InlineData("TODAY()")]
+    [InlineData("TODAY(createdon, 1)")]
+    [InlineData("LAST_X_DAYS(createdon)")]
+    [InlineData("NEXT_X_DAYS(createdon, '7')")]
+    [InlineData("LAST_X_DAYS(createdon, 7, 8)")]
+    public void RejectsMalformedRelativeDateCalls(string predicate) =>
+        Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + predicate));
+
+    [Fact]
+    public void RecoversRelativeDateCallsAndFindsCompletionSlots()
+    {
+        const string prefix = "SELECT c.fullname FROM contact AS c WHERE LAST_X_DAYS(c.";
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix).Error);
+        Assert.True(DataverseSqlCompiler.IsRelativeDateColumnCompletion(prefix, prefix.Length));
+        Assert.Equal(("contact", prefix.Length, SqlAggregateKind.None), DataverseSqlCompiler.FindColumnCompletion(prefix, prefix.Length));
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix + ")").Error);
+        const string count = "SELECT fullname FROM contact WHERE LAST_X_DAYS(createdon, ";
+        Assert.Null(DataverseSqlCompiler.Analyze(count).Error);
+        Assert.False(DataverseSqlCompiler.IsRelativeDateColumnCompletion(count, count.Length));
+        const string name = "SELECT fullname FROM contact WHERE LA";
+        Assert.Equal(name.Length - 2, DataverseSqlCompiler.FindRelativePredicateCompletionStart(name, name.Length));
+        Assert.Null(DataverseSqlCompiler.Analyze(name).Error);
+        Assert.Null(DataverseSqlCompiler.Analyze("SELECT fullname FROM contact WHERE TODAY").Error);
+    }
+
+    [Fact]
+    public void FormattingPreservesRelativeDateFilters()
+    {
+        const string sql = "select fullname from contact where today(createdon) or last_x_days(createdon, 7)";
+        var formatted = SqlFormatting.Format(sql, new FetchXmlLanguageServer.FormattingOptions(2, true));
+        Assert.Equal(DataverseSqlCompiler.Compile(sql).FetchXml, DataverseSqlCompiler.Compile(formatted).FetchXml);
+    }
+
+    [Theory]
+    [InlineData("SELECT a.name, c.fullname FROM account AS a LEFT JOIN contact AS c ON c.parentcustomerid = a.accountid WHERE TODAY(c.", "contact")]
+    [InlineData("SELECT c.fullname FROM contact AS c WHERE EXISTS (SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND TODAY(t.", "task")]
+    public void CompletesRelativeDateColumnsInJoinedAndExistsScopes(string text, string table)
+    {
+        Assert.True(DataverseSqlCompiler.IsRelativeDateColumnCompletion(text, text.Length));
+        Assert.Equal((table, text.Length, SqlAggregateKind.None), DataverseSqlCompiler.FindColumnCompletion(text, text.Length));
+    }
+
     [Theory]
     [InlineData("=", "eq")]
     [InlineData("<>", "ne")]

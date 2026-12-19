@@ -18,6 +18,28 @@ using Xunit;
 public sealed class SqlCodeGeneratorTests
 {
     [Fact]
+    public void GeneratedMethodBindsRelativeDateCountAtRuntime()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="fullname" />
+            <filter><condition attribute="createdon" operator="today" />
+            <condition attribute="birthdate" operator="next-x-days" value="" /></filter>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1), [new("days", "BigInt", [1])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, 7L })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        var conditions = request.Descendants("condition").ToArray();
+        Assert.Null(conditions[0].Attribute("value"));
+        Assert.Equal("7", (string)conditions[1].Attribute("value"));
+    }
+
+    [Fact]
     public void GeneratedMethodPreservesColumnComparison()
     {
         const string fetch = """

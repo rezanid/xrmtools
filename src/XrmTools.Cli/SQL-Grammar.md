@@ -22,7 +22,7 @@ qualified-column = name "." name
 sort       = column [ ASC | DESC ]
 filter     = and-group { OR and-group }
 and-group  = term { AND term }
-term       = "(" filter ")" | [ NOT ] EXISTS "(" existence-query ")" | column predicate
+term       = "(" filter ")" | [ NOT ] EXISTS "(" existence-query ")" | column predicate | relative-date
 predicate  = ("=" | "<>" | "!=" | ">" | ">=" | "<" | "<=") (operand | column)
            | IS [ NOT ] NULL
            | [ NOT ] BETWEEN operand AND operand
@@ -33,7 +33,9 @@ existence-query = SELECT 1 FROM source AS alias
                   WHERE qualified-column "=" qualified-column [ AND inner-filter ]
 inner-filter = inner-and-group { OR inner-and-group }
 inner-and-group = inner-term { AND inner-term }
-inner-term = "(" inner-filter ")" | column predicate
+inner-term = "(" inner-filter ")" | column predicate | relative-date
+relative-date = (TODAY | YESTERDAY) "(" column ")"
+              | (LAST_X_DAYS | NEXT_X_DAYS) "(" column "," (integer | parameter) ")"
 aggregate-reference = alias | selected-aggregate-expression
 having-filter = having-and-group { OR having-and-group }
 having-and-group = having-term { AND having-term }
@@ -46,6 +48,7 @@ aggregate-test = ("=" | "<>" | "!=" | ">" | ">=" | "<" | "<=") (number | paramet
 - **Source prefix.** `dbo.` is optional on tables in `FROM` and `JOIN`, and `dbo` is the only accepted schema prefix. The translator uses the Dataverse logical table name in FetchXML. For columns, use the table name or its alias as the qualifier, as in `account.name` or `a.name`.
 - **Predicates.** `AND` binds before `OR`. Parenthesized filters can nest up to 64 levels. `LIKE` and `NOT LIKE` take a complete FetchXML pattern, such as `'Test%'`. A list must contain at least one operand. Null comparisons use `IS NULL` or `IS NOT NULL`. The translator adds a null check inside each negated comparison so an unmatched `LEFT JOIN` row can still qualify through a separate `OR` branch. [FetchXML operators][operators]
 - **Column comparisons.** The six ordinary comparison operators can compare two same-type columns on the same `FROM` row, for example `c.createdon <= c.modifiedon`. They translate to FetchXML `valueof` and execute in Dataverse. Memo and unsupported types, cross-table comparisons, and comparisons on joined or EXISTS child tables are not supported. Use `IS NULL` or `IS NOT NULL` for explicit null checks; Dataverse's behavior for null operands in `valueof` comparisons requires live verification. [FetchXML column comparisons][valueof]
+- **Relative dates.** `TODAY`, `YESTERDAY`, `LAST_X_DAYS`, and `NEXT_X_DAYS` accept a DateTime column, including joined columns and child columns in supported existence predicates. The latter two also take a signed 64-bit integer literal or parameter. They emit native FetchXML operators; Dataverse evaluates the date boundaries, including for Date Only columns, at execution time. Dataverse's accepted count range and boundary behavior require live verification. [FetchXML operators][operators]
 - **Existence predicates.** `EXISTS` and `NOT EXISTS` accept one explicitly aliased child table and one direct lookup correlation to the outer `FROM` table. Write the correlation as an equality in either column order, followed by optional child-only predicates joined with `AND`; child predicates may use normal `AND`/`OR` groups. The translator and generated plugin helpers use FetchXML `any`/`not any` link types, which filter parent rows without multiplying them for duplicate children. Inner aliases must differ from outer aliases. Nested existence queries, child joins, other subquery projections or clauses, correlations in `OR` branches, and correlations to outer joined tables are unsupported. Aggregate queries do not support existence predicates yet.
 - **Ranges.** `BETWEEN` includes both endpoints on numeric and date/time columns. `NOT BETWEEN` matches values strictly below the lower endpoint or strictly above the upper endpoint. Use `OR column IS NULL` to also keep nulls.
 - **Parameters.** Use `@name` wherever the grammar accepts a parameter. Each parameter binds one typed value, including when used inside a list. A name can recur where the inferred types agree. Supply CLI values with repeatable flags such as `--param state=1 --param "pattern=Test Account%"`. Omit the `@` in the flag. Visual Studio prompts for values on **Execute**, **Explain**, and **View FetchXML**. Validation can check a template before values are supplied, and without an environment it checks syntax and qualifier scope.
@@ -77,6 +80,13 @@ For a half-open date/time window, write `createdon >= @start AND createdon < @en
 **Completing joins.** After typing `JOIN`, completion ranks tables directly related to the root or an earlier inner-joined table first. For a table with one relationship, selecting it fills in the alias and `ON` clause. For a table with several relationships, choose the entry with the lookup columns you want. The clause already typed determines whether the join is inner or left outer.
 
 Common unsupported SQL includes wildcard projections (`*` is allowed inside `COUNT(*)`), scalar expressions, other aggregates, general `NOT`, unsupported subquery shapes, set operations, `OFFSET/FETCH`, batches, and writes.
+
+```sql
+SELECT TOP (25) c.fullname, c.createdon
+FROM contact AS c
+WHERE LAST_X_DAYS(c.createdon, @days) AND c.statecode = 0
+ORDER BY c.createdon DESC, c.contactid;
+```
 
 ```sql
 SELECT TOP (25) c.fullname, c.createdon, c.modifiedon

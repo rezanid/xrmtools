@@ -468,13 +468,17 @@ internal static class SqlQueryService
         SqlPredicate[]? BindPredicate(SqlPredicate predicate, int index, string type, string table,
             SqlPredicate[]? target, IReadOnlyList<SqlPredicate>? source = null)
         {
+            if (predicate.RelativeDate != SqlRelativeDate.None && type != "DateTime")
+                throw new DataverseSqlException($"Relative-date predicates require a DateTime column. '{predicate.Column.Name.Text}' is {type}.",
+                    predicate.Column.Name.Offset);
             if (!CanReturn(type))
                 throw new DataverseSqlException($"Filtering on {type} columns is not supported.", predicate.Column.Name.Offset);
             SqlOperand[]? boundList = null;
             for (int j = 0; j < predicate.OperandCount; j++)
             {
                 var operand = predicate.GetOperand(j);
-                var resolved = BindOperand(predicate, operand, type, table);
+                var resolved = BindOperand(predicate, operand,
+                    predicate.RelativeDate is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays ? "BigInt" : type, table);
                 if (resolved == operand) continue;
                 target ??= (source ?? query.Predicates).ToArray();
                 if (predicate.List is null) target[index] = predicate with { Operand = resolved };
@@ -558,6 +562,12 @@ internal static class SqlQueryService
                     return new(normalized, true, operand.Offset);
                 var target = operand.Parameter is { } dateParameter ? $"@{dateParameter}" : $"'{predicate.Column.Name.Text}'";
                 throw new DataverseSqlException($"Use {dateFormat} for {target}.", operand.Offset);
+            }
+            if (predicate.RelativeDate is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays)
+            {
+                if (isString || !long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                    throw new DataverseSqlException("The day count must be a signed 64-bit integer.", operand.Offset);
+                return new(value, false, operand.Offset);
             }
             var valid = type switch
             {

@@ -187,11 +187,20 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
             return Array.Empty<CompletionItem>();
         var selected = environment;
         var revision = environmentRevision;
+        var relativeStart = DataverseSqlCompiler.FindRelativePredicateCompletionStart(document.Text, caret);
+        SqlCompletionLabel[] relativeNames =
+        [
+            new("TODAY", 3, "TODAY(date column)", new("function")),
+            new("YESTERDAY", 3, "YESTERDAY(date column)", new("function")),
+            new("LAST_X_DAYS", 3, "LAST_X_DAYS(date column, count)", new("function")),
+            new("NEXT_X_DAYS", 3, "NEXT_X_DAYS(date column, count)", new("function"))
+        ];
         if (DataverseSqlCompiler.FindHavingAliasCompletion(document.Text, caret) is { } having)
             return Items(having.Aliases.Select(alias => new SqlCompletionLabel(alias, 5, "Aggregate alias", new("column"))).ToArray(), having.Start);
         if (DataverseSqlCompiler.FindTableCompletion(document.Text[..caret]) is { Start: var tableStart, JoinOffset: var joinOffset })
         {
-            if (selected is null) return Array.Empty<CompletionItem>();
+            if (selected is null)
+                return relativeStart is { } offlineStart ? Items(relativeNames, offlineStart) : Array.Empty<CompletionItem>();
             var names = tables.GetOrLoad(selected);
             if (names.Pending is { } pending && names.Value is null)
             {
@@ -232,7 +241,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                     Data: new("number"), FilterText: value.FilterText)).ToArray();
         }
         if (DataverseSqlCompiler.FindColumnCompletion(document.Text, caret) is not { } slot)
-            return Array.Empty<CompletionItem>();
+            return relativeStart is { } nameStart ? Items(relativeNames, nameStart) : Array.Empty<CompletionItem>();
         HashSet<string>? projected = null;
         if (slot.Aggregate == SqlAggregateKind.None && document.Analysis.Query is { } query && caret < query.Table.Offset)
         {
@@ -244,8 +253,9 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                     (projected ??= new(StringComparer.OrdinalIgnoreCase)).Add(name.Text);
             }
         }
+        bool dateOnly = DataverseSqlCompiler.IsRelativeDateColumnCompletion(document.Text, caret);
         return await GetDetailsAsync(slot.Table) is { } tableDetails
-            ? Items(sortedColumns.GetValue(tableDetails, static metadata => metadata.Columns
+            ? Items(WithRelativeNames(sortedColumns.GetValue(tableDetails, static metadata => metadata.Columns
                 .Where(column => column.AttributeOf is null && column.LogicalName is not null)
                 .OrderBy(column => column.LogicalName, StringComparer.OrdinalIgnoreCase)
                 .Select(column =>
@@ -254,8 +264,11 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                     return new SqlCompletionLabel(column.LogicalName!, 5,
                         DataverseEditorMetadata.Detail(column.LogicalName!, column.DisplayName, type),
                         new(DataverseEditorMetadata.ColumnSymbol(type)), type);
-                }).ToArray()), slot.Start, projected, slot.Aggregate)
-            : Array.Empty<CompletionItem>();
+                }).ToArray())), slot.Start, projected, slot.Aggregate, dateOnly)
+            : relativeStart is { } fallbackStart ? Items(relativeNames, fallbackStart) : Array.Empty<CompletionItem>();
+
+        SqlCompletionLabel[] WithRelativeNames(SqlCompletionLabel[] columns) =>
+            relativeStart == slot.Start ? [.. columns, .. relativeNames] : columns;
 
         async Task<ExplorerTableMetadata?> GetDetailsAsync(string table)
         {
@@ -269,14 +282,16 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
             return metadata.Value;
         }
 
-        object Items(SqlCompletionLabel[] names, int start, HashSet<string>? excluded = null, SqlAggregateKind aggregate = SqlAggregateKind.None)
+        object Items(SqlCompletionLabel[] names, int start, HashSet<string>? excluded = null,
+            SqlAggregateKind aggregate = SqlAggregateKind.None, bool dateOnly = false)
         {
             var end = caret;
             while (end < document.Text.Length && SqlTextPosition.IsNameCharacter(document.Text[end])) end++;
             var range = new Range(SqlTextPosition.PositionAt(document.Text, start), SqlTextPosition.PositionAt(document.Text, end));
             var prefix = document.Text[start..caret];
-            var matches = prefix.Length == 0 && excluded is null && aggregate == SqlAggregateKind.None ? names : names.Where(name =>
+            var matches = prefix.Length == 0 && excluded is null && aggregate == SqlAggregateKind.None && !dateOnly ? names : names.Where(name =>
                 DataverseEditorMetadata.MatchesName(name.Label, prefix) && excluded?.Contains(name.Label) != true &&
+                (!dateOnly || name.ColumnType is "DateTime" or "DateTimeType") &&
                 SqlQueryService.SupportsAggregateOperand(aggregate, name.ColumnType)).ToArray();
             if (compactCompletion)
                 return new SqlCompletionList(false, new(range), matches);
