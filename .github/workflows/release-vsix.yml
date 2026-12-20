@@ -273,6 +273,38 @@ jobs:
             if (-not (Test-Path -LiteralPath $publisher -PathType Leaf)) {
               throw "VsixPublisher.exe entry point is missing from VSSDK BuildTools $packageVersion."
             }
+
+            # Match the binding redirect used by publish-marketplace v2.2.3.
+            $msal = Join-Path (Split-Path -Parent $publisher) 'lib\Microsoft.Identity.Client.dll'
+            $configPath = "$publisher.config"
+            $msalIdentity = [Reflection.AssemblyName]::GetAssemblyName($msal)
+            $msalVersion = $msalIdentity.Version
+            [xml]$config = Get-Content -LiteralPath $configPath -Raw
+            $namespace = 'urn:schemas-microsoft-com:asm.v1'
+            $namespaces = [Xml.XmlNamespaceManager]::new($config.NameTable)
+            $namespaces.AddNamespace('asm', $namespace)
+            $binding = $config.SelectSingleNode('/configuration/runtime/asm:assemblyBinding', $namespaces)
+            $dependency = $binding.SelectSingleNode("asm:dependentAssembly[asm:assemblyIdentity/@name='Microsoft.Identity.Client']", $namespaces)
+            if (-not $dependency) {
+              $dependency = $config.CreateElement('dependentAssembly', $namespace)
+              $identity = $config.CreateElement('assemblyIdentity', $namespace)
+              $identity.SetAttribute('name', $msalIdentity.Name)
+              $identity.SetAttribute('publicKeyToken', [Convert]::ToHexString($msalIdentity.GetPublicKeyToken()).ToLowerInvariant())
+              $identity.SetAttribute('culture', 'neutral')
+              [void]$dependency.AppendChild($identity)
+              [void]$binding.AppendChild($dependency)
+            }
+            $bindingRedirect = $dependency.SelectSingleNode('asm:bindingRedirect', $namespaces)
+            if (-not $bindingRedirect) {
+              $bindingRedirect = $config.CreateElement('bindingRedirect', $namespace)
+              [void]$dependency.AppendChild($bindingRedirect)
+            }
+            $requestedVersion = [version]'4.85.2.0'
+            $upperVersion = if ($msalVersion -gt $requestedVersion) { $msalVersion } else { $requestedVersion }
+            $bindingRedirect.SetAttribute('oldVersion', "0.0.0.0-$upperVersion")
+            $bindingRedirect.SetAttribute('newVersion', $msalVersion.ToString())
+            $config.Save($configPath)
+            Write-Host "Configured Microsoft.Identity.Client binding redirect to $msalVersion."
           }
           Write-Host "VsixPublisher version: $((Get-Item -LiteralPath $publisher).VersionInfo.FileVersion)"
 
