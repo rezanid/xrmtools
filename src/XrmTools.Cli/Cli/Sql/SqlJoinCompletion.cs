@@ -23,7 +23,7 @@ internal sealed record SqlJoinCompletion(SqlSelect Query, int End, TextEdit[]? Q
         SqlSelect query;
         try { query = DataverseSqlCompiler.Parse(text[..joinOffset]); }
         catch (DataverseSqlException) { return null; }
-        if (query.IsAggregate || query.Joins.Length >= DataverseSqlCompiler.MaxJoins) return null;
+        if (query.IsAggregate || query.Columns.Any(projection => projection.IsWildcard) || query.Joins.Length >= DataverseSqlCompiler.MaxJoins) return null;
         if (query.Joins.Length != 0) return new(query, end, null);
 
         if (!rest.IsEmpty)

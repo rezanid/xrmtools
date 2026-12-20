@@ -623,12 +623,20 @@ internal class BrowserMargin : DockPanel, IDisposable
         return dialog.ShowModal() == true ? dialog.GetOverrides() : null;
     }
 
+    internal static DataTemplate CreateResultHeaderTemplate()
+    {
+        var text = new FrameworkElementFactory(typeof(TextBlock));
+        text.SetBinding(TextBlock.TextProperty, new Binding());
+        return new DataTemplate { VisualTree = text };
+    }
+
     private void ShowResult(FetchXmlResultSet resultSet, long elapsedMilliseconds, bool moreRecords)
     {
         columnIndexes.Clear();
         resultsGrid.ItemsSource = null;
         resultsGrid.Columns.Clear();
 
+        var headerTemplate = CreateResultHeaderTemplate();
         foreach (var resultColumn in resultSet.Columns)
         {
             var valuePath = $"[{resultColumn.Index}]";
@@ -643,6 +651,7 @@ internal class BrowserMargin : DockPanel, IDisposable
             var gridColumn = new ShellDataGridTextColumn
             {
                 Header = resultColumn.Name,
+                HeaderTemplate = headerTemplate,
                 Binding = new Binding(displayPath)
                 {
                     Converter = SingleLineTextConverter.Instance,

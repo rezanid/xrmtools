@@ -36,7 +36,11 @@ internal static class SqlExplorerDrop
         if (!IsIdentifier(column)) return null;
         var analysis = DataverseSqlCompiler.Analyze(text);
         if (analysis.Query is { } query)
+        {
+            if (query.Columns.Count == 1 && query.Columns[0].IsWildcard && Matches(query.Table.Text, table))
+                return new(query.Columns[0].Column.Name.Offset, 1, Quote(column!));
             return AddProjection(text, query, table, column!);
+        }
 
         if (analysis is { From: { Joined.Length: 0 } source, Error.Offset: var errorOffset } &&
             Matches(source.Table.Text, table) && (uint)errorOffset < (uint)source.Table.Offset && text[errorOffset] == '*')
@@ -59,7 +63,7 @@ internal static class SqlExplorerDrop
 
     private static SqlDropEdit? AddProjection(string text, SqlSelect query, string table, string column)
     {
-        if (query.IsAggregate) return null;
+        if (query.IsAggregate || query.Columns.Any(projection => projection.IsWildcard)) return null;
         var root = query.Alias ?? query.Table;
         var joined = Array.Find(query.Joins, join => Matches(join.Source.Table.Text, table));
         SqlName? qualifier = Matches(query.Table.Text, table) ? root :
@@ -131,7 +135,8 @@ internal static class SqlExplorerDrop
     }
 
     private static bool CanAddJoin([NotNullWhen(true)] SqlSelect? query) =>
-        query is { IsAggregate: false, Joins.Length: < DataverseSqlCompiler.MaxJoins };
+        query is { IsAggregate: false, Joins.Length: < DataverseSqlCompiler.MaxJoins } &&
+        !query.Columns.Any(projection => projection.IsWildcard);
 
     private static (SqlName Qualifier, bool IsLeft)? FindSource(SqlSelect query, string table)
     {

@@ -8,10 +8,333 @@ namespace XrmTools.Cli.Tests;
 public sealed class DataverseSqlCompilerTests
 {
     [Theory]
-    [InlineData("today(c.createdon)", "today", null)]
-    [InlineData("YESTERDAY(c.createdon)", "yesterday", null)]
-    [InlineData("LAST_X_DAYS(c.createdon, 7)", "last-x-days", "7")]
-    [InlineData("NEXT_X_DAYS(c.createdon, 12)", "next-x-days", "12")]
+    [InlineData("OFFSET 0 ROW FETCH NEXT 1 ROW ONLY", 0, 1)]
+    [InlineData("offset 25 rows fetch next 100 rows only", 25, 100)]
+    [InlineData("OFFSET 2147483647 ROWS FETCH NEXT 2147483647 ROWS ONLY", 2147483647, 2147483647)]
+    public void ParsesOffsetFetch(string clause, int offset, int count)
+    {
+        var query = DataverseSqlCompiler.Parse("SELECT name FROM account ORDER BY name " + clause);
+        Assert.Equal(new SqlWindow(offset, count), query.Window);
+        Assert.Null(DataverseSqlCompiler.Emit(query, 100).Limit);
+    }
+
+    [Theory]
+    [InlineData("SELECT name FROM account OFFSET 1 ROWS FETCH NEXT 1 ROW ONLY", "requires ORDER BY")]
+    [InlineData("SELECT TOP (2) name FROM account ORDER BY name OFFSET 0 ROWS FETCH NEXT 1 ROW ONLY", "TOP cannot")]
+    [InlineData("SELECT DISTINCT name FROM account ORDER BY name OFFSET 0 ROWS FETCH NEXT 1 ROW ONLY", "single-table")]
+    [InlineData("SELECT a.name FROM account AS a JOIN contact AS c ON a.accountid = c.parentcustomerid ORDER BY a.name OFFSET 0 ROWS FETCH NEXT 1 ROW ONLY", "single-table")]
+    [InlineData("SELECT COUNT(*) AS n FROM account ORDER BY n OFFSET 0 ROWS FETCH NEXT 1 ROW ONLY", "single-table")]
+    [InlineData("SELECT name FROM account GROUP BY name ORDER BY name OFFSET 0 ROWS FETCH NEXT 1 ROW ONLY", "single-table")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET -1 ROWS FETCH NEXT 1 ROW ONLY", "nonnegative integer")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 2147483648 ROWS FETCH NEXT 1 ROW ONLY", "nonnegative integer")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 0 ROWS FETCH NEXT 0 ROW ONLY", "positive integer")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 0 ROWS FETCH NEXT 2147483648 ROW ONLY", "positive integer")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 0", "ROW or ROWS")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 0 ROWS", "Expected FETCH")]
+    [InlineData("SELECT name FROM account ORDER BY name FETCH NEXT 1 ROW ONLY", "requires an OFFSET")]
+    public void RejectsInvalidWindowClauses(string sql, string message)
+    {
+        Assert.Contains(message, Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse(sql)).Message);
+    }
+
+    [Theory]
+    [InlineData("SELECT name FROM account ORDER BY name ", "OFFSET")]
+    [InlineData("SELECT name FROM account ORDER BY name OFF", "OFFSET")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 1 ", "ROWS")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 1 ROWS ", "FETCH")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 1 ROWS FETCH ", "NEXT")]
+    [InlineData("SELECT name FROM account ORDER BY name OFFSET 1 ROWS FETCH NEXT 2 ROW ", "ONLY")]
+    public void CompletesWindowClauses(string sql, string expected)
+    {
+        var completion = DataverseSqlCompiler.FindWindowCompletion(sql, sql.Length);
+        Assert.NotNull(completion);
+        Assert.Contains(expected, completion.Value.Keywords);
+    }
+
+    [Theory]
+    [InlineData("NOT statecode = 0", "ne")]
+    [InlineData("NOT statecode <> 0", "eq")]
+    [InlineData("NOT statecode > 0", "le")]
+    [InlineData("NOT statecode >= 0", "lt")]
+    [InlineData("NOT statecode < 0", "ge")]
+    [InlineData("NOT statecode <= 0", "gt")]
+    [InlineData("NOT statecode IN (0, 1)", "not-in")]
+    [InlineData("NOT statecode NOT IN (0, 1)", "in")]
+    [InlineData("NOT name LIKE 'A%'", "not-like")]
+    [InlineData("NOT name NOT LIKE 'A%'", "like")]
+    public void UnaryNotInvertsOrdinaryPredicatesAndGuardsNull(string expression, string operation)
+    {
+        var fetch = XElement.Parse(DataverseSqlCompiler.Compile("SELECT name FROM account WHERE " + expression).FetchXml);
+        var filter = fetch.Element("entity")!.Element("filter")!;
+        var conditions = filter.Descendants("condition").ToArray();
+        Assert.Equal([operation, "not-null"], conditions.Select(condition => (string?)condition.Attribute("operator")));
+        Assert.Equal((string?)conditions[0].Attribute("attribute"), (string?)conditions[1].Attribute("attribute"));
+    }
+
+    [Theory]
+    [InlineData("NOT name IS NULL", "not-null")]
+    [InlineData("NOT name IS NOT NULL", "null")]
+    [InlineData("NOT NOT name IS NULL", "null")]
+    public void UnaryNotInvertsNullTests(string expression, string operation)
+    {
+        var fetch = XElement.Parse(DataverseSqlCompiler.Compile("SELECT name FROM account WHERE " + expression).FetchXml);
+        Assert.Equal(operation, (string?)Assert.Single(fetch.Descendants("condition")).Attribute("operator"));
+    }
+
+    [Fact]
+    public void UnaryNotPreservesPrecedenceAndBetweenSeparator()
+    {
+        const string sql = "SELECT name FROM account WHERE NOT (statecode = 0 OR revenue BETWEEN 1 AND 3) AND name IS NOT NULL OR name IS NULL";
+        var filter = XElement.Parse(DataverseSqlCompiler.Compile(sql).FetchXml).Element("entity")!.Element("filter")!;
+        Assert.Equal("or", (string?)filter.Attribute("type"));
+        var conjunction = Assert.Single(filter.Elements("filter"));
+        Assert.Equal("and", (string?)conjunction.Attribute("type"));
+        var inverted = conjunction.Elements("filter").First();
+        Assert.Equal("and", (string?)inverted.Attribute("type"));
+        var range = inverted.Descendants("filter").Single(group => (string?)group.Attribute("type") == "or");
+        Assert.Equal(["lt", "gt"], range.Elements("condition").Select(node => (string?)node.Attribute("operator")));
+        Assert.Equal("null", (string?)Assert.Single(filter.Elements("condition")).Attribute("operator"));
+    }
+
+    [Fact]
+    public void NotOfConjunctionDoesNotDistributeOrDuplicateBranches()
+    {
+        var fetch = XElement.Parse(DataverseSqlCompiler.Compile(
+            "SELECT name FROM account WHERE NOT (statecode = 0 AND name LIKE 'A%')").FetchXml);
+        var root = fetch.Element("entity")!.Element("filter")!;
+        Assert.Equal("or", (string?)root.Attribute("type"));
+        Assert.Equal(2, root.Elements("filter").Count());
+        Assert.Equal(["ne", "not-null", "not-like", "not-null"],
+            root.Descendants("condition").Select(node => (string?)node.Attribute("operator")));
+    }
+
+    [Fact]
+    public void UnaryNotInvertsExistingNotBetween()
+    {
+        var fetch = XElement.Parse(DataverseSqlCompiler.Compile(
+            "SELECT name FROM account WHERE NOT (revenue NOT BETWEEN 1 AND 3)").FetchXml);
+        var conditions = fetch.Descendants("condition").ToArray();
+        Assert.Equal(["ge", "le", "not-null"], conditions.Select(node => (string?)node.Attribute("operator")));
+        Assert.Equal(["1", "3"], conditions.Take(2).Select(node => (string?)node.Attribute("value")));
+    }
+
+    [Fact]
+    public void UnaryNotGuardsBothSameRowOperandsAndStaysInsideOr()
+    {
+        const string sql = "SELECT c.fullname FROM contact AS c WHERE NOT (c.createdon >= c.modifiedon) OR c.fullname IS NULL";
+        var filter = XElement.Parse(DataverseSqlCompiler.Compile(sql).FetchXml).Element("entity")!.Element("filter")!;
+        var branch = Assert.Single(filter.Elements("filter"));
+        Assert.Equal("or", (string?)filter.Attribute("type"));
+        var conditions = branch.Elements("condition").ToArray();
+        Assert.Equal(["lt", "not-null", "not-null"], conditions.Select(node => (string?)node.Attribute("operator")));
+        Assert.Equal(["createdon", "createdon", "modifiedon"], conditions.Select(node => (string?)node.Attribute("attribute")));
+        Assert.Equal("modifiedon", (string?)conditions[0].Attribute("valueof"));
+        Assert.Equal("null", (string?)Assert.Single(filter.Elements("condition")).Attribute("operator"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnaryNotKeepsLeftJoinGuardWithinItsOwnBranch(bool acceptMissing)
+    {
+        string sql = "SELECT a.name FROM account AS a LEFT JOIN contact AS c ON c.parentcustomerid = a.accountid " +
+            "WHERE NOT (c.fullname LIKE 'Test%')" + (acceptMissing ? " OR c.contactid IS NULL" : "");
+        var fetch = XElement.Parse(DataverseSqlCompiler.Emit(DataverseSqlCompiler.Parse(sql), sql.Length).FetchXml);
+        var root = fetch.Element("entity")!.Element("filter")!;
+        var branch = acceptMissing ? Assert.Single(root.Elements("filter")) : root;
+        Assert.Equal(acceptMissing ? "or" : "and", (string?)root.Attribute("type"));
+        var conditions = branch.Elements("condition").ToArray();
+        Assert.Equal(["not-like", "not-null"], conditions.Select(node => (string?)node.Attribute("operator")));
+        Assert.All(conditions, node => Assert.Equal("c", (string?)node.Attribute("entityname")));
+        if (acceptMissing) Assert.Equal("null", (string?)Assert.Single(root.Elements("condition")).Attribute("operator"));
+    }
+
+    [Fact]
+    public void RepeatedNotAndExistingNotExistsKeepTheirMeaning()
+    {
+        const string sql = "SELECT c.fullname FROM contact AS c WHERE NOT NOT (c.statecode = 0 OR c.firstname IS NULL) " +
+            "AND NOT EXISTS (SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid)";
+        var fetch = XElement.Parse(DataverseSqlCompiler.Emit(DataverseSqlCompiler.Parse(sql), sql.Length).FetchXml);
+        Assert.Equal("not any", (string?)Assert.Single(fetch.Descendants("link-entity")).Attribute("link-type"));
+        Assert.Equal(["eq", "null"], fetch.Descendants("condition").Select(node => (string?)node.Attribute("operator")));
+    }
+
+    [Theory]
+    [InlineData("NOT IS_TODAY(createdon)")]
+    [InlineData("NOT (CONTAINS_CHOICES(new_interests, 1) OR statecode = 0)")]
+    public void RejectsUnsupportedNegatedDataversePredicates(string expression)
+    {
+        var error = Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + expression));
+        Assert.Contains("NOT is not supported for this Dataverse-specific predicate", error.Message);
+    }
+
+    [Fact]
+    public void IncompleteNotOffersPredicateAndColumnCompletion()
+    {
+        const string sql = "SELECT name FROM account WHERE NOT ";
+        Assert.Equal(sql.Length, DataverseSqlCompiler.FindPredicateCompletionStart(sql, sql.Length));
+        Assert.Equal(("account", sql.Length, SqlAggregateKind.None), DataverseSqlCompiler.FindColumnCompletion(sql, sql.Length));
+        var error = Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse(sql));
+        Assert.Contains("Expected a predicate", error.Message);
+        const string open = "SELECT name FROM account WHERE NOT (";
+        Assert.Equal(open.Length, DataverseSqlCompiler.FindPredicateCompletionStart(open, open.Length));
+        Assert.Contains("Expected a predicate", Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse(open)).Message);
+    }
+
+    [Theory]
+    [InlineData("contains_choices", "contain-values")]
+    [InlineData("NOT_CONTAINS_CHOICES", "not-contain-values")]
+    public void CompilesMultiChoiceValues(string function, string operation)
+    {
+        var fetch = DataverseSqlCompiler.Compile($"SELECT c.fullname FROM contact AS c WHERE {function}(c.new_interests, 10, -20)").FetchXml;
+        var condition = XElement.Parse(fetch).Descendants("condition").Single();
+        Assert.True(XNode.DeepEquals(new XElement("condition", new XAttribute("attribute", "new_interests"),
+            new XAttribute("operator", operation), new XElement("value", "10"), new XElement("value", "-20")), condition));
+    }
+
+    [Theory]
+    [InlineData("CONTAINS_CHOICES()")]
+    [InlineData("CONTAINS_CHOICES(new_interests)")]
+    [InlineData("CONTAINS_CHOICES(new_interests,)")]
+    [InlineData("CONTAINS_CHOICES(new_interests, '1')")]
+    [InlineData("CONTAINS_CHOICES(new_interests, 1.5)")]
+    [InlineData("NOT_CONTAINS_CHOICES(new_interests, 2147483648)")]
+    public void RejectsMalformedMultiChoicePredicates(string predicate) =>
+        Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + predicate));
+
+    [Fact]
+    public void RecoversMultiChoiceCallsAndFindsChoiceValueSlots()
+    {
+        const string column = "SELECT c.fullname FROM contact AS c WHERE CONTAINS_CHOICES(c.";
+        Assert.Null(DataverseSqlCompiler.Analyze(column).Error);
+        Assert.True(DataverseSqlCompiler.IsMultiChoiceColumnCompletion(column, column.Length));
+        const string value = "SELECT c.fullname FROM contact AS c WHERE (c.fullname IS NULL OR NOT_CONTAINS_CHOICES(c.new_interests, 1, Ac";
+        Assert.Null(DataverseSqlCompiler.Analyze(value).Error);
+        Assert.Equal(("contact", "new_interests", value.Length - 2, value.Length),
+            DataverseSqlCompiler.FindMultiChoiceCompletion(value, value.Length));
+        Assert.False(DataverseSqlCompiler.IsMultiChoiceColumnCompletion(value, value.Length));
+    }
+
+    [Theory]
+    [InlineData("IS_DESCENDANT_OF", "under")]
+    [InlineData("is_self_or_descendant_of", "eq-or-under")]
+    public void CompilesHierarchyWithTheRootGuid(string name, string operation)
+    {
+        const string root = "64bcb226-71c3-4f41-be8c-cdf65ad115e4";
+        var fetch = DataverseSqlCompiler.Compile($"SELECT a.name FROM account AS a WHERE {name}(a.accountid, '{root}')").FetchXml;
+        var condition = Assert.Single(XElement.Parse(fetch).Descendants("condition"));
+        Assert.Equal("accountid", (string?)condition.Attribute("attribute"));
+        Assert.Equal(operation, (string?)condition.Attribute("operator"));
+        Assert.Equal(root, (string?)condition.Attribute("value"));
+        var prefix = $"SELECT a.name FROM account AS a WHERE {name}(a.";
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix).Error);
+        Assert.True(DataverseSqlCompiler.IsHierarchyColumnCompletion(prefix, prefix.Length));
+    }
+
+    [Theory]
+    [InlineData("is_this_fiscal_year", "this-fiscal-year")]
+    [InlineData("IS_THIS_FISCAL_PERIOD", "this-fiscal-period")]
+    public void CompilesFiscalPredicatesWithoutValues(string predicate, string operation)
+    {
+        var fetch = DataverseSqlCompiler.Compile($"SELECT o.name FROM opportunity AS o WHERE {predicate}(o.estimatedclosedate)").FetchXml;
+        var condition = XElement.Parse(fetch).Descendants("condition").Single();
+        Assert.True(XNode.DeepEquals(new XElement("condition", new XAttribute("attribute", "estimatedclosedate"),
+            new XAttribute("operator", operation)), condition));
+    }
+
+    [Fact]
+    public void CompilesFiscalPeriodAndYearInTheCorrectValueOrder()
+    {
+        var fetch = DataverseSqlCompiler.Compile(
+            "SELECT name FROM opportunity WHERE IN_FISCAL_PERIOD_AND_YEAR(estimatedclosedate, 3, 2026)").FetchXml;
+        var condition = XElement.Parse(fetch).Descendants("condition").Single();
+        Assert.True(XNode.DeepEquals(new XElement("condition", new XAttribute("attribute", "estimatedclosedate"),
+            new XAttribute("operator", "in-fiscal-period-and-year"), new XElement("value", "3"), new XElement("value", "2026")), condition));
+    }
+
+    [Theory]
+    [InlineData("IS_THIS_FISCAL_YEAR()")]
+    [InlineData("IS_THIS_FISCAL_PERIOD(createdon, 1)")]
+    [InlineData("IN_FISCAL_PERIOD_AND_YEAR(createdon, 1)")]
+    [InlineData("IN_FISCAL_PERIOD_AND_YEAR(createdon, 1, 2026, 2)")]
+    [InlineData("IN_FISCAL_PERIOD_AND_YEAR(createdon, '1', 2026)")]
+    [InlineData("IN_FISCAL_PERIOD_AND_YEAR(createdon, 1.5, 2026)")]
+    [InlineData("IN_FISCAL_PERIOD_AND_YEAR(createdon, 1, 9223372036854775808)")]
+    public void RejectsMalformedFiscalPredicates(string predicate) =>
+        Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + predicate));
+
+    [Fact]
+    public void RecoversFiscalCallsAndCompletesDateColumns()
+    {
+        const string prefix = "SELECT o.name FROM opportunity AS o WHERE IN_FISCAL_PERIOD_AND_YEAR(o.";
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix).Error);
+        Assert.True(DataverseSqlCompiler.IsRelativeDateColumnCompletion(prefix, prefix.Length));
+        Assert.Equal(("opportunity", prefix.Length, SqlAggregateKind.None), DataverseSqlCompiler.FindColumnCompletion(prefix, prefix.Length));
+        const string period = "SELECT name FROM opportunity WHERE IN_FISCAL_PERIOD_AND_YEAR(estimatedclosedate, @period, ";
+        Assert.Null(DataverseSqlCompiler.Analyze(period).Error);
+        Assert.False(DataverseSqlCompiler.IsRelativeDateColumnCompletion(period, period.Length));
+        const string name = "SELECT name FROM opportunity WHERE IS_THIS_F";
+        Assert.Equal(name.Length - "IS_THIS_F".Length, DataverseSqlCompiler.FindPredicateCompletionStart(name, name.Length));
+    }
+
+    [Theory]
+    [InlineData("EQ_USER_ID(ownerid)")]
+    [InlineData("EQ_USER_OR_USER_TEAMS(ownerid)")]
+    [InlineData("TODAY(createdon)")]
+    [InlineData("YESTERDAY(createdon)")]
+    [InlineData("LAST_X_DAYS(createdon, 7)")]
+    [InlineData("NEXT_X_DAYS(createdon, 7)")]
+    public void DoesNotAcceptOldPredicateNames(string predicate) =>
+        Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + predicate));
+
+    [Theory]
+    [InlineData("is_current_user", "eq-userid")]
+    [InlineData("IS_CURRENT_USER_OR_TEAM", "eq-useroruserteams")]
+    public void CompilesCurrentUserConditionsWithoutValues(string function, string operation)
+    {
+        var fetch = DataverseSqlCompiler.Compile($"SELECT c.fullname FROM contact AS c WHERE {function}(c.ownerid)").FetchXml;
+        var condition = XElement.Parse(fetch).Descendants("condition").Single();
+        Assert.Equal("ownerid", (string?)condition.Attribute("attribute"));
+        Assert.Equal(operation, (string?)condition.Attribute("operator"));
+        Assert.Null(condition.Attribute("value"));
+    }
+
+    [Theory]
+    [InlineData("IS_CURRENT_USER()")]
+    [InlineData("IS_CURRENT_USER(ownerid, contactid)")]
+    [InlineData("IS_CURRENT_USER_OR_TEAM()")]
+    [InlineData("IS_CURRENT_USER_OR_TEAM(ownerid, 1)")]
+    public void RejectsIncorrectCurrentUserArgumentCounts(string predicate)
+    {
+        var error = Assert.Throws<DataverseSqlException>(() =>
+            DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + predicate));
+        Assert.Contains("exactly one column argument", error.Message);
+        Assert.Contains("exactly one column argument",
+            DataverseSqlCompiler.Analyze("SELECT fullname FROM contact WHERE " + predicate).Error!.Message);
+    }
+
+    [Theory]
+    [InlineData("IS_CURRENT_USER", "UserId")]
+    [InlineData("IS_CURRENT_USER_OR_TEAM", "UserOrUserTeams")]
+    public void RecoversCurrentUserCallsAndCompletion(string function, string expected)
+    {
+        var prefix = $"SELECT c.fullname FROM contact AS c WHERE {function}(c.";
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix).Error);
+        Assert.Null(DataverseSqlCompiler.Analyze(prefix + ")").Error);
+        Assert.Equal(expected, DataverseSqlCompiler.FindCurrentUserColumnCompletion(prefix, prefix.Length).ToString());
+        Assert.Equal(("contact", prefix.Length, SqlAggregateKind.None), DataverseSqlCompiler.FindColumnCompletion(prefix, prefix.Length));
+        var partial = "SELECT fullname FROM contact WHERE IS_CUR";
+        Assert.Equal(partial.Length - 6, DataverseSqlCompiler.FindPredicateCompletionStart(partial, partial.Length));
+        Assert.Null(DataverseSqlCompiler.Analyze(partial).Error);
+    }
+
+    [Theory]
+    [InlineData("is_today(c.createdon)", "today", null)]
+    [InlineData("IS_YESTERDAY(c.createdon)", "yesterday", null)]
+    [InlineData("IN_LAST_DAYS(c.createdon, 7)", "last-x-days", "7")]
+    [InlineData("IN_NEXT_DAYS(c.createdon, 12)", "next-x-days", "12")]
+    [InlineData("IN_LAST_HOURS(c.createdon, 3)", "last-x-hours", "3")]
+    [InlineData("IN_NEXT_HOURS(c.createdon, 4)", "next-x-hours", "4")]
     public void CompilesRelativeDateConditions(string predicate, string operation, string? value)
     {
         var fetch = DataverseSqlCompiler.Compile($"SELECT c.fullname FROM contact AS c WHERE {predicate}").FetchXml;
@@ -22,42 +345,57 @@ public sealed class DataverseSqlCompilerTests
     }
 
     [Theory]
-    [InlineData("TODAY()")]
-    [InlineData("TODAY(createdon, 1)")]
-    [InlineData("LAST_X_DAYS(createdon)")]
-    [InlineData("NEXT_X_DAYS(createdon, '7')")]
-    [InlineData("LAST_X_DAYS(createdon, 7, 8)")]
+    [InlineData("IS_TODAY()")]
+    [InlineData("IS_TODAY(createdon, 1)")]
+    [InlineData("IN_LAST_DAYS(createdon)")]
+    [InlineData("IN_NEXT_DAYS(createdon, '7')")]
+    [InlineData("IN_LAST_DAYS(createdon, 7, 8)")]
     public void RejectsMalformedRelativeDateCalls(string predicate) =>
         Assert.Throws<DataverseSqlException>(() => DataverseSqlCompiler.Parse("SELECT fullname FROM contact WHERE " + predicate));
 
     [Fact]
     public void RecoversRelativeDateCallsAndFindsCompletionSlots()
     {
-        const string prefix = "SELECT c.fullname FROM contact AS c WHERE LAST_X_DAYS(c.";
+        const string prefix = "SELECT c.fullname FROM contact AS c WHERE IN_LAST_DAYS(c.";
         Assert.Null(DataverseSqlCompiler.Analyze(prefix).Error);
         Assert.True(DataverseSqlCompiler.IsRelativeDateColumnCompletion(prefix, prefix.Length));
         Assert.Equal(("contact", prefix.Length, SqlAggregateKind.None), DataverseSqlCompiler.FindColumnCompletion(prefix, prefix.Length));
         Assert.Null(DataverseSqlCompiler.Analyze(prefix + ")").Error);
-        const string count = "SELECT fullname FROM contact WHERE LAST_X_DAYS(createdon, ";
+        const string count = "SELECT fullname FROM contact WHERE IN_LAST_DAYS(createdon, ";
         Assert.Null(DataverseSqlCompiler.Analyze(count).Error);
         Assert.False(DataverseSqlCompiler.IsRelativeDateColumnCompletion(count, count.Length));
-        const string name = "SELECT fullname FROM contact WHERE LA";
-        Assert.Equal(name.Length - 2, DataverseSqlCompiler.FindRelativePredicateCompletionStart(name, name.Length));
+        const string name = "SELECT fullname FROM contact WHERE IN_L";
+        Assert.Equal(name.Length - 4, DataverseSqlCompiler.FindPredicateCompletionStart(name, name.Length));
         Assert.Null(DataverseSqlCompiler.Analyze(name).Error);
-        Assert.Null(DataverseSqlCompiler.Analyze("SELECT fullname FROM contact WHERE TODAY").Error);
+        Assert.Null(DataverseSqlCompiler.Analyze("SELECT fullname FROM contact WHERE IS_TODAY").Error);
     }
 
     [Fact]
     public void FormattingPreservesRelativeDateFilters()
     {
-        const string sql = "select fullname from contact where today(createdon) or last_x_days(createdon, 7)";
+        const string sql = "select fullname from contact where is_today(createdon) or in_last_days(createdon, 7)";
         var formatted = SqlFormatting.Format(sql, new FetchXmlLanguageServer.FormattingOptions(2, true));
+        Assert.Contains("IS_TODAY(createdon)", formatted);
+        Assert.Contains("IN_LAST_DAYS(createdon, 7)", formatted);
         Assert.Equal(DataverseSqlCompiler.Compile(sql).FetchXml, DataverseSqlCompiler.Compile(formatted).FetchXml);
     }
 
     [Theory]
-    [InlineData("SELECT a.name, c.fullname FROM account AS a LEFT JOIN contact AS c ON c.parentcustomerid = a.accountid WHERE TODAY(c.", "contact")]
-    [InlineData("SELECT c.fullname FROM contact AS c WHERE EXISTS (SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND TODAY(t.", "task")]
+    [InlineData("is_current_user(ownerid)", "IS_CURRENT_USER(ownerid)")]
+    [InlineData("is_current_user_or_team(ownerid)", "IS_CURRENT_USER_OR_TEAM(ownerid)")]
+    [InlineData("is_yesterday(createdon)", "IS_YESTERDAY(createdon)")]
+    [InlineData("in_next_days(createdon, 4)", "IN_NEXT_DAYS(createdon, 4)")]
+    public void FormattingPreservesRenamedPredicates(string predicate, string expected)
+    {
+        var sql = "select fullname from contact where " + predicate;
+        var formatted = SqlFormatting.Format(sql, new FetchXmlLanguageServer.FormattingOptions(2, true));
+        Assert.Contains(expected, formatted);
+        Assert.Equal(DataverseSqlCompiler.Compile(sql).FetchXml, DataverseSqlCompiler.Compile(formatted).FetchXml);
+    }
+
+    [Theory]
+    [InlineData("SELECT a.name, c.fullname FROM account AS a LEFT JOIN contact AS c ON c.parentcustomerid = a.accountid WHERE IS_TODAY(c.", "contact")]
+    [InlineData("SELECT c.fullname FROM contact AS c WHERE EXISTS (SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid AND IS_TODAY(t.", "task")]
     public void CompletesRelativeDateColumnsInJoinedAndExistsScopes(string text, string table)
     {
         Assert.True(DataverseSqlCompiler.IsRelativeDateColumnCompletion(text, text.Length));

@@ -17,6 +17,22 @@ using Separator = XrmTools.Shell.Controls.Separator;
 public class FetchXmlResultActionsTests
 {
     [Fact]
+    public Task ResultHeaderTreatsUnderscoresAsLiteralText() => OnStaThread(() =>
+    {
+        var presenter = new ContentPresenter
+        {
+            Content = "joined_business_unit",
+            ContentTemplate = BrowserMargin.CreateResultHeaderTemplate(),
+            RecognizesAccessKey = true
+        };
+        presenter.Measure(new Size(400, 50));
+        presenter.Arrange(new Rect(0, 0, 400, 50));
+        presenter.UpdateLayout();
+        var text = Assert.IsType<TextBlock>(VisualTreeHelper.GetChild(presenter, 0));
+        Assert.Equal("joined_business_unit", text.Text);
+    });
+
+    [Fact]
     public Task SaveMenuUsesTheShellSeparator() => OnStaThread(() =>
     {
         var actions = new FetchXmlResultActions(() => null, () => null, null);

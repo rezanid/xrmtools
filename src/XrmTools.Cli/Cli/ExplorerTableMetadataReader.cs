@@ -137,7 +137,7 @@ internal static class ExplorerTableMetadataReader
     {
         ValidateLogicalName(table);
 
-        var typeNameField = includeAttributeTypeName ? ",AttributeTypeName" : "";
+        var typeNameField = includeAttributeTypeName ? ",AttributeTypeName,IsValidForRead" : "";
         var expansion = $"Attributes($select={ColumnFields}{typeNameField}),{RelationAndKeyExpansions}";
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(
             DataverseWebApi.ApiRoot + $"EntityDefinitions(LogicalName='{table}')?$select=LogicalName,DisplayName,TableType,Description,PrimaryIdAttribute,EntitySetName&$expand=" + expansion, UriKind.Relative));
@@ -162,8 +162,9 @@ internal static class ExplorerTableMetadataReader
         {
             return new ExplorerColumn(column.LogicalName, column.SchemaName,
                 DisplayName(column.DisplayName, column.LogicalName ?? "Column"),
-                LabelText(column.Description), column.AttributeTypeName?.Value ?? column.AttributeType ?? "Boolean",
-                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn, column.AttributeOf);
+                LabelText(column.Description), column.AttributeTypeName?.Value ?? column.AttributeType ?? "Unknown",
+                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn, column.AttributeOf,
+                column.IsValidForRead);
         }).OrderBy(column => column.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
 
         var relations = (metadata.ManyToOneRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.ManyToOne))
@@ -238,7 +239,7 @@ internal static class ExplorerTableMetadataReader
         Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute, string? EntitySetName);
     internal sealed record Column(string? LogicalName, string? SchemaName, string? AttributeType, TypeName? AttributeTypeName,
         Label? DisplayName, Label? Description, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustomAttribute,
-        DateTime? ModifiedOn, string? AttributeOf);
+        DateTime? ModifiedOn, string? AttributeOf, bool? IsValidForRead);
     internal sealed record TypeName(string? Value);
     internal sealed record DateAttribute(string? LogicalName, TypeName? DateTimeBehavior);
     internal sealed record StringAttribute(string? LogicalName, int? MaxLength);

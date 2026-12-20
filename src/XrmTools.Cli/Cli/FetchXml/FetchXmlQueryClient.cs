@@ -11,7 +11,7 @@ namespace XrmTools.Cli.FetchXml;
 internal sealed class FetchXmlQueryClient(BackendConnections connections, EnvironmentProfile profile)
 {
     private const string Annotations =
-        "odata.include-annotations=\"Microsoft.Dynamics.CRM.fetchxmlpagingcookie,Microsoft.Dynamics.CRM.morerecords,OData.Community.Display.V1.FormattedValue\"";
+        "odata.include-annotations=\"Microsoft.Dynamics.CRM.fetchxmlpagingcookie,Microsoft.Dynamics.CRM.morerecords,Microsoft.Dynamics.CRM.lookuplogicalname,OData.Community.Display.V1.FormattedValue\"";
 
     internal async Task<FetchXmlRun> StartAsync(FetchXmlRunInput input, CancellationToken token)
     {
@@ -23,7 +23,7 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
     }
 
     internal FetchXmlRun CreateRun(string xml, string? entitySet, Func<JArray, JArray>? project = null, int pageSize = FetchXmlRun.DefaultPageSize,
-        SqlHavingPlan? having = null)
+        SqlHavingPlan? having = null, SqlWindow? window = null)
     {
         if (string.IsNullOrEmpty(entitySet) || !entitySet.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
             throw new ConnectionException("Dataverse returned no valid entity set for the FetchXML table.");
@@ -32,7 +32,7 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
         {
             var result = await FetchPageAsync(entitySet, query, ct, project is not null);
             return project is null ? result : result with { Rows = project(result.Rows) };
-        }, exportFromQueryPage: true, having: having);
+        }, exportFromQueryPage: true, having: having, window: window);
     }
 
     internal async Task<FetchXmlQueryPage> FetchPageAsync(string entitySet, string xml, CancellationToken token, bool preserveDecimals)

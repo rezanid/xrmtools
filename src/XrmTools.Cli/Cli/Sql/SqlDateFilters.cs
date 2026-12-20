@@ -15,7 +15,7 @@ internal static class SqlDateFilters
         Dictionary<string, Task<IReadOnlyDictionary<string, string?>>>? tables = null;
         foreach (var predicate in query.Predicates)
         {
-            if (predicate.ColumnOperand is not null || !IsComparison(predicate.Operator)) continue;
+            if (predicate.ColumnOperand is not null || !(predicate.IsHourRange || IsComparison(predicate.Operator))) continue;
             int source = query.SourceIndex(predicate.Column.Qualifier);
             var table = query.SourceAt(source).Table.Text;
             Add(table, columns[source], predicate);
@@ -25,7 +25,7 @@ internal static class SqlDateFilters
             var exists = query.Existences[i];
             var table = exists.Source.Table.Text;
             foreach (var predicate in exists.Predicates)
-                if (IsComparison(predicate.Operator))
+                if (predicate.IsHourRange || IsComparison(predicate.Operator))
                     Add(table, columns[query.Joins.Length + 1 + i], predicate);
         }
 

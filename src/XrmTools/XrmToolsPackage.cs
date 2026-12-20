@@ -72,6 +72,7 @@ using Task = System.Threading.Tasks.Task;
 [ProvideMenuResource("Menus.ctmenu", 1)]
 [ProvideKeyBindingTable(PackageGuids.ODataKeyboardScopeString, 120)]
 [ProvideKeyBindingTable(PackageGuids.FetchXmlKeyboardScopeString, 121)]
+[ProvideKeyBindingTable(PackageGuids.SqlKeyboardScopeString, 122)]
 // Decide the visibility of our commands when the commands are NOT yet loaded.
 [ProvideUIContextRule(PackageGuids.SetCustomToolEntitiesCmdUIRuleString,
     name: "UI Context Entity Definition",

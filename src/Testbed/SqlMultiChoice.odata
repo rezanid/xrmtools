@@ -1,0 +1,122 @@
+# Select a disposable Dataverse sandbox in the Xrm Tools toolbar.
+# Replace every occurrence of new_interests with an existing contact multi-select Choice column.
+# Replace 100000001, 100000002, and 100000003 with three valid, distinct option values.
+# Send each setup request once, separately, and keep the named responses for cleanup.
+# Wait for full-text indexing after creation before comparing SQL with FetchXML.
+# Compare both predicates against their corresponding native operators, using the four returned IDs.
+# In the SAND-US live filter test, CONTAINS_CHOICES matched the one and all rows.
+# NOT_CONTAINS_CHOICES matched the unrelated-option and empty rows.
+#
+# SQL: use the four returned contact IDs as parameters, and replace the option values as above.
+# First verify all four result formats:
+# SELECT c.fullname, c.new_interests AS interests FROM contact AS c
+# WHERE c.contactid IN (@one, @all, @none, @empty) ORDER BY c.fullname;
+# If the three labels are Art, Music, and Sports, expected grid / CLI JSON values are:
+#   one:   Art         / [100000001]
+#   all:   Art; Music  / [100000001, 100000002]
+#   none:  Sports      / [100000003]
+#   empty: <NULL>      / null
+# An unavailable option label is displayed as its numeric ID.
+#
+# Then test selection and filtering together:
+# SELECT c.fullname, c.new_interests AS interests FROM contact AS c
+# WHERE c.contactid IN (@one, @all, @none, @empty)
+#   AND CONTAINS_CHOICES(c.new_interests, 100000001, 100000002)
+# ORDER BY c.fullname;
+# Repeat with NOT_CONTAINS_CHOICES in place of CONTAINS_CHOICES.
+# Save each SQL query as choices.xsql and run with the four returned IDs:
+# xrmtools sql execute choices.xsql --env SAND-US --param one=ONE_ID --param all=ALL_ID --param none=NONE_ID --param empty=EMPTY_ID
+#
+# FetchXML: replace the four ID placeholders with the returned IDs and compare each result set.
+# <fetch><entity name="contact">
+#   <attribute name="contactid" /><attribute name="fullname" />
+#   <filter type="and">
+#     <condition attribute="contactid" operator="in">
+#       <value>ONE_ID</value><value>ALL_ID</value><value>NONE_ID</value><value>EMPTY_ID</value>
+#     </condition>
+#     <condition attribute="new_interests" operator="contain-values">
+#       <value>100000001</value><value>100000002</value>
+#     </condition>
+#   </filter><order attribute="contactid" />
+# </entity></fetch>
+# Repeat with not-contain-values in place of contain-values.
+
+### One queried option
+# @name choiceOne
+# @assert status == 201
+POST /contacts
+Content-Type: application/json
+Prefer: return=representation
+
+{"lastname":"Xrm Tools choices fixture - one","new_interests":"100000001"}
+
+### Both queried options
+# @name choiceAll
+# @assert status == 201
+POST /contacts
+Content-Type: application/json
+Prefer: return=representation
+
+{"lastname":"Xrm Tools choices fixture - all","new_interests":"100000001,100000002"}
+
+### Neither queried option
+# @name choiceNone
+# @assert status == 201
+POST /contacts
+Content-Type: application/json
+Prefer: return=representation
+
+{"lastname":"Xrm Tools choices fixture - none","new_interests":"100000003"}
+
+### Empty choice column
+# @name choiceEmpty
+# @assert status == 201
+POST /contacts
+Content-Type: application/json
+Prefer: return=representation
+
+{"lastname":"Xrm Tools choices fixture - empty"}
+
+### Inspect each returned ID and values before comparison
+GET /contacts({{choiceOne.response.body.$.contactid}})?$select=contactid,fullname,new_interests
+
+###
+GET /contacts({{choiceAll.response.body.$.contactid}})?$select=contactid,fullname,new_interests
+
+###
+GET /contacts({{choiceNone.response.body.$.contactid}})?$select=contactid,fullname,new_interests
+
+###
+GET /contacts({{choiceEmpty.response.body.$.contactid}})?$select=contactid,fullname,new_interests
+
+### Cleanup only IDs returned by the setup requests
+# @assert status == 204
+DELETE /contacts({{choiceOne.response.body.$.contactid}})
+
+###
+# @assert status == 204
+DELETE /contacts({{choiceAll.response.body.$.contactid}})
+
+###
+# @assert status == 204
+DELETE /contacts({{choiceNone.response.body.$.contactid}})
+
+###
+# @assert status == 204
+DELETE /contacts({{choiceEmpty.response.body.$.contactid}})
+
+### After cleanup, check each returned ID is absent (404)
+# @assert status == 404
+GET /contacts({{choiceOne.response.body.$.contactid}})?$select=contactid
+
+###
+# @assert status == 404
+GET /contacts({{choiceAll.response.body.$.contactid}})?$select=contactid
+
+###
+# @assert status == 404
+GET /contacts({{choiceNone.response.body.$.contactid}})?$select=contactid
+
+###
+# @assert status == 404
+GET /contacts({{choiceEmpty.response.body.$.contactid}})?$select=contactid

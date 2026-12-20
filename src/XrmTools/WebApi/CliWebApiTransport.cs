@@ -79,7 +79,7 @@ internal sealed class CliWebApiTransport
         ReadExplorerAsync("explorer.solutions", environment, null, ExplorerMetadataJson.Default.ExplorerSolutionArray, token);
 
     internal async Task<FetchXmlQueryPage> ReadSqlPageAsync(DataverseEnvironment environment, string entitySet, string fetchXml,
-        string[] columns, CancellationToken token)
+        JsonElement[] sqlColumns, CancellationToken token)
     {
         using var response = await RelayAsync("sql.page", new
         {
@@ -87,7 +87,7 @@ internal sealed class CliWebApiTransport
             organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
             entitySet,
             fetchXml,
-            columns
+            sqlColumns
         }, request: null, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);

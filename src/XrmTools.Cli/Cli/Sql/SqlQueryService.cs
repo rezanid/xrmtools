@@ -10,30 +10,38 @@ using XrmTools.Environments;
 using XrmTools.FetchXml;
 using XrmTools.Sql;
 
-internal sealed record SqlOutputColumn(string Name, string Type);
+internal sealed record SqlOutputColumn(string Name, string Type, Dictionary<string, string>? ChoiceLabels = null,
+    string? SourceTable = null, string? SourceName = null);
+internal sealed record SqlWildcardExclusion(string Column, string Reason);
+internal sealed record SqlWildcardExpansion(string[] Selected, SqlWildcardExclusion[] Excluded, string? Source = null);
 internal sealed record SqlOperator(int Id, string Kind, string Location, int[] Inputs,
     string[]? Delegated = null, string? Entity = null, string? RequestId = null, SqlHavingPlan? Having = null);
 internal sealed record SqlExplanation(int SchemaVersion, string Kind, int RootId, SqlOperator[] Operators,
-    SqlOutputColumn[] Columns, string Environment);
+    SqlOutputColumn[] Columns, string Environment, SqlWildcardExpansion? Wildcard = null, SqlWildcardExpansion[]? Wildcards = null,
+    SqlWindow? Window = null, string[]? EffectiveOrder = null);
 internal sealed record SqlPreparedQuery(SqlFetchXmlPlan Translation, string EntitySet, SqlOutputColumn[] Columns, string[] Delegated,
-    SqlHavingPlan? Having = null)
+    SqlHavingPlan? Having = null, SqlWildcardExpansion? Wildcard = null, SqlWildcardExpansion[]? Wildcards = null,
+    string[]? EffectiveOrder = null)
 {
+    private const string LookupLogicalNameSuffix = "@Microsoft.Dynamics.CRM.lookuplogicalname";
+
     internal SqlExplanation Explain(string environment)
     {
         var fetch = new SqlOperator(1, "FetchXmlQuery", "dataverse", [], Delegated, Translation.Table, "q1");
         return Having is null
-            ? new(1, "planned", 2, [fetch, new(2, "Output", "client", [1])], Columns, environment)
+            ? new(1, "planned", 2, [fetch, new(2, "Output", "client", [1])], Columns, environment, Wildcard, Wildcards,
+                Translation.Window, EffectiveOrder)
             : new(1, "planned", 3, [fetch, new(2, "Having", "client", [1], Having: Having),
-                new(3, "Output", "client", [2])], Columns, environment);
+                new(3, "Output", "client", [2])], Columns, environment, Wildcard, Wildcards);
     }
 
-    internal static Func<JArray, JArray> CreateProjection(string fetchXml, IReadOnlyList<string> columns)
+    internal static Func<JArray, JArray> CreateProjection(string fetchXml, IReadOnlyList<SqlOutputColumn> columns)
     {
-        var fields = columns.Select(name => new ResultField(name, name)).ToArray();
+        var fields = columns.Select(column => new ResultField(column, column.Name)).ToArray();
         if (fetchXml.Contains("<link-entity", StringComparison.Ordinal))
         {
             var positions = new Dictionary<string, int>(fields.Length, StringComparer.Ordinal);
-            for (int i = 0; i < fields.Length; i++) positions.Add(fields[i].Name, i);
+            for (int i = 0; i < fields.Length; i++) positions.Add(fields[i].Column.Name, i);
             foreach (var link in XElement.Parse(fetchXml).Descendants("link-entity"))
             {
                 if ((string?)link.Attribute("alias") is not { } linkAlias) continue;
@@ -42,7 +50,7 @@ internal sealed record SqlPreparedQuery(SqlFetchXmlPlan Translation, string Enti
                     if ((string?)field.Attribute("name") is not { } name) continue;
                     var alias = (string?)field.Attribute("alias");
                     if (positions.TryGetValue(alias ?? name, out int index))
-                        fields[index] = new(fields[index].Name, alias, $"{linkAlias}_x002e_{name}", $"{linkAlias}.{name}");
+                        fields[index] = new(fields[index].Column, alias, $"{linkAlias}_x002e_{name}", $"{linkAlias}.{name}");
                 }
             }
         }
@@ -55,10 +63,57 @@ internal sealed record SqlPreparedQuery(SqlFetchXmlPlan Translation, string Enti
                 var projected = new JObject();
                 foreach (var field in fields)
                 {
-                    var value = field.Alias is { } alias ? row[alias] : null;
+                    string? valueKey = field.Alias;
+                    var value = valueKey is not null ? row[valueKey] : null;
+                    if (value is null && SqlQueryService.IsLookup(field.Column.Type) && field.Alias is { } lookupAlias)
+                    {
+                        valueKey = "_" + lookupAlias + "_value";
+                        value = row[valueKey];
+                    }
                     if (value is null && field.Encoded is { } encoded)
-                        value = row[encoded] ?? row[field.Qualified!];
-                    projected.Add(field.Name, value ?? JValue.CreateNull());
+                    {
+                        valueKey = encoded;
+                        value = row[valueKey];
+                        if (value is null)
+                        {
+                            valueKey = field.Qualified!;
+                            value = row[valueKey];
+                        }
+                    }
+                    if (SqlQueryService.IsLookup(field.Column.Type) && value is not null && value.Type != JTokenType.Null)
+                    {
+                        if (value is not JValue { Type: JTokenType.String, Value: string id } || !Guid.TryParse(id, out _))
+                            throw new ConnectionException($"Dataverse returned an invalid lookup value for '{field.Column.Name}'.");
+                        string? target = row[valueKey! + LookupLogicalNameSuffix] is JValue { Type: JTokenType.String, Value: string logicalName }
+                            && !string.IsNullOrWhiteSpace(logicalName) ? logicalName : null;
+                        var display = row[valueKey! + FetchXmlResultSet.FormattedValueSuffix] is JValue { Type: JTokenType.String, Value: string label }
+                            && !string.IsNullOrWhiteSpace(label) ? label : id;
+                        projected.Add(field.Column.Name, new JObject { ["id"] = id, ["logicalName"] = target });
+                        projected.Add(field.Column.Name + FetchXmlResultSet.FormattedValueSuffix, display);
+                    }
+                    else if (field.Column.Type == "MultiSelectPicklist" && value is not null && value.Type != JTokenType.Null)
+                    {
+                        if (value is not JValue { Type: JTokenType.String, Value: string text })
+                            throw new ConnectionException($"Dataverse returned an invalid multi-select Choice value for '{field.Column.Name}'.");
+                        if (string.IsNullOrWhiteSpace(text))
+                        {
+                            projected.Add(field.Column.Name, JValue.CreateNull());
+                            continue;
+                        }
+                        var ids = new JArray();
+                        var labels = new List<string>();
+                        foreach (var part in text.Split(','))
+                        {
+                            if (!int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id))
+                                throw new ConnectionException($"Dataverse returned an invalid multi-select Choice value for '{field.Column.Name}'.");
+                            ids.Add(id);
+                            var key = id.ToString(CultureInfo.InvariantCulture);
+                            labels.Add(field.Column.ChoiceLabels?.TryGetValue(key, out var label) == true ? label : key);
+                        }
+                        projected.Add(field.Column.Name, ids);
+                        projected.Add(field.Column.Name + FetchXmlResultSet.FormattedValueSuffix, string.Join("; ", labels));
+                    }
+                    else projected.Add(field.Column.Name, value ?? JValue.CreateNull());
                 }
                 result.Add(projected);
             }
@@ -66,7 +121,7 @@ internal sealed record SqlPreparedQuery(SqlFetchXmlPlan Translation, string Enti
         };
     }
 
-    private readonly record struct ResultField(string Name, string? Alias, string? Encoded = null, string? Qualified = null);
+    private readonly record struct ResultField(SqlOutputColumn Column, string? Alias, string? Encoded = null, string? Qualified = null);
 }
 
 internal static class SqlQueryService
@@ -81,6 +136,7 @@ internal static class SqlQueryService
         DataverseSqlCompiler.ValidateQualifiers(query);
         var values = CheckParameters(query, parameters);
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
+        query = ExpandWildcards(query, metadata, out var wildcards);
         var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, loadDateBehaviors, loadStringLengths, token);
         query = bound;
         var (plannedQuery, root) = PlanRead(query, metadata);
@@ -97,7 +153,11 @@ internal static class SqlQueryService
         if (query.Sort.Count != 0) delegated.Add("order");
         if (query.Limit.HasValue) delegated.Add("top");
         return new(DataverseSqlCompiler.Emit(query, source.Length, root.PrimaryIdAttribute, aliasLinkedColumns: false),
-            entitySet, output, [.. delegated], having);
+            entitySet, output, [.. delegated], having,
+            query.Joins.Length == 0 ? wildcards?.FirstOrDefault() : null,
+            query.Joins.Length != 0 ? wildcards : null,
+            query.Window is null ? null : query.Sort.Select(term =>
+                term.Column.Name.Text + (term.Descending ? " DESC" : " ASC")).ToArray());
     }
 
     private static (SqlSelect Query, ExplorerTableMetadata Root) PlanRead(
@@ -111,7 +171,7 @@ internal static class SqlQueryService
     private static SqlSelect? ReverseJoinForPaging(SqlSelect query, ExplorerTableMetadata root, ExplorerTableMetadata linked)
     {
         var join = query.Joins[0];
-        if (join.IsLeft || query.Limit.HasValue || query.Predicates.Any(predicate => predicate.ColumnOperand is not null) ||
+        if (join.IsLeft || query.Limit.HasValue || query.Predicates.Any(predicate => predicate.ColumnOperand is not null || predicate.IsHierarchy) ||
             query.Sort.Any(order => !query.IsLinked(order.Column)) ||
             root.PrimaryIdAttribute != join.ParentColumn.Text ||
             !IsLogicalName(linked.PrimaryIdAttribute) || !IsLogicalName(linked.EntitySetName) ||
@@ -138,6 +198,7 @@ internal static class SqlQueryService
     {
         DataverseSqlCompiler.ValidateQualifiers(query);
         var metadata = await LoadMetadataAsync(query, loadMetadata, token);
+        query = ExpandWildcards(query, metadata, out _);
         var (_, types, bound, having) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
         query = bound;
         // Generated helpers expose SDK Entity instances whose logical name and attributes depend on the FetchXML root.
@@ -185,8 +246,72 @@ internal static class SqlQueryService
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
-        await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
-        PlanRead(query, metadata);
+        DataverseSqlCompiler.ValidateQualifiers(query);
+        query = ExpandWildcards(query, metadata, out _);
+        var (_, _, bound, _) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
+        PlanRead(bound, metadata);
+    }
+
+    private static SqlSelect ExpandWildcards(SqlSelect query, ExplorerTableMetadata[] metadata, out SqlWildcardExpansion[]? expansions)
+    {
+        expansions = null;
+        if (!query.Columns.Any(column => column.IsWildcard)) return query;
+        DataverseSqlCompiler.ValidateQualifiers(query);
+        var expansionsBySource = new Dictionary<int, SqlWildcardExpansion>();
+        var projections = new List<SqlProjection>();
+        foreach (var projection in query.Columns)
+        {
+            if (!projection.IsWildcard)
+            {
+                projections.Add(projection);
+                continue;
+            }
+            int index = query.Joins.Length == 0 ? 0 : query.SourceIndex(projection.Column.Qualifier);
+            var source = query.SourceAt(index);
+            if (!expansionsBySource.TryGetValue(index, out var expansion))
+                expansionsBySource.Add(index, expansion = ExpandWildcardSource(metadata[index], source,
+                    projection.Column.Name.Offset, query.Joins.Length != 0));
+            foreach (var name in expansion.Selected)
+            {
+                var column = new SqlColumn(new(name, projection.Column.Name.Offset), source.Alias);
+                if (query.Joins.Length != 0)
+                    column = column with { Qualifier = source.Qualifier };
+                SqlName? alias = query.Joins.Length == 0 ? null : new($"{source.Qualifier.Text}.{name}", projection.Column.Name.Offset);
+                projections.Add(new(column, alias, IsWildcardExpansion: true));
+            }
+        }
+        expansions = expansionsBySource.Values.ToArray();
+        return query with { Columns = projections };
+    }
+
+    private static SqlWildcardExpansion ExpandWildcardSource(ExplorerTableMetadata table, SqlSource source, int offset, bool joined)
+    {
+        if (table.Columns.Length == 0)
+            throw new DataverseSqlException($"Wildcard expansion requires column metadata for '{source.Table.Text}'.", offset);
+        var selected = new List<string>();
+        var excluded = new List<SqlWildcardExclusion>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in table.Columns.OrderBy(column => column.LogicalName, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(column => column.LogicalName, StringComparer.Ordinal))
+        {
+            var name = column.LogicalName;
+            string? reason = !IsLogicalName(name) || !(char.IsAsciiLetter(name![0]) || name[0] == '_') ? "invalid or missing logical name" :
+                column.IsValidForRead != true ? column.IsValidForRead == false ? "not readable" : "readability unavailable" :
+                column.AttributeOf is not null ? "derived attribute" :
+                !CanReturn(GetType(column)) && !IsLookup(GetType(column)) && GetType(column) != "MultiSelectPicklist"
+                    ? $"unsupported type {column.ColumnType}" : null;
+            if (reason is not null)
+            {
+                excluded.Add(new(name ?? "(missing logical name)", reason));
+                continue;
+            }
+            if (!names.Add(name!))
+                throw new DataverseSqlException($"Dataverse returned duplicate column metadata for '{name}'.", offset);
+            selected.Add(name!);
+        }
+        if (selected.Count == 0)
+            throw new DataverseSqlException($"Wildcard expansion found no supported readable columns for '{source.Table.Text}'.", offset);
+        return new(selected.ToArray(), excluded.ToArray(), joined ? source.Qualifier.Text : null);
     }
 
     private static SqlSelect PlanOrder(SqlSelect query, ExplorerTableMetadata[] metadata)
@@ -213,7 +338,7 @@ internal static class SqlQueryService
             {
                 var name = term.Column.Name;
                 var projection = term.Column.Qualifier is null
-                    ? query.Columns.FirstOrDefault(column => column.OutputName.Text == name.Text) : default;
+                    ? query.Columns.FirstOrDefault(column => string.Equals(column.OutputName.Text, name.Text, StringComparison.OrdinalIgnoreCase)) : default;
                 if (projection.OutputName.Text is null)
                     projection = query.Columns.FirstOrDefault(column => column.Aggregate == SqlAggregateKind.None && column.Column.Name.Text == name.Text);
                 if (projection.OutputName.Text is null)
@@ -224,6 +349,15 @@ internal static class SqlQueryService
                 if (column.Aggregate == SqlAggregateKind.None && !aggregateOrder.Any(order => order.Column.Name.Text == column.OutputName.Text))
                     aggregateOrder.Add(new(new(column.OutputName, null), false));
             return query with { Sort = aggregateOrder };
+        }
+        if (query.Window is not null)
+        {
+            var id = metadata[0].PrimaryIdAttribute;
+            if (!IsLogicalName(id))
+                throw new DataverseSqlException("OFFSET/FETCH requires primary key metadata for stable ordering.", query.Table.Offset);
+            if (query.Sort.Any(term => term.Column.Name.Text == id && query.SourceIndex(term.Column.Qualifier) == 0))
+                return query;
+            return query with { Sort = [.. query.Sort, new(new(new(id!, query.Table.Offset), query.Alias ?? query.Table), false)] };
         }
         if (query.Limit.HasValue || query.Joins.Length == 0) return query;
         var sort = new List<SqlSort>(query.Sort);
@@ -347,11 +481,13 @@ internal static class SqlQueryService
                 throw new DataverseSqlException("EXISTS correlation must match a direct Dataverse lookup from the inner table to the outer FROM table.",
                     exists.InnerLookup.Name.Offset);
         }
-        if (query.Joins.Length != 0 && query.Columns.All(column => query.IsLinked(column.Column)))
+        if (query.Joins.Length != 0 && query.Columns.All(column => query.IsLinked(column.Column)) &&
+            !query.Columns.Any(column => column.IsWildcardExpansion))
             throw new DataverseSqlException("SELECT must include at least one column from the FROM table when using JOIN.", query.Columns[0].Column.Name.Offset);
 
         var output = new SqlOutputColumn[query.Columns.Count];
-        var projected = new HashSet<string>(StringComparer.Ordinal);
+        SqlProjection[]? boundColumns = null;
+        var projected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lengthsByTable = new Dictionary<string, IReadOnlyDictionary<string, int?>>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < output.Length; i++)
         {
@@ -367,7 +503,22 @@ internal static class SqlQueryService
                 continue;
             }
             var column = FindColumn(projection.Column);
+            if (column.LogicalName is { } logicalName && logicalName != projection.Column.Name.Text)
+            {
+                boundColumns ??= query.Columns.ToArray();
+                boundColumns[i] = projection with
+                {
+                    Column = projection.Column with { Name = projection.Column.Name with { Text = logicalName } },
+                    Alias = projection.Alias ?? projection.OutputName
+                };
+            }
             var type = GetType(column);
+            if (IsLookup(type) && (query.Distinct || aggregate || projection.Aggregate != SqlAggregateKind.None))
+                throw new DataverseSqlException("Lookup, Customer, and Owner columns cannot be used with DISTINCT, GROUP BY, or aggregate arguments.",
+                    projection.Column.Name.Offset);
+            if (type == "MultiSelectPicklist" && (query.Distinct || aggregate || projection.Aggregate != SqlAggregateKind.None))
+                throw new DataverseSqlException("Multi-select Choice columns cannot be used with DISTINCT, GROUP BY, or aggregate arguments.",
+                    projection.Column.Name.Offset);
             if (query.Distinct && type == "Memo")
                 throw new DataverseSqlException("SELECT DISTINCT does not support Memo columns.", projection.Column.Name.Offset);
             if (query.Distinct && type == "String")
@@ -401,13 +552,16 @@ internal static class SqlQueryService
                 output[i] = new(name.Text, type);
                 continue;
             }
-            if (!CanReturn(type))
+            if (type != "MultiSelectPicklist" && !IsLookup(type) && !CanReturn(type))
                 throw new DataverseSqlException($"Projection of {column.ColumnType} columns is not supported.", name.Offset);
             if (aggregate && (query.GroupBy is null || !query.GroupBy.Any(group => group.Name.Text == projection.Column.Name.Text)))
                 throw new DataverseSqlException($"Add '{projection.Column.Name.Text}' to GROUP BY or use an aggregate function.", projection.Column.Name.Offset);
             if (aggregate && type is "Memo" or "DateTime")
                 throw new DataverseSqlException($"Grouping by {column.ColumnType} columns is not supported.", projection.Column.Name.Offset);
-            output[i] = new(name.Text, type);
+            output[i] = type == "MultiSelectPicklist"
+                ? new(name.Text, type, SourceTable: query.SourceAt(query.SourceIndex(projection.Column.Qualifier)).Table.Text,
+                    SourceName: column.LogicalName ?? projection.Column.Name.Text)
+                : new(name.Text, type);
         }
         if (query.GroupBy is { } groupBy)
             foreach (var group in groupBy)
@@ -415,7 +569,7 @@ internal static class SqlQueryService
                     throw new DataverseSqlException("Include every GROUP BY column in SELECT.", group.Name.Offset);
 
         Dictionary<string, string>? parameterTypes = null;
-        var boundQuery = query;
+        var boundQuery = DataverseSqlCompiler.ResolveOrderAliases(boundColumns is null ? query : query with { Columns = boundColumns });
         SqlPredicate[]? bound = null;
         for (int i = 0; i < query.Predicates.Count; i++)
         {
@@ -439,7 +593,11 @@ internal static class SqlQueryService
                 if (type == "Memo" || !CanReturn(type))
                     throw new DataverseSqlException($"Column-to-column comparisons are not supported for {type} columns.", other.Name.Offset);
             }
-            bound = BindPredicate(predicate, i, type, query.SourceAt(query.SourceIndex(predicate.Column.Qualifier)).Table.Text, bound);
+            int source = query.SourceIndex(predicate.Column.Qualifier);
+            if (predicate.IsHierarchy && (source != 0 || type != "Uniqueidentifier" ||
+                !string.Equals(metadata[0].PrimaryIdAttribute, predicate.Column.Name.Text, StringComparison.OrdinalIgnoreCase)))
+                throw new DataverseSqlException("Hierarchy predicates require the primary ID column of the FROM table.", predicate.Column.Name.Offset);
+            bound = BindPredicate(predicate, i, type, query.SourceAt(source).Table.Text, bound);
         }
         SqlExists[]? boundExistences = null;
         for (int i = 0; i < query.Existences.Count; i++)
@@ -451,6 +609,8 @@ internal static class SqlQueryService
             for (int j = 0; j < exists.Predicates.Count; j++)
             {
                 var predicate = exists.Predicates[j];
+                if (predicate.IsHierarchy)
+                    throw new DataverseSqlException("Hierarchy predicates are outside the supported EXISTS child filter scope.", predicate.Column.Name.Offset);
                 if (!innerColumns.TryGetValue(predicate.Column.Name.Text, out var column))
                     throw new DataverseSqlException($"Unknown column '{predicate.Column.Name.Text}' on '{exists.Source.Table.Text}'.",
                         predicate.Column.Name.Offset);
@@ -471,14 +631,33 @@ internal static class SqlQueryService
             if (predicate.RelativeDate != SqlRelativeDate.None && type != "DateTime")
                 throw new DataverseSqlException($"Relative-date predicates require a DateTime column. '{predicate.Column.Name.Text}' is {type}.",
                     predicate.Column.Name.Offset);
-            if (!CanReturn(type))
+            if (predicate.IsHourRange && dates?.TryGetValue(table, out var behaviors) == true &&
+                behaviors.TryGetValue(predicate.Column.Name.Text, out var behavior) && behavior == "DateOnly")
+                throw new DataverseSqlException($"Hour-based predicates require a time component. '{predicate.Column.Name.Text}' is Date Only.",
+                    predicate.Column.Name.Offset);
+            if (predicate.CurrentUser != SqlCurrentUser.None && !SupportsCurrentUserColumn(predicate.CurrentUser, type))
+            {
+                var name = predicate.CurrentUser == SqlCurrentUser.UserId ? "IS_CURRENT_USER" : "IS_CURRENT_USER_OR_TEAM";
+                var expected = predicate.CurrentUser == SqlCurrentUser.UserId ? "a Uniqueidentifier, Lookup, or Owner" : "an Owner";
+                throw new DataverseSqlException($"{name} requires {expected} column. '{predicate.Column.Name.Text}' is {type}.",
+                    predicate.Column.Name.Offset);
+            }
+            if (predicate.IsMultiChoice && type != "MultiSelectPicklist")
+                throw new DataverseSqlException($"Choice predicates require a multi-select Choice column. '{predicate.Column.Name.Text}' is {type}.",
+                    predicate.Column.Name.Offset);
+            if (!predicate.IsMultiChoice && predicate.CurrentUser == SqlCurrentUser.None && !CanReturn(type) && !IsLookup(type))
                 throw new DataverseSqlException($"Filtering on {type} columns is not supported.", predicate.Column.Name.Offset);
+            if (IsLookup(type) && predicate.CurrentUser == SqlCurrentUser.None &&
+                (predicate.ColumnOperand is not null || predicate.Operator is not ("null" or "not-null" or "eq" or "ne" or "in" or "not-in") || predicate.IsRangeBound))
+                throw new DataverseSqlException($"Lookup column '{predicate.Column.Name.Text}' supports GUID equality, IN, and null checks.", predicate.Column.Name.Offset);
             SqlOperand[]? boundList = null;
             for (int j = 0; j < predicate.OperandCount; j++)
             {
                 var operand = predicate.GetOperand(j);
                 var resolved = BindOperand(predicate, operand,
-                    predicate.RelativeDate is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays ? "BigInt" : type, table);
+                    predicate.IsMultiChoice ? "Integer" :
+                    predicate.IsHourRange || predicate.RelativeDate is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays or SqlRelativeDate.FiscalPeriodAndYear
+                        ? "BigInt" : type, table);
                 if (resolved == operand) continue;
                 target ??= (source ?? query.Predicates).ToArray();
                 if (predicate.List is null) target[index] = predicate with { Operand = resolved };
@@ -492,7 +671,7 @@ internal static class SqlQueryService
             return target;
         }
 
-        foreach (var sort in aggregate ? Array.Empty<SqlSort>() : query.Sort)
+        foreach (var sort in aggregate ? Array.Empty<SqlSort>() : boundQuery.Sort)
         {
             var type = GetType(FindColumn(sort.Column));
             if (!CanReturn(type) || type == "Memo")
@@ -528,6 +707,7 @@ internal static class SqlQueryService
                 throw new DataverseSqlException($"BETWEEN requires a numeric or date and time column. '{predicate.Column.Name.Text}' is {type}.", predicate.Column.Name.Offset);
             if (predicate.Operator is "like" or "not-like" && type is not ("String" or "Memo"))
                 throw new DataverseSqlException($"LIKE requires a text column. '{predicate.Column.Name.Text}' is {type}.", predicate.Column.Name.Offset);
+            bool guidType = type == "Uniqueidentifier" || IsLookup(type);
             var value = operand.Text;
             var isString = operand.IsString;
             var scalarEquality = predicate.Operator is "eq" or "ne";
@@ -544,15 +724,16 @@ internal static class SqlQueryService
             }
             if (operand.Parameter is { } parameter)
             {
-                if (type == "DateTime" && dateBehavior is null || type == "Boolean" && !scalarEquality || type == "Uniqueidentifier" && !equality)
+                if (type == "DateTime" && dateBehavior is null || type == "Boolean" && !scalarEquality ||
+                    guidType && !equality && !predicate.IsHierarchy)
                     throw new DataverseSqlException($"The comparison is not supported for {type} column '{predicate.Column.Name.Text}'.", operand.Offset);
-                var parameterType = dateBehavior ?? (type switch { "Memo" => "String", "Picklist" or "State" or "Status" => "Integer", _ => type });
+                var parameterType = dateBehavior ?? (guidType ? "Uniqueidentifier" : type switch { "Memo" => "String", "Picklist" or "State" or "Status" => "Integer", _ => type });
                 parameterTypes ??= new(StringComparer.OrdinalIgnoreCase);
                 if (!parameterTypes.TryAdd(parameter, parameterType) && parameterTypes[parameter] != parameterType)
                     throw new DataverseSqlException($"SQL parameter @{parameter} is used with incompatible column types.", operand.Offset);
                 if (values is null) return operand;
                 value = values[parameter];
-                isString = type is "String" or "Memo" or "Uniqueidentifier" or "DateTime";
+                isString = guidType || type is "String" or "Memo" or "DateTime";
                 if (type == "Boolean" && bool.TryParse(value, out var boolean))
                     value = boolean ? "1" : "0";
             }
@@ -563,11 +744,37 @@ internal static class SqlQueryService
                 var target = operand.Parameter is { } dateParameter ? $"@{dateParameter}" : $"'{predicate.Column.Name.Text}'";
                 throw new DataverseSqlException($"Use {dateFormat} for {target}.", operand.Offset);
             }
-            if (predicate.RelativeDate is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays)
+            if (predicate.IsHierarchy)
+            {
+                if (!isString || !Guid.TryParse(value, out var root))
+                    throw new DataverseSqlException("A hierarchy predicate requires a valid root GUID.", operand.Offset);
+                return new(root.ToString("D"), true, operand.Offset);
+            }
+            if (predicate.IsHourRange || predicate.RelativeDate is SqlRelativeDate.LastXDays or SqlRelativeDate.NextXDays)
             {
                 if (isString || !long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
-                    throw new DataverseSqlException("The day count must be a signed 64-bit integer.", operand.Offset);
+                    throw new DataverseSqlException($"The {(predicate.IsHourRange ? "hour" : "day")} count must be a signed 64-bit integer.", operand.Offset);
                 return new(value, false, operand.Offset);
+            }
+            if (predicate.RelativeDate == SqlRelativeDate.FiscalPeriodAndYear)
+            {
+                if (isString || !long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                    throw new DataverseSqlException("The fiscal period and year must be signed 64-bit integers.", operand.Offset);
+                return new(value, false, operand.Offset);
+            }
+            if (predicate.IsMultiChoice)
+            {
+                if (isString || !int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                    throw new DataverseSqlException("Choice values must be signed 32-bit integers.", operand.Offset);
+                return new(value, false, operand.Offset);
+            }
+            if (IsLookup(type))
+            {
+                if (!isString || !Guid.TryParse(value, out _))
+                    throw new DataverseSqlException(operand.Parameter is { } lookupParameter
+                        ? $"Supply a valid GUID for SQL parameter @{lookupParameter}."
+                        : $"Lookup column '{predicate.Column.Name.Text}' requires a quoted GUID or parameter.", operand.Offset);
+                return new(value, true, operand.Offset);
             }
             var valid = type switch
             {
@@ -640,11 +847,13 @@ internal static class SqlQueryService
 
     internal static FetchXmlRun Start(SqlPreparedQuery prepared, BackendConnections connections, EnvironmentProfile profile) =>
         new FetchXmlQueryClient(connections, profile).CreateRun(prepared.Translation.FetchXml, prepared.EntitySet,
-            SqlPreparedQuery.CreateProjection(prepared.Translation.FetchXml, prepared.Columns.Select(column => column.Name).ToArray()),
-            having: prepared.Having);
+            SqlPreparedQuery.CreateProjection(prepared.Translation.FetchXml, prepared.Columns),
+            having: prepared.Having, window: prepared.Translation.Window);
 
     private static string GetType(ExplorerColumn column) => column.ColumnType.EndsWith("Type", StringComparison.Ordinal)
         ? column.ColumnType[..^4] : column.ColumnType;
+
+    internal static bool IsLookup(string type) => type is "Lookup" or "Customer" or "Owner";
 
     private static bool CanReturn(string type) => type is "String" or "Memo" or "Uniqueidentifier" or "Integer" or "BigInt" or
         "Picklist" or "State" or "Status" or "Decimal" or "Money" or "Double" or "Boolean" or "DateTime";
@@ -654,6 +863,13 @@ internal static class SqlQueryService
     internal static bool SupportsAggregateOperand(SqlAggregateKind aggregate, string type) =>
         aggregate is SqlAggregateKind.None or SqlAggregateKind.CountColumn or SqlAggregateKind.CountDistinct || IsNumeric(type) ||
         aggregate is SqlAggregateKind.Min or SqlAggregateKind.Max && type == "DateTime";
+
+    internal static bool SupportsCurrentUserColumn(SqlCurrentUser predicate, string type) => predicate switch
+    {
+        SqlCurrentUser.UserId => type is "Uniqueidentifier" or "Lookup" or "Owner",
+        SqlCurrentUser.UserOrUserTeams => type == "Owner",
+        _ => false
+    };
 
     private static bool IsLogicalName(string? name) => !string.IsNullOrEmpty(name) &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');

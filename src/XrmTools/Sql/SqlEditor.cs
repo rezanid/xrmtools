@@ -3,6 +3,7 @@ namespace XrmTools.Sql;
 
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.Text.Tagging;
 using Microsoft.VisualStudio.Utilities;
 using Microsoft.VisualStudio.Shell;
 using System;
@@ -13,10 +14,12 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using XrmTools.Environments;
 using XrmTools.FetchXml;
 using XrmTools.FetchXml.Margin;
 using XrmTools.FetchXml.Model;
+using XrmTools.Options;
 using XrmTools.Shell.Controls;
 using XrmTools.WebApi;
 
@@ -41,27 +44,60 @@ internal sealed class SqlEditor(IEnvironmentSelection environments, CliBackendCl
         var plan = result.GetProperty("sqlPlan");
         var xml = plan.GetProperty("translation").GetProperty("fetchXml").GetString()!;
         var entitySet = plan.GetProperty("entitySet").GetString()!;
-        var columns = plan.GetProperty("columns").EnumerateArray().Select(c => c.GetProperty("name").GetString()!).ToArray();
+        var columns = plan.GetProperty("columns").EnumerateArray().Select(c => c.Clone()).ToArray();
         var having = plan.TryGetProperty("having", out var filter) ? filter.Deserialize<SqlHavingPlan>(PlanJson) : null;
+        var translation = plan.GetProperty("translation");
+        var window = translation.TryGetProperty("window", out var windowElement)
+            ? windowElement.Deserialize<SqlWindow>(PlanJson) : null;
         return new(xml, pageSize, (fetchXml, ct) => transport.ReadSqlPageAsync(environment, entitySet, fetchXml, columns, ct),
-            environmentName: environment.Name, having: having);
+            environmentName: environment.Name, having: having, window: window);
     }
 
     internal async Task<string> PreviewAsync(SqlEditorInput input, bool explain, CancellationToken token)
     {
         var (environment, result) = await PrepareAsync(input, token, formatFetchXml: !explain).ConfigureAwait(false);
         if (!explain)
-            return result.GetProperty("sqlPlan").GetProperty("translation").GetProperty("fetchXml").GetString()!;
+        {
+            var translation = result.GetProperty("sqlPlan").GetProperty("translation");
+            var xml = translation.GetProperty("fetchXml").GetString()!;
+            if (!translation.TryGetProperty("window", out var windowValue) || windowValue.ValueKind != JsonValueKind.Object)
+                return xml;
+            var document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
+            int pageSize = FetchXmlOptions.Instance.PageSize;
+            document.Root!.SetAttributeValue("count", pageSize > 0 ? pageSize : FetchXmlRun.DefaultPageSize);
+            document.Root.SetAttributeValue("page", 1);
+            return document.ToString();
+        }
         var plan = result.GetProperty("sqlExplanation");
         var operators = plan.GetProperty("operators").EnumerateArray().Select(operation =>
             $"  {operation.GetProperty("id").GetInt32()}. {operation.GetProperty("kind").GetString()} ({operation.GetProperty("location").GetString()})" +
             (operation.TryGetProperty("delegated", out var delegated)
                 ? " — " + string.Join(", ", delegated.EnumerateArray().Select(item => item.GetString())) : ""));
         var description = $"Planned execution in {environment.Name}\r\n\r\n" + string.Join("\r\n", operators);
+        if (plan.TryGetProperty("window", out var window) && window.ValueKind == JsonValueKind.Object)
+            description += $"\r\n\r\nClient-side window: skip {window.GetProperty("offset").GetInt32()} rows, " +
+                $"fetch {window.GetProperty("fetch").GetInt32()} rows.\r\nEffective order: " +
+                string.Join(", ", plan.GetProperty("effectiveOrder").EnumerateArray().Select(item => item.GetString()));
+        if (plan.TryGetProperty("wildcard", out var wildcard))
+        {
+            AppendWildcard(wildcard);
+        }
+        if (plan.TryGetProperty("wildcards", out var wildcards))
+            foreach (var item in wildcards.EnumerateArray()) AppendWildcard(item);
         if (result.GetProperty("sqlPlan").TryGetProperty("having", out var filter) &&
             filter.Deserialize<SqlHavingPlan>(PlanJson) is { } having)
             description += "\r\n\r\nHAVING " + DescribeHaving(having);
         return description;
+
+        void AppendWildcard(JsonElement item)
+        {
+            var source = item.TryGetProperty("source", out var qualifier) ? $" ({qualifier.GetString()})" : "";
+            description += $"\r\n\r\nWildcard selected{source}:\r\n  " +
+                string.Join(", ", item.GetProperty("selected").EnumerateArray().Select(column => column.GetString()));
+            var excluded = item.GetProperty("excluded").EnumerateArray().Select(column =>
+                $"  {column.GetProperty("column").GetString()}: {column.GetProperty("reason").GetString()}").ToArray();
+            if (excluded.Length != 0) description += $"\r\n\r\nWildcard excluded{source}:\r\n" + string.Join("\r\n", excluded);
+        }
     }
 
     private static string DescribeHaving(SqlHavingPlan filter)
@@ -138,10 +174,15 @@ internal sealed class SqlResultsMarginProvider(SqlEditor editor, ITextDocumentFa
         string name, bool isRight)
     {
         if (!view.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
-        documents.TryGetTextDocument(view.TextDataModel.DocumentBuffer, out var document);
-        var margin = view.Properties.GetOrCreateSingletonProperty(() =>
-            new BrowserMargin(view, document, editor.StartAsync, editor.PreviewAsync));
+        var margin = GetOrCreateMargin(view, editor, documents);
         return new EditorMarginHost(margin.Placement, name, isRight);
+    }
+
+    internal static BrowserMargin GetOrCreateMargin(ITextView view, SqlEditor editor, ITextDocumentFactoryService documents)
+    {
+        documents.TryGetTextDocument(view.TextDataModel.DocumentBuffer, out var document);
+        return view.Properties.GetOrCreateSingletonProperty(() =>
+            new BrowserMargin(view, document, editor.StartAsync, editor.PreviewAsync));
     }
 }
 
@@ -156,4 +197,33 @@ internal sealed class SqlRightResultsMarginProvider(SqlEditor editor, ITextDocum
 {
     public IWpfTextViewMargin? CreateMargin(IWpfTextViewHost host, IWpfTextViewMargin marginContainer) =>
         SqlResultsMarginProvider.Create(host.TextView, editor, documents, nameof(SqlRightResultsMarginProvider), isRight: true);
+}
+
+[Export(typeof(IViewTaggerProvider))]
+[ContentType(SqlContentType.Name)]
+[TagType(typeof(InterLineAdornmentTag)), TextViewRole(PredefinedTextViewRoles.Document)]
+[method: ImportingConstructor]
+internal sealed class SqlActionProvider(SqlEditor editor, ITextDocumentFactoryService documents) : IViewTaggerProvider
+{
+    public ITagger<T>? CreateTagger<T>(ITextView view, ITextBuffer buffer) where T : ITag
+    {
+        if (view.TextBuffer != buffer || view is not IWpfTextView ||
+            !view.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
+        var margin = SqlResultsMarginProvider.GetOrCreateMargin(view, editor, documents);
+        return view.Properties.GetOrCreateSingletonProperty(() => new EditorQueryActionTagger(
+            view, margin, FindActionPosition,
+            "Execute the SQL document or selection using the selected Xrm Tools environment.")) as ITagger<T>;
+    }
+
+    internal static int? FindActionPosition(string text)
+    {
+        foreach (var span in DataverseSqlCompiler.Classify(text))
+        {
+            if (span.Color == SqlColor.Comment) continue;
+            return span.Color == SqlColor.Keyword && span.Length == 6 &&
+                string.Compare(text, span.Offset, "SELECT", 0, 6, StringComparison.OrdinalIgnoreCase) == 0
+                ? span.Offset : null;
+        }
+        return null;
+    }
 }

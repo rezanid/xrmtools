@@ -17,6 +17,285 @@ using Xunit;
 
 public sealed class SqlCodeGeneratorTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedMethodSendsProjectionAliasOrderingAsSourceColumn(bool nullableEnabled)
+    {
+        var fetch = DataverseSqlCompiler.Compile("SELECT TOP (1) c.fullname AS contact_name FROM contact AS c ORDER BY CONTACT_NAME DESC");
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch.FetchXml, 1), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var xml = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        var order = Assert.Single(xml.Descendants("order"));
+        Assert.Equal("fullname", (string)order.Attribute("attribute"));
+        Assert.Equal("true", (string)order.Attribute("descending"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedLookupFilterBindsGuidInScalarAndList(bool nullableEnabled)
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="parentcustomerid" alias="customer" />
+            <filter type="or"><condition attribute="parentcustomerid" operator="eq" value="" />
+            <condition attribute="ownerid" operator="in"><value>00000000-0000-0000-0000-000000000001</value><value></value></condition>
+            </filter></entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1),
+            [new("id", "Uniqueidentifier", [0], [new(1, 1)])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        serviceType.GetField("LookupRows").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        var id = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var row = Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, id })).Cast<object>());
+        var attributes = (IDictionary)row.GetType().GetProperty("Attributes").GetValue(row);
+        Assert.Same(serviceType.GetField("LastLookup").GetValue(service),
+            attributes["customer"].GetType().GetProperty("Value").GetValue(attributes["customer"]));
+        var xml = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        Assert.Equal(id.ToString("D"), (string)xml.Descendants("condition").First().Attribute("value"));
+        Assert.Equal(id.ToString("D"), xml.Descendants("value").Last().Value);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedWindowSkipsAndStopsAcrossPages(bool nullableEnabled)
+    {
+        var plan = new SqlCodeGenerationPlan(new("contact",
+            "<fetch><entity name='contact'><attribute name='fullname' /><order attribute='contactid' /></entity></fetch>",
+            null, new SqlWindow(1, 1)), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var requests = (List<string>)serviceType.GetField("Requests").GetValue(service);
+        Assert.Equal(2, requests.Count);
+        Assert.Equal("<cookie page='1' />", (string)XElement.Parse(requests[1]).Attribute("paging-cookie"));
+    }
+
+    [Fact]
+    public void GeneratedWindowChecksSimplePagingLimitBeforeReturningFinalRow()
+    {
+        var plan = new SqlCodeGenerationPlan(new("contact",
+            "<fetch><entity name='contact'><attribute name='fullname' /><order attribute='contactid' /></entity></fetch>",
+            null, new SqlWindow(49999, 1)), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("SimplePaging").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+
+        var rows = ((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>();
+        Assert.Throws<InvalidOperationException>(() => rows.ToList());
+        Assert.Equal(100, ((List<string>)serviceType.GetField("Requests").GetValue(service)).Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedJoinedWildcardKeepsQualifiedSdkValues(bool nullableEnabled)
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="ownerid" alias="c.ownerid" />
+            <link-entity name="systemuser" alias="u" link-type="outer"><attribute name="businessunitid" alias="u.businessunitid" /></link-entity>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        serviceType.GetField("LookupRows").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        var row = Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var attributes = (IDictionary)row.GetType().GetProperty("Attributes").GetValue(row);
+        foreach (var name in new[] { "c.ownerid", "u.businessunitid" })
+            Assert.Same(serviceType.GetField("LastLookup").GetValue(service),
+                attributes[name].GetType().GetProperty("Value").GetValue(attributes[name]));
+        var xml = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        Assert.Equal(new[] { "c.ownerid", "u.businessunitid" },
+            xml.Descendants("attribute").Select(attribute => (string)attribute.Attribute("alias")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedWildcardPlanUsesExplicitAttributes(bool nullableEnabled)
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="contactid" /><attribute name="fullname" />
+            <attribute name="ownerid" /><attribute name="new_interests" /></entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var xml = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        Assert.Equal(new[] { "contactid", "fullname", "ownerid", "new_interests" },
+            xml.Descendants("attribute").Select(attribute => (string)attribute.Attribute("name")));
+        Assert.Empty(xml.Descendants("all-attributes"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedMethodReturnsSdkLookupAndAliasedLookupUnchanged(bool nullableEnabled)
+    {
+        var fetch = DataverseSqlCompiler.Compile("SELECT TOP (1) c.ownerid, c.parentcustomerid AS customer FROM contact AS c");
+        var assembly = Compile(SqlCodeGenerator.Render(fetch, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        serviceType.GetField("LookupRows").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        var row = Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var attributes = (IDictionary)row.GetType().GetProperty("Attributes").GetValue(row);
+        Assert.Same(serviceType.GetField("LastLookup").GetValue(service), attributes["ownerid"]);
+        Assert.Same(serviceType.GetField("LastLookup").GetValue(service),
+            attributes["customer"].GetType().GetProperty("Value").GetValue(attributes["customer"]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedMethodReturnsJoinedAliasedSdkLookupUnchanged(bool nullableEnabled)
+    {
+        const string sql = "SELECT TOP (1) c.fullname, u.businessunitid AS unit FROM contact AS c " +
+            "LEFT JOIN systemuser AS u ON c.createdby = u.systemuserid";
+        var fetch = DataverseSqlCompiler.Emit(DataverseSqlCompiler.Parse(sql), sql.Length);
+        var assembly = Compile(SqlCodeGenerator.Render(fetch, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        serviceType.GetField("LookupRows").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        var row = Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var attributes = (IDictionary)row.GetType().GetProperty("Attributes").GetValue(row);
+        Assert.Same(serviceType.GetField("LastLookup").GetValue(service),
+            attributes["unit"].GetType().GetProperty("Value").GetValue(attributes["unit"]));
+        var xml = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        Assert.Equal("outer", (string)Assert.Single(xml.Descendants("link-entity")).Attribute("link-type"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GeneratedMethodReturnsSdkMultiChoiceValuesUnchanged(bool nullableEnabled)
+    {
+        var fetch = DataverseSqlCompiler.Compile("SELECT TOP (1) c.new_interests AS interests FROM contact AS c");
+        var assembly = Compile(SqlCodeGenerator.Render(fetch, "Contacts", "Sample"), nullableEnabled);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        serviceType.GetField("ChoiceRows").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        var row = Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+        var attributes = (IDictionary)row.GetType().GetProperty("Attributes").GetValue(row);
+        var aliased = attributes["interests"];
+        var choices = aliased.GetType().GetProperty("Value").GetValue(aliased);
+        Assert.Same(serviceType.GetField("LastChoice").GetValue(service), choices);
+        Assert.Equal(new[] { 1, 2 }, ((IEnumerable)choices).Cast<object>().Select(option =>
+            (int)option.GetType().GetProperty("Value").GetValue(option)));
+    }
+
+    [Fact]
+    public void GeneratedMethodSendsMultiChoiceConditionsAndBindsEachValue()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="fullname" />
+            <filter type="or"><condition attribute="new_interests" operator="contain-values"><value></value><value>2</value></condition>
+            <condition attribute="new_interests" operator="not-contain-values"><value></value></condition></filter>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1),
+            [new("interest", "Integer", [], [new(0, 0), new(1, 0)])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, 1 })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        var conditions = request.Descendants("condition").ToArray();
+        Assert.Equal(new[] { "contain-values", "not-contain-values" }, conditions.Select(c => (string)c.Attribute("operator")));
+        Assert.Equal(new[] { "1", "2" }, conditions[0].Elements("value").Select(value => value.Value));
+        Assert.Equal(new[] { "1" }, conditions[1].Elements("value").Select(value => value.Value));
+    }
+
+    [Fact]
+    public void GeneratedMethodBindsFiscalPeriodAndYearInOrder()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="fullname" />
+            <filter><condition attribute="createdon" operator="this-fiscal-period" />
+            <condition attribute="createdon" operator="in-fiscal-period-and-year"><value></value><value></value></condition>
+            <condition attribute="createdon" operator="in-fiscal-period-and-year"><value>2</value><value></value></condition></filter>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1),
+            [new("period", "BigInt", [], [new(1, 0)]), new("year", "BigInt", [], [new(1, 1), new(2, 1)])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, 3L, 2026L })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        var conditions = request.Descendants("condition").ToArray();
+        Assert.Null(conditions[0].Attribute("value"));
+        Assert.Equal("in-fiscal-period-and-year", (string)conditions[1].Attribute("operator"));
+        Assert.Equal(new[] { "3", "2026" }, conditions[1].Elements("value").Select(value => value.Value));
+        Assert.Equal(new[] { "2", "2026" }, conditions[2].Elements("value").Select(value => value.Value));
+    }
+
+    [Fact]
+    public void GeneratedMethodSendsCurrentUserPredicatesThroughCallerService()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="contact"><attribute name="fullname" />
+            <filter type="or"><condition attribute="createdby" operator="eq-userid" />
+            <condition attribute="ownerid" operator="eq-useroruserteams" /></filter>
+            </entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("contact", fetch, 1), []);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Contacts", "Sample"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var first = Activator.CreateInstance(serviceType);
+        var second = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(first, true);
+        serviceType.GetField("Limited").SetValue(second, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryContacts");
+        foreach (var service in new[] { first, second })
+        {
+            Assert.Single(((IEnumerable)query.Invoke(null, new[] { service })).Cast<object>());
+            var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+            var conditions = request.Descendants("condition").ToArray();
+            Assert.Equal(new[] { "eq-userid", "eq-useroruserteams" }, conditions.Select(c => (string)c.Attribute("operator")));
+            Assert.All(conditions, condition => Assert.Null(condition.Attribute("value")));
+        }
+    }
+
     [Fact]
     public void GeneratedMethodBindsRelativeDateCountAtRuntime()
     {
@@ -327,6 +606,33 @@ public sealed class SqlCodeGeneratorTests
         Assert.Equal(new[] { " ", "other", name }, request.Descendants("value").Select(value => value.Value));
     }
 
+    [Fact]
+    public void GeneratedMethodKeepsUnaryNotGuardsAndParameterPositions()
+    {
+        const string fetch = """
+            <fetch top="1"><entity name="account"><attribute name="name" /><filter type="and">
+            <filter type="and"><condition attribute="statecode" operator="ne" value="" /><condition attribute="statecode" operator="not-null" /></filter>
+            <filter type="and"><condition attribute="name" operator="not-like" value="" /><condition attribute="name" operator="not-null" /></filter>
+            </filter></entity></fetch>
+            """;
+        var plan = new SqlCodeGenerationPlan(new("account", fetch, 1),
+            [new("state", "Integer", [0]), new("pattern", "String", [2])]);
+        var assembly = Compile(SqlCodeGenerator.Render(plan, "Accounts", "Sample"));
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name.StartsWith("XrmTools"));
+        var serviceType = assembly.GetType("ScriptedService", throwOnError: true);
+        var service = Activator.CreateInstance(serviceType);
+        serviceType.GetField("Limited").SetValue(service, true);
+        var query = assembly.GetType("Sample.SqlQueries", throwOnError: true).GetMethod("QueryAccounts");
+        Assert.Single(((IEnumerable)query.Invoke(null, new object[] { service, 0, "Test%" })).Cast<object>());
+        var request = XElement.Parse(Assert.Single((List<string>)serviceType.GetField("Requests").GetValue(service)));
+        var conditions = request.Descendants("condition").ToArray();
+        Assert.Equal(new[] { "ne", "not-null", "not-like", "not-null" }, conditions.Select(c => (string)c.Attribute("operator")));
+        Assert.Equal("0", (string)conditions[0].Attribute("value"));
+        Assert.Equal("Test%", (string)conditions[2].Attribute("value"));
+        Assert.Null(conditions[1].Attribute("value"));
+        Assert.Null(conditions[3].Attribute("value"));
+    }
+
     [Theory]
     [InlineData("any", true, false)]
     [InlineData("any", true, true)]
@@ -512,6 +818,18 @@ public sealed class SqlCodeGeneratorTests
                 public Money(decimal value) { Value = value; }
                 public decimal Value { get; }
             }
+            public sealed class OptionSetValue
+            {
+                public OptionSetValue(int value) { Value = value; }
+                public int Value { get; }
+            }
+            public sealed class OptionSetValueCollection : List<OptionSetValue> { }
+            public sealed class EntityReference
+            {
+                public EntityReference(string logicalName, System.Guid id) { LogicalName = logicalName; Id = id; }
+                public string LogicalName { get; }
+                public System.Guid Id { get; }
+            }
 
             public sealed class EntityCollection
             {
@@ -536,15 +854,42 @@ public sealed class SqlCodeGeneratorTests
         {
             public readonly List<string> Requests = new List<string>();
             public bool Limited;
+            public bool SimplePaging;
             public bool HavingRows;
+            public bool ChoiceRows;
+            public object LastChoice;
+            public bool LookupRows;
+            public object LastLookup;
 
             public EntityCollection RetrieveMultiple(QueryBase query)
             {
                 Requests.Add(((FetchExpression)query).Query);
+                if (SimplePaging)
+                {
+                    var simplePage = new EntityCollection { MoreRecords = true };
+                    for (int i = 0; i < 500; i++) simplePage.Entities.Add(new Entity());
+                    return simplePage;
+                }
                 var more = !Limited && Requests.Count == 1;
                 var page = new EntityCollection { MoreRecords = more, PagingCookie = more ? "<cookie page='1' />" : null };
                 var row = new Entity();
                 if (HavingRows) row.Attributes["total"] = new AliasedValue(new Money(more ? 1m : 5m));
+                if (ChoiceRows)
+                {
+                    var choices = new OptionSetValueCollection { new OptionSetValue(1), new OptionSetValue(2) };
+                    LastChoice = choices;
+                    row.Attributes["interests"] = new AliasedValue(choices);
+                }
+                if (LookupRows)
+                {
+                    var reference = new EntityReference("account", System.Guid.Parse("00000000-0000-0000-0000-000000000001"));
+                    LastLookup = reference;
+                    row.Attributes["ownerid"] = reference;
+                    row.Attributes["customer"] = new AliasedValue(reference);
+                    row.Attributes["unit"] = new AliasedValue(reference);
+                    row.Attributes["c.ownerid"] = new AliasedValue(reference);
+                    row.Attributes["u.businessunitid"] = new AliasedValue(reference);
+                }
                 page.Entities.Add(row);
                 return page;
             }

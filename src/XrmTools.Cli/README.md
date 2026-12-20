@@ -112,7 +112,7 @@ In Visual Studio, open the file in the Xrm Tools SQL editor and choose an enviro
 
 Start a query with **Generate Dataverse SQL query** on a table in Dataverse Explorer. Drop a column from a table in the query to add it to `SELECT`. To add an `INNER JOIN`, drop a related table over the existing table name or drag a direct relationship from either table's **Relations** list. If there are multiple direct relationships for a table drop, choose one from the menu. Type `=` in a choice comparison to get Dataverse choice labels. Selecting a label inserts its numeric value. Use **Format Document** to lay out the clauses, and right-click the results pane to move it to the right or bottom.
 
-See the [Dataverse SQL grammar](SQL-Grammar.md) for all supported syntax, including parameter examples, joins, null handling, aggregation, and paging.
+See the [Writing Dataverse SQL Queries · XrmTools Wiki](https://github.com/rezanid/xrmtools/wiki/Writing-Dataverse-SQL-Queries) for supported syntax, limits, and worked examples covering parameters, joins, `DISTINCT`, `EXISTS`, aggregates, relative dates, fiscal periods, and current-user filters.
 
 To generate a plugin helper in Visual Studio, select a Dataverse environment and use the SQL results toolbar's **Enable SQL code generation** icon on an `.xsql` file in a C# project. It sets the file's **Custom Tool** to `XrmTools SQL Generator`; use the icon again to disable it and remove the generated file. An existing different Custom Tool is not replaced. You can also set and run the Custom Tool manually. For the opening example in `Accounts.xsql`, call `service.QueryAccounts()` from your plugin. The generated method uses the project's Dataverse SDK and accepts typed values at runtime for queries with parameters.
 

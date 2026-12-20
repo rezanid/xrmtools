@@ -8,6 +8,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -196,6 +197,14 @@ internal sealed class SqlCodeGenerator : BaseCodeGeneratorWithSiteAsync
         {
             if (!hasParameters) code.AppendLine("        var query = XElement.Parse(fetchXml, LoadOptions.PreserveWhitespace);");
             var yieldRow = plan.Having is null ? "yield return row;" : "if (MatchesHaving(row)) yield return row;";
+            if (plan.Translation.Window is { } window)
+            {
+                code.AppendLine($"        int skip = {window.Offset.ToString(CultureInfo.InvariantCulture)};");
+                code.AppendLine($"        int remaining = {window.Fetch.ToString(CultureInfo.InvariantCulture)};");
+                yieldRow = "if (skip > 0) { skip--; continue; } remaining--; yield return row; if (remaining == 0) yield break;";
+            }
+            var windowGuard = plan.Translation.Window is null ? "" :
+                """if (string.IsNullOrEmpty(result.PagingCookie) && (cookie == null || result.MoreRecords) && count + result.Entities.Count >= 50000) throw new InvalidOperationException("Dataverse reached the simple paging limit without a paging cookie.");""";
             code.AppendLine($$"""
                     query.SetAttributeValue("count", 500);
                     var cookie = default(string);
@@ -205,6 +214,7 @@ internal sealed class SqlCodeGenerator : BaseCodeGeneratorWithSiteAsync
                         query.SetAttributeValue("page", page.ToString(CultureInfo.InvariantCulture));
                         query.SetAttributeValue("paging-cookie", cookie);
                         var result = service.RetrieveMultiple(new FetchExpression(Serialize(query)));
+                        {{windowGuard}}
                         foreach (var row in result.Entities)
                         {
                             count++;

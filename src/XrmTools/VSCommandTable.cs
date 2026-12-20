@@ -59,7 +59,8 @@ namespace XrmTools
         public static readonly Guid ODataKeyboardScope = new Guid(ODataKeyboardScopeString);
         public const string FetchXmlKeyboardScopeString = "6a1e915b-c4ab-4aad-bd90-7b35c16db084";
         public static readonly Guid FetchXmlKeyboardScope = new Guid(FetchXmlKeyboardScopeString);
-        public static readonly Guid SqlKeyboardScope = new Guid("06b03c18-b50a-4f16-84c6-1b11c59422d4");
+        public const string SqlKeyboardScopeString = "06b03c18-b50a-4f16-84c6-1b11c59422d4";
+        public static readonly Guid SqlKeyboardScope = new Guid(SqlKeyboardScopeString);
     }
 
     /// <summary>

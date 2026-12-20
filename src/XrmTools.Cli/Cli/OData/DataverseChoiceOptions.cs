@@ -30,6 +30,9 @@ internal sealed class DataverseChoiceOptions
 
     public static DataverseChoiceOptions Empty { get; } = new([]);
 
+    internal Dictionary<string, string> Labels() =>
+        options.ToDictionary(option => option.Number, option => option.Label, StringComparer.Ordinal);
+
     public QueryCompletion[] Complete(ReadOnlySpan<char> prefix, UrlSpan replacement)
     {
         var items = new List<QueryCompletion>();

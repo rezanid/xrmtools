@@ -24,7 +24,7 @@ internal sealed record ExplorerView(Guid? SavedQueryId, string? Name, string? De
 
 internal sealed record ExplorerColumn(string? LogicalName, string? SchemaName, string DisplayName, string Description,
     string ColumnType, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustom, DateTime? ModifiedOn,
-    string? AttributeOf = null);
+    string? AttributeOf = null, bool? IsValidForRead = null);
 
 internal enum ExplorerRelationKind { ManyToOne, OneToMany, ManyToMany }
 

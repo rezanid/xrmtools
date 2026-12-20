@@ -20,6 +20,28 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, int?>>? stringLengths)
 {
+    private static readonly (string Name, string Signature, string Operator)[] PredicateFunctions =
+    [
+        ("IS_TODAY", "IS_TODAY(date column)", "today"),
+        ("IS_YESTERDAY", "IS_YESTERDAY(date column)", "yesterday"),
+        ("IN_LAST_DAYS", "IN_LAST_DAYS(date column, count)", "last-x-days"),
+        ("IN_NEXT_DAYS", "IN_NEXT_DAYS(date column, count)", "next-x-days"),
+        ("IN_LAST_HOURS", "IN_LAST_HOURS(date and time column, count)", "last-x-hours"),
+        ("IN_NEXT_HOURS", "IN_NEXT_HOURS(date and time column, count)", "next-x-hours"),
+        ("IS_THIS_FISCAL_YEAR", "IS_THIS_FISCAL_YEAR(date column)", "this-fiscal-year"),
+        ("IS_THIS_FISCAL_PERIOD", "IS_THIS_FISCAL_PERIOD(date column)", "this-fiscal-period"),
+        ("IN_FISCAL_PERIOD_AND_YEAR", "IN_FISCAL_PERIOD_AND_YEAR(date column, period, year)", "in-fiscal-period-and-year"),
+        ("IS_CURRENT_USER", "IS_CURRENT_USER(user ID column)", "eq-userid"),
+        ("IS_CURRENT_USER_OR_TEAM", "IS_CURRENT_USER_OR_TEAM(owner column)", "eq-useroruserteams"),
+        ("IS_DESCENDANT_OF", "IS_DESCENDANT_OF(primary ID column, root GUID)", "under"),
+        ("IS_SELF_OR_DESCENDANT_OF", "IS_SELF_OR_DESCENDANT_OF(primary ID column, root GUID)", "eq-or-under"),
+        ("CONTAINS_CHOICES", "CONTAINS_CHOICES(multi-select choice column, value [, ...])", "contain-values"),
+        ("NOT_CONTAINS_CHOICES", "NOT_CONTAINS_CHOICES(multi-select choice column, value [, ...])", "not-contain-values")
+    ];
+    private static readonly SqlCompletionLabel[] PredicateNames = PredicateFunctions
+        .Select(function => new SqlCompletionLabel(function.Name, 3, function.Signature, new("function")))
+        .Append(new("NOT", 14, "NOT predicate", new("keyword"))).ToArray();
+
     private readonly Dictionary<string, Document> documents = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConditionalWeakTable<DataverseTableSuggestion[], SqlCompletionLabel[]> sortedTables = new();
@@ -187,20 +209,16 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
             return Array.Empty<CompletionItem>();
         var selected = environment;
         var revision = environmentRevision;
-        var relativeStart = DataverseSqlCompiler.FindRelativePredicateCompletionStart(document.Text, caret);
-        SqlCompletionLabel[] relativeNames =
-        [
-            new("TODAY", 3, "TODAY(date column)", new("function")),
-            new("YESTERDAY", 3, "YESTERDAY(date column)", new("function")),
-            new("LAST_X_DAYS", 3, "LAST_X_DAYS(date column, count)", new("function")),
-            new("NEXT_X_DAYS", 3, "NEXT_X_DAYS(date column, count)", new("function"))
-        ];
+        if (DataverseSqlCompiler.FindWindowCompletion(document.Text, caret) is { } windowCompletion)
+            return Items(windowCompletion.Keywords.Select(keyword =>
+                new SqlCompletionLabel(keyword, 14, "OFFSET/FETCH clause", new("keyword"))).ToArray(), windowCompletion.Start);
+        var predicateStart = DataverseSqlCompiler.FindPredicateCompletionStart(document.Text, caret);
         if (DataverseSqlCompiler.FindHavingAliasCompletion(document.Text, caret) is { } having)
             return Items(having.Aliases.Select(alias => new SqlCompletionLabel(alias, 5, "Aggregate alias", new("column"))).ToArray(), having.Start);
         if (DataverseSqlCompiler.FindTableCompletion(document.Text[..caret]) is { Start: var tableStart, JoinOffset: var joinOffset })
         {
             if (selected is null)
-                return relativeStart is { } offlineStart ? Items(relativeNames, offlineStart) : Array.Empty<CompletionItem>();
+                return predicateStart is { } offlineStart ? Items(PredicateNames, offlineStart) : Array.Empty<CompletionItem>();
             var names = tables.GetOrLoad(selected);
             if (names.Pending is { } pending && names.Value is null)
             {
@@ -221,12 +239,42 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
             }
             return Items(items, tableStart);
         }
-        if (selected is null) return Array.Empty<CompletionItem>();
-        if (choices is not null && DataverseSqlCompiler.FindChoiceCompletion(document.Text, caret) is { } operand)
+        var orderAliases = DataverseSqlCompiler.FindOrderAliasCompletion(document.Text, caret);
+        var aliasLabels = orderAliases?.Aliases.Select(alias =>
+            new SqlCompletionLabel(alias, 5, "Projection alias", new("column"))).ToArray();
+        if (selected is null)
+            return orderAliases is { } offlineOrder ? Items(aliasLabels!, offlineOrder.Start) :
+                predicateStart is { } offlineStart ? Items(PredicateNames, offlineStart) : Array.Empty<CompletionItem>();
+        var multiChoiceOperand = DataverseSqlCompiler.FindMultiChoiceCompletion(document.Text, caret);
+        var valueSlot = multiChoiceOperand ?? DataverseSqlCompiler.FindChoiceCompletion(document.Text, caret);
+        if (multiChoiceOperand is null && valueSlot is { } lookupOperand)
+        {
+            var table = await GetDetailsAsync(lookupOperand.Table);
+            var column = table?.Columns.FirstOrDefault(c => string.Equals(c.LogicalName, lookupOperand.Column, StringComparison.OrdinalIgnoreCase));
+            if (column is not null && SqlQueryService.IsLookup(DataverseEditorMetadata.NormalizeType(column.ColumnType)))
+            {
+                var range = new Range(SqlTextPosition.PositionAt(document.Text, lookupOperand.Start), SqlTextPosition.PositionAt(document.Text, lookupOperand.End));
+                return new[] { new CompletionItem("@recordId", 6, new(range, "@recordId"), "GUID parameter", Data: new("parameter")) };
+            }
+        }
+        if (caret > 0 && char.IsWhiteSpace(document.Text[caret - 1]))
+        {
+            var probe = document.Text[..caret] + "= ";
+            if (DataverseSqlCompiler.FindChoiceCompletion(probe, probe.Length) is { } operatorSlot)
+            {
+                var table = await GetDetailsAsync(operatorSlot.Table);
+                var column = table?.Columns.FirstOrDefault(c => string.Equals(c.LogicalName, operatorSlot.Column, StringComparison.OrdinalIgnoreCase));
+                if (column is not null && SqlQueryService.IsLookup(DataverseEditorMetadata.NormalizeType(column.ColumnType)))
+                    return Items(new[] { "=", "IN", "IS NULL", "IS NOT NULL" }.Select(value =>
+                        new SqlCompletionLabel(value, 14, "Lookup filter", new("keyword"))).ToArray(), caret);
+            }
+        }
+        if (choices is not null && valueSlot is { } operand)
         {
             var table = await GetDetailsAsync(operand.Table);
             var type = DataverseChoiceOptions.MetadataTypeForColumn(table?.Columns.FirstOrDefault(c => c.LogicalName == operand.Column)?.ColumnType);
-            if (type is null || type == "MultiSelectPicklistAttributeMetadata") return Array.Empty<CompletionItem>();
+            if (type is null || (type == "MultiSelectPicklistAttributeMetadata") != (multiChoiceOperand is not null))
+                return Array.Empty<CompletionItem>();
             var key = (selected, new DataverseChoiceColumn(operand.Table, operand.Column), type);
             var options = choices.GetOrLoad(key);
             if (options.Value is null && options.Pending is { } load)
@@ -241,12 +289,14 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                     Data: new("number"), FilterText: value.FilterText)).ToArray();
         }
         if (DataverseSqlCompiler.FindColumnCompletion(document.Text, caret) is not { } slot)
-            return relativeStart is { } nameStart ? Items(relativeNames, nameStart) : Array.Empty<CompletionItem>();
+            return orderAliases is { } aliasSlot ? Items(aliasLabels!, aliasSlot.Start) :
+                predicateStart is { } nameStart ? Items(PredicateNames, nameStart) : Array.Empty<CompletionItem>();
         HashSet<string>? projected = null;
         if (slot.Aggregate == SqlAggregateKind.None && document.Analysis.Query is { } query && caret < query.Table.Offset)
         {
             foreach (var projection in query.Columns)
             {
+                if (projection.IsWildcard) continue;
                 var name = projection.Column.Name;
                 var tableName = query.SourceAt(query.SourceIndex(projection.Column.Qualifier)).Table.Text;
                 if (projection.Aggregate == SqlAggregateKind.None && tableName == slot.Table && (name.Offset < slot.Start || name.Offset > caret))
@@ -254,8 +304,11 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
             }
         }
         bool dateOnly = DataverseSqlCompiler.IsRelativeDateColumnCompletion(document.Text, caret);
+        bool hierarchy = DataverseSqlCompiler.IsHierarchyColumnCompletion(document.Text, caret);
+        bool multiChoice = DataverseSqlCompiler.IsMultiChoiceColumnCompletion(document.Text, caret);
+        var currentUser = DataverseSqlCompiler.FindCurrentUserColumnCompletion(document.Text, caret);
         return await GetDetailsAsync(slot.Table) is { } tableDetails
-            ? Items(WithRelativeNames(sortedColumns.GetValue(tableDetails, static metadata => metadata.Columns
+            ? Items(WithPredicateNames(sortedColumns.GetValue(tableDetails, static metadata => metadata.Columns
                 .Where(column => column.AttributeOf is null && column.LogicalName is not null)
                 .OrderBy(column => column.LogicalName, StringComparer.OrdinalIgnoreCase)
                 .Select(column =>
@@ -264,11 +317,15 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                     return new SqlCompletionLabel(column.LogicalName!, 5,
                         DataverseEditorMetadata.Detail(column.LogicalName!, column.DisplayName, type),
                         new(DataverseEditorMetadata.ColumnSymbol(type)), type);
-                }).ToArray())), slot.Start, projected, slot.Aggregate, dateOnly)
-            : relativeStart is { } fallbackStart ? Items(relativeNames, fallbackStart) : Array.Empty<CompletionItem>();
+                }).ToArray())), slot.Start, projected, slot.Aggregate, dateOnly, currentUser,
+                primaryKey: hierarchy ? tableDetails.PrimaryIdAttribute ?? "" : null, multiChoice: multiChoice)
+            : orderAliases is { } fallbackOrder ? Items(aliasLabels!, fallbackOrder.Start) :
+                predicateStart is { } fallbackStart ? Items(PredicateNames, fallbackStart) : Array.Empty<CompletionItem>();
 
-        SqlCompletionLabel[] WithRelativeNames(SqlCompletionLabel[] columns) =>
-            relativeStart == slot.Start ? [.. columns, .. relativeNames] : columns;
+        SqlCompletionLabel[] WithPredicateNames(SqlCompletionLabel[] columns) =>
+            orderAliases is { } order && order.Start == slot.Start
+                ? [.. aliasLabels!, .. columns.Where(column => !order.Aliases.Contains(column.Label, StringComparer.OrdinalIgnoreCase))]
+                : predicateStart == slot.Start ? [.. columns, .. PredicateNames] : columns;
 
         async Task<ExplorerTableMetadata?> GetDetailsAsync(string table)
         {
@@ -283,15 +340,20 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         }
 
         object Items(SqlCompletionLabel[] names, int start, HashSet<string>? excluded = null,
-            SqlAggregateKind aggregate = SqlAggregateKind.None, bool dateOnly = false)
+            SqlAggregateKind aggregate = SqlAggregateKind.None, bool dateOnly = false, SqlCurrentUser currentUser = SqlCurrentUser.None,
+            string? primaryKey = null, bool multiChoice = false)
         {
             var end = caret;
             while (end < document.Text.Length && SqlTextPosition.IsNameCharacter(document.Text[end])) end++;
             var range = new Range(SqlTextPosition.PositionAt(document.Text, start), SqlTextPosition.PositionAt(document.Text, end));
             var prefix = document.Text[start..caret];
-            var matches = prefix.Length == 0 && excluded is null && aggregate == SqlAggregateKind.None && !dateOnly ? names : names.Where(name =>
+            var matches = prefix.Length == 0 && excluded is null && aggregate == SqlAggregateKind.None && !dateOnly &&
+                currentUser == SqlCurrentUser.None && primaryKey is null && !multiChoice ? names : names.Where(name =>
                 DataverseEditorMetadata.MatchesName(name.Label, prefix) && excluded?.Contains(name.Label) != true &&
+                (primaryKey is null || string.Equals(name.Label, primaryKey, StringComparison.OrdinalIgnoreCase)) &&
                 (!dateOnly || name.ColumnType is "DateTime" or "DateTimeType") &&
+                (!multiChoice || name.ColumnType == "MultiSelectPicklist") &&
+                (currentUser == SqlCurrentUser.None || SqlQueryService.SupportsCurrentUserColumn(currentUser, name.ColumnType)) &&
                 SqlQueryService.SupportsAggregateOperand(aggregate, name.ColumnType)).ToArray();
             if (compactCompletion)
                 return new SqlCompletionList(false, new(range), matches);
@@ -303,16 +365,25 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     public async Task<HoverResult?> Hover(CompletionRequest request, CancellationToken token)
     {
         var uri = request.TextDocument.Uri;
-        if (environment is not { } selected || !documents.TryGetValue(uri, out var document) ||
-            document.Analysis.From is not { } from || SqlTextPosition.Offset(document.Text, request.Position) is not int offset)
+        if (!documents.TryGetValue(uri, out var document) ||
+            SqlTextPosition.Offset(document.Text, request.Position) is not int offset)
             return null;
+        var span = DataverseSqlCompiler.Classify(document.Text).FirstOrDefault(token =>
+            token.Color == SqlColor.Keyword && offset >= token.Offset && offset < token.Offset + token.Length);
+        if (span.Length != 0)
+            foreach (var function in PredicateFunctions)
+                if (document.Text.AsSpan(span.Offset, span.Length).Equals(function.Name.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                    return new(new(SqlTextPosition.PositionAt(document.Text, span.Offset),
+                        SqlTextPosition.PositionAt(document.Text, span.Offset + span.Length)),
+                        new("plaintext", $"{function.Signature}\nFetchXML operator: {function.Operator}"));
+        if (environment is not { } selected || document.Analysis.From is not { } from) return null;
         var tableName = from.Table;
         SqlName? columnName = null;
         if (Array.Find(from.Joined, source => Matches(source.Table)) is { Table.Text: not null } linked) tableName = linked.Table;
         else if (!Matches(tableName))
         {
             if (document.Analysis.Query is not { } query) return null;
-            foreach (var column in query.Columns.Where(p => p.Aggregate != SqlAggregateKind.CountRows).Select(p => p.Column)
+            foreach (var column in query.Columns.Where(p => !p.IsWildcard && p.Aggregate != SqlAggregateKind.CountRows).Select(p => p.Column)
                          .Concat(query.Predicates.Select(p => p.Column)).Concat(query.GroupBy ?? [])
                          .Concat(query.Sort.Select(s => s.Column)))
             {

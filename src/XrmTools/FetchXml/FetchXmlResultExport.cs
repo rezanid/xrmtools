@@ -76,6 +76,23 @@ internal sealed class FetchXmlResultExport(
     private static async Task<long> VisitRowsAsync(FetchXmlRun run, Action<JObject> writeRow, IProgress<long>? progress,
         CancellationToken token)
     {
+        if (run.InitialWindow is { } window)
+        {
+            long written = 0;
+            while (true)
+            {
+                var result = await run.FetchWindowAsync(window, token).ConfigureAwait(false);
+                foreach (var row in result.Rows.OfType<JObject>())
+                {
+                    token.ThrowIfCancellationRequested();
+                    writeRow(row);
+                    written++;
+                }
+                progress?.Report(written);
+                if (result.NextWindow is not { } next) return written;
+                window = next;
+            }
+        }
         var (firstPage, cookie) = run.ExportStart;
         long count = 0;
         long read = 0;

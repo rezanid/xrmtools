@@ -13,7 +13,9 @@ using System.Xml;
 using System.Xml.Linq;
 using XrmTools.Sql;
 
-internal sealed record FetchXmlQueryPage(JArray Rows, bool More, string? Cookie, int? UnfilteredCount = null)
+internal sealed record SqlWindowCursor(int Page, string? Cookie, long RowsRead, int Skip, int Remaining);
+internal sealed record FetchXmlQueryPage(JArray Rows, bool More, string? Cookie, int? UnfilteredCount = null,
+    SqlWindowCursor? NextWindow = null)
 {
     internal int CountBeforeFiltering => UnfilteredCount ?? Rows.Count;
 }
@@ -30,12 +32,15 @@ internal sealed class FetchXmlRun
     private readonly List<(int Number, FetchXmlResultSet Rows, long Size)> cache = [];
     private readonly bool hasTop;
     private readonly SqlHavingPlan? having;
+    private readonly SqlWindow? window;
+    private readonly Dictionary<int, SqlWindowCursor> windowBookmarks = [];
 
     internal FetchXmlRun(string xml, int pageSize, Func<string, CancellationToken, Task<FetchXmlQueryPage>> fetch,
-        bool exportFromQueryPage = false, string? environmentName = null, SqlHavingPlan? having = null)
+        bool exportFromQueryPage = false, string? environmentName = null, SqlHavingPlan? having = null, SqlWindow? window = null)
     {
         this.fetch = fetch;
         this.having = having;
+        this.window = window;
         EnvironmentName = environmentName;
         query = XElement.Parse(xml, LoadOptions.PreserveWhitespace);
         hasTop = query.Attribute("top") is not null;
@@ -44,6 +49,7 @@ internal sealed class FetchXmlRun
         FirstPage = hasTop ? 1 : (int?)query.Attribute("page") ?? 1;
         var initialCookie = (string?)query.Attribute("paging-cookie");
         bookmarks.Add(FirstPage, (initialCookie, 0));
+        if (window is not null) windowBookmarks.Add(FirstPage, new(FirstPage, initialCookie, 0, window.Offset, window.Fetch));
         ExportStart = exportFromQueryPage ? (FirstPage, initialCookie) : (1, null);
     }
 
@@ -51,9 +57,11 @@ internal sealed class FetchXmlRun
     internal string? EnvironmentName { get; }
     internal (int Page, string? Cookie) ExportStart { get; }
     internal int CurrentPage { get; private set; }
-    internal bool HasNext => !hasTop && CurrentPage < int.MaxValue && bookmarks.ContainsKey(CurrentPage + 1);
+    internal bool HasNext => !hasTop && CurrentPage < int.MaxValue &&
+        (window is null ? bookmarks.ContainsKey(CurrentPage + 1) : windowBookmarks.ContainsKey(CurrentPage + 1));
     internal bool HasPrevious => CurrentPage > FirstPage;
     internal bool IsLimitedByTop => hasTop;
+    internal SqlWindowCursor? InitialWindow => window is null ? null : new(FirstPage, null, 0, window.Offset, window.Fetch);
 
     internal async Task<(FetchXmlResultSet Rows, FetchXmlQueryPage? Response, long Size)> ReadAsync(int page, CancellationToken token)
     {
@@ -65,7 +73,9 @@ internal sealed class FetchXmlRun
             return (entry.Rows, null, entry.Size);
         }
 
-        var response = await FetchAsync(page, bookmarks[page].Cookie, token).ConfigureAwait(false);
+        var response = window is null
+            ? await FetchAsync(page, bookmarks[page].Cookie, token).ConfigureAwait(false)
+            : await FetchWindowAsync(windowBookmarks[page], token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         var rows = FetchXmlResultSet.Create(response.Rows);
         return (rows, response, EstimateSize(response.Rows) + 16L * rows.Rows.Count * rows.Columns.Count);
@@ -74,7 +84,12 @@ internal sealed class FetchXmlRun
     internal void Show(int page, (FetchXmlResultSet Rows, FetchXmlQueryPage? Response, long Size) result)
     {
         var response = result.Response;
-        if (!hasTop && response is not null)
+        if (window is not null && response is not null)
+        {
+            if (response.NextWindow is { } next && page < int.MaxValue)
+                windowBookmarks[page + 1] = next;
+        }
+        else if (!hasTop && response is not null)
         {
             var (previousCookie, rowsBefore) = bookmarks[page];
             var rowsThrough = rowsBefore + response.CountBeforeFiltering;
@@ -114,6 +129,35 @@ internal sealed class FetchXmlRun
         }
         var response = fetch(Serialize(request), token);
         return having is null ? response : ApplyHavingAsync(response, having, token);
+    }
+
+    internal async Task<FetchXmlQueryPage> FetchWindowAsync(SqlWindowCursor cursor, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var response = await FetchAsync(cursor.Page, cursor.Cookie, token).ConfigureAwait(false);
+            int rawCount = response.CountBeforeFiltering;
+            long rowsRead = cursor.RowsRead + rawCount;
+            int skip = Math.Min(cursor.Skip, response.Rows.Count);
+            int take = Math.Min(cursor.Remaining, response.Rows.Count - skip);
+            var selected = new JArray();
+            for (int i = skip; i < skip + take; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                selected.Add(response.Rows[i]);
+            }
+            int remaining = cursor.Remaining - take;
+            var next = DecodeCookie(response.Cookie);
+            if (next is null && (cursor.Cookie is null || response.More) && rowsRead >= SimplePagingLimit)
+                throw new InvalidOperationException("Dataverse reached the 50,000-row simple paging limit without a paging cookie. Narrow the query or change its sort to support paging cookies.");
+            if (remaining == 0) return new(selected, false, null);
+            if (!response.More) return new(selected, false, null);
+            if (rawCount == 0 || next is not null && next == cursor.Cookie)
+                throw new InvalidOperationException("Dataverse did not advance to the next page.");
+            cursor = new(checked(cursor.Page + 1), next, rowsRead, cursor.Skip - skip, remaining);
+            if (selected.Count != 0) return new(selected, true, null, NextWindow: cursor);
+        }
     }
 
     private static async Task<FetchXmlQueryPage> ApplyHavingAsync(Task<FetchXmlQueryPage> pending, SqlHavingPlan filter, CancellationToken token)

@@ -40,6 +40,7 @@ internal sealed record BackendRequest
     public string? FetchXml { get; init; }
     public string? EntitySet { get; init; }
     public string[]? Columns { get; init; }
+    public SqlOutputColumn[]? SqlColumns { get; init; }
     public Guid? SolutionId { get; init; }
     public Dictionary<string, string[]>? Headers { get; init; }
     public bool Upload { get; init; }
@@ -245,6 +246,26 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                     if (request.SqlCodeGeneration)
                         return result with { SqlCodePlan = await SqlQueryService.PrepareCodeAsync(sql, query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync) };
                     var plan = await SqlQueryService.PrepareAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync, LoadLengthsAsync);
+                    if (!request.SqlFormatFetchXml && plan.Columns.Any(column => column.Type == "MultiSelectPicklist"))
+                    {
+                        var labels = new Dictionary<DataverseChoiceColumn, Dictionary<string, string>>();
+                        var output = (SqlOutputColumn[])plan.Columns.Clone();
+                        for (int i = 0; i < output.Length; i++)
+                        {
+                            if (output[i].Type != "MultiSelectPicklist") continue;
+                            var key = new DataverseChoiceColumn(
+                                output[i].SourceTable ?? throw new ConnectionConfigurationException("Missing SQL choice source table."),
+                                output[i].SourceName ?? throw new ConnectionConfigurationException("Missing SQL choice source column."));
+                            if (!labels.TryGetValue(key, out var options))
+                            {
+                                options = (await DataverseChoiceOptions.LoadAsync(connections, sqlProfile, key,
+                                    "MultiSelectPicklistAttributeMetadata", token)).Labels();
+                                labels.Add(key, options);
+                            }
+                            output[i] = output[i] with { ChoiceLabels = options };
+                        }
+                        plan = plan with { Columns = output };
+                    }
                     if (request.SqlFormatFetchXml)
                     {
                         var xml = XrmTools.FetchXml.FetchXmlRun.Serialize(
@@ -256,6 +277,9 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                                 "     Use Explain to see the full plan. ");
                             xml = note + Environment.NewLine + xml;
                         }
+                        if (plan.Translation.Window is { } window)
+                            xml = $"<!-- OFFSET {window.Offset} FETCH NEXT {window.Fetch}: Xrm Tools skips and limits rows client-side; this XML alone does not represent the SQL window. Paging attributes are added at execution. -->"
+                                + Environment.NewLine + xml;
                         plan = plan with { Translation = plan.Translation with { FetchXml = xml } };
                     }
                     return result with { SqlPlan = plan, SqlExplanation = plan.Explain(sqlProfile.Name) };
@@ -275,7 +299,8 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                     var pageToken = deadline.Token;
                     var fetchXml = Required(request.FetchXml);
                     var project = SqlPreparedQuery.CreateProjection(fetchXml,
-                        request.Columns ?? throw new ConnectionConfigurationException("Expected SQL output columns."));
+                        request.SqlColumns ?? request.Columns?.Select(name => new SqlOutputColumn(name, "")).ToArray()
+                            ?? throw new ConnectionConfigurationException("Expected SQL output columns."));
                     var page = await new FetchXml.FetchXmlQueryClient(connections, pageProfile).FetchPageAsync(
                         Required(request.EntitySet), fetchXml, pageToken, preserveDecimals: true);
                     var rows = project(page.Rows);

@@ -1,0 +1,4 @@
+SELECT c.contactid, c.fullname
+FROM contact AS c
+WHERE NOT (c.statecode = 0 OR c.firstname LIKE 'Test%')
+ORDER BY c.contactid;

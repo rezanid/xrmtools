@@ -1,0 +1,3 @@
+SELECT TOP (10) c.*
+FROM contact AS c
+ORDER BY c.contactid;
