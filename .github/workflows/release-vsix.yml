@@ -255,6 +255,25 @@ jobs:
               -not (Test-Path -LiteralPath $publisher -PathType Leaf)) {
             throw 'VsixPublisher.exe from Visual Studio 2026 or later was not found on the runner.'
           }
+          $publisherVersion = (Get-Item -LiteralPath $publisher).VersionInfo
+          if ($publisherVersion.FileMajorPart -eq 18 -and $publisherVersion.FileMinorPart -eq 13 -and
+              $publisherVersion.FileBuildPart -eq 1091) {
+            # 18.13.1091 can reject valid publishing credentials at upload (publish-marketplace#4).
+            $packageVersion = '18.12.1606'
+            $packageDir = Join-Path $env:RUNNER_TEMP "xrmtools-vsixpublisher-$packageVersion"
+            New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
+            $archive = Join-Path $packageDir 'buildtools.zip'
+            $packageUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$packageVersion/microsoft.vssdk.buildtools.$packageVersion.nupkg"
+            Write-Warning "VsixPublisher $($publisherVersion.FileVersion) has a reported upload regression. Using VSSDK BuildTools $packageVersion."
+            Invoke-WebRequest -Uri $packageUrl -OutFile $archive -TimeoutSec 60 -ErrorAction Stop
+            $toolsDir = Join-Path $packageDir 'tools'
+            Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir -Force
+            $candidates = @(Get-ChildItem -LiteralPath $toolsDir -Recurse -Filter VsixPublisher.exe -File)
+            if ($candidates.Count -ne 1) {
+              throw "Expected one VsixPublisher.exe in VSSDK BuildTools $packageVersion."
+            }
+            $publisher = $candidates[0].FullName
+          }
           Write-Host "VsixPublisher version: $((Get-Item -LiteralPath $publisher).VersionInfo.FileVersion)"
 
           $manifestPath = 'vs-publish.json'
