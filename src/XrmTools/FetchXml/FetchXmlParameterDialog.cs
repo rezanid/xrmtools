@@ -18,9 +18,10 @@ internal sealed class FetchXmlParameterDialog : DialogWindow
 {
     private readonly List<(FetchParameter Parameter, TextBox Input)> fields = [];
 
-    internal FetchXmlParameterDialog(IReadOnlyList<FetchParameter> parameters)
+    internal FetchXmlParameterDialog(IReadOnlyList<FetchParameter> parameters,
+        string title = "FetchXML Query Parameters", string action = "Execute")
     {
-        Title = "FetchXML Query Parameters";
+        Title = title;
         Width = 480;
         MaxHeight = Math.Min(600, SystemParameters.WorkArea.Height);
         SizeToContent = SizeToContent.Height;
@@ -32,7 +33,7 @@ internal sealed class FetchXmlParameterDialog : DialogWindow
             HorizontalAlignment = HorizontalAlignment.Right,
             Orientation = Orientation.Horizontal,
         };
-        var execute = new Button { Content = "Execute", IsDefault = true, MinWidth = 80, Kind = ButtonKind.Standard };
+        var execute = new Button { Content = action, IsDefault = true, MinWidth = 80, Kind = ButtonKind.Standard };
         execute.Click += (_, _) => DialogResult = true;
         buttons.Children.Add(execute);
         buttons.Children.Add(new Button
@@ -72,12 +73,12 @@ internal sealed class FetchXmlParameterDialog : DialogWindow
         };
     }
 
-    internal IReadOnlyDictionary<(string Name, bool IsElementParameter), string> GetOverrides()
+    internal IReadOnlyDictionary<(string Name, bool IsElementParameter), string> GetOverrides(bool includeUnchanged = false)
     {
         var values = new Dictionary<(string Name, bool IsElementParameter), string>();
         foreach (var (parameter, input) in fields)
         {
-            if (!string.Equals(input.Text, parameter.DefaultValue ?? string.Empty, StringComparison.Ordinal))
+            if (includeUnchanged || !string.Equals(input.Text, parameter.DefaultValue ?? string.Empty, StringComparison.Ordinal))
                 values.Add((parameter.Name, parameter.IsElementParameter), input.Text);
         }
         return values;

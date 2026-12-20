@@ -1,0 +1,4 @@
+SELECT TOP (20) c.fullname, u.businessunitid AS businessunit
+FROM contact AS c
+LEFT JOIN systemuser AS u ON c.createdby = u.systemuserid
+ORDER BY c.fullname, c.contactid;

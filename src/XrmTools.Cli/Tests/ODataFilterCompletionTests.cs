@@ -3,6 +3,32 @@ namespace XrmTools.Cli.Tests;
 public sealed class ODataFilterCompletionTests
 {
     [Theory]
+    [InlineData("/acc", "accounts")]
+    [InlineData("/accounts?$select=attr", "attribute150")]
+    [InlineData("/accounts?$filter=attr", "attribute150")]
+    public async Task CompletesMetadataPastTheFirstHundredMatches(string target, string expected)
+    {
+        string fields = string.Concat(Enumerable.Range(0, 151).Select(i =>
+            $"<Property Name=\"attribute{i:D3}\" Type=\"Edm.String\" />"));
+        string sets = string.Concat(Enumerable.Range(0, 150).Select(i =>
+            $"<EntitySet Name=\"account{i:D3}\" EntityType=\"Test.account\" />"));
+        string xml = $"""
+            <edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
+              <edmx:DataServices><Schema Namespace="Test" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+                <EntityType Name="account">{fields}</EntityType>
+                <EntityContainer Name="Default">{sets}<EntitySet Name="accounts" EntityType="Test.account" /></EntityContainer>
+              </Schema></edmx:DataServices>
+            </edmx:Edmx>
+            """;
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+        var schema = await DataverseODataSchema.ReadAsync(stream, TestContext.Current.CancellationToken);
+        var items = ODataSemanticCompletion.FindContext(ODataUrlSyntax.Parse(target), target, target.Length,
+            new Uri("https://example.invalid"))?.GetItems(schema, target, target.Length) ?? [];
+        Assert.Equal(151, items.Length);
+        Assert.Contains(items, item => item.Name == expected);
+    }
+
+    [Theory]
     [InlineData("/Categories?$filter=Cat|", "CategoryName")]
     [InlineData("/Categories?$filter=con|", "contains")]
     [InlineData("/Categories?$filter=contains(Cat|,'x')", "CategoryName")]

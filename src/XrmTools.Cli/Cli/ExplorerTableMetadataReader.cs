@@ -77,13 +77,16 @@ internal static class ExplorerTableMetadataReader
             .ToArray();
     }
 
-    internal static async Task<HashSet<string>> ListLogicalNamesAsync(BackendConnections connections, EnvironmentProfile profile,
-        CancellationToken token)
+    internal static async Task<DataverseTableSuggestion[]> ListTableSuggestionsAsync(BackendConnections connections, EnvironmentProfile profile,
+        CancellationToken token, bool includeDisplayNames = true)
     {
-        var tables = await ListPagesAsync(connections, profile, "EntityDefinitions?$select=LogicalName", "table names",
+        const string fields = "LogicalName,TableType,IsActivity,EntitySetName,DataProviderId";
+        var tables = await ListPagesAsync(connections, profile,
+            "EntityDefinitions?$select=" + fields + (includeDisplayNames ? ",DisplayName" : ""), "table names",
             DataverseMetadataJson.Default.PageOfTableSummary, token);
-        return tables.Select(table => table.LogicalName).OfType<string>()
-            .Where(name => name.Length > 0).ToHashSet(StringComparer.Ordinal);
+        return tables.Where(table => !string.IsNullOrWhiteSpace(table.LogicalName))
+            .Select(table => new DataverseTableSuggestion(table.LogicalName!, LabelText(table.DisplayName), table.TableType,
+                table.IsActivity == true, table.EntitySetName, table.DataProviderId)).ToArray();
     }
 
     public static async Task<ExplorerSolution[]> ListSolutionsAsync(BackendConnections connections, EnvironmentProfile profile,
@@ -134,10 +137,10 @@ internal static class ExplorerTableMetadataReader
     {
         ValidateLogicalName(table);
 
-        var typeNameField = includeAttributeTypeName ? ",AttributeTypeName" : "";
+        var typeNameField = includeAttributeTypeName ? ",AttributeTypeName,IsValidForRead" : "";
         var expansion = $"Attributes($select={ColumnFields}{typeNameField}),{RelationAndKeyExpansions}";
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(
-            DataverseWebApi.ApiRoot + $"EntityDefinitions(LogicalName='{table}')?$select=LogicalName,DisplayName,TableType,Description,PrimaryIdAttribute&$expand=" + expansion, UriKind.Relative));
+            DataverseWebApi.ApiRoot + $"EntityDefinitions(LogicalName='{table}')?$select=LogicalName,DisplayName,TableType,Description,PrimaryIdAttribute,EntitySetName&$expand=" + expansion, UriKind.Relative));
         using var response = await connections.SendAsync(profile, request, token, expectedPrincipal: null, readyToSend: null);
         if (!response.IsSuccessStatusCode)
             throw new ConnectionException($"Dataverse could not load metadata for table '{table}' (HTTP {(int)response.StatusCode}).");
@@ -159,8 +162,9 @@ internal static class ExplorerTableMetadataReader
         {
             return new ExplorerColumn(column.LogicalName, column.SchemaName,
                 DisplayName(column.DisplayName, column.LogicalName ?? "Column"),
-                LabelText(column.Description), column.AttributeTypeName?.Value ?? column.AttributeType ?? "Boolean",
-                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn, column.AttributeOf);
+                LabelText(column.Description), column.AttributeTypeName?.Value ?? column.AttributeType ?? "Unknown",
+                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn, column.AttributeOf,
+                column.IsValidForRead);
         }).OrderBy(column => column.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
 
         var relations = (metadata.ManyToOneRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.ManyToOne))
@@ -175,7 +179,33 @@ internal static class ExplorerTableMetadataReader
             .Select(key => new ExplorerKey(key.LogicalName, key.SchemaName,
                 key.DisplayName?.UserLocalizedLabel?.Label ?? key.LogicalName ?? "Key", key.KeyAttributes)).ToArray();
         return new(columns, relations, keys, DisplayName(metadata.DisplayName, table), metadata.TableType,
-            LabelText(metadata.Description), metadata.PrimaryIdAttribute);
+            LabelText(metadata.Description), metadata.PrimaryIdAttribute, metadata.EntitySetName);
+    }
+
+    internal static async Task<IReadOnlyDictionary<string, string?>> ReadDateBehaviorsAsync(
+        BackendConnections connections, EnvironmentProfile profile, string table, CancellationToken token)
+    {
+        ValidateLogicalName(table);
+        var attributes = await ListPagesAsync(connections, profile,
+            $"EntityDefinitions(LogicalName='{table}')/Attributes/Microsoft.Dynamics.CRM.DateTimeAttributeMetadata?$select=LogicalName,DateTimeBehavior",
+            $"date and time metadata for '{table}'", DataverseMetadataJson.Default.PageOfDateAttribute, token);
+        var behaviors = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var attribute in attributes)
+            if (attribute.LogicalName is { } name) behaviors[name] = attribute.DateTimeBehavior?.Value;
+        return behaviors;
+    }
+
+    internal static async Task<IReadOnlyDictionary<string, int?>> ReadStringLengthsAsync(
+        BackendConnections connections, EnvironmentProfile profile, string table, CancellationToken token)
+    {
+        ValidateLogicalName(table);
+        var attributes = await ListPagesAsync(connections, profile,
+            $"EntityDefinitions(LogicalName='{table}')/Attributes/Microsoft.Dynamics.CRM.StringAttributeMetadata?$select=LogicalName,MaxLength",
+            $"string metadata for '{table}'", DataverseMetadataJson.Default.PageOfStringAttribute, token);
+        var lengths = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var attribute in attributes)
+            if (attribute.LogicalName is { } name) lengths[name] = attribute.MaxLength;
+        return lengths;
     }
 
     private static ExplorerRelation ToRelation(Relationship relation, ExplorerRelationKind kind) =>
@@ -203,14 +233,16 @@ internal static class ExplorerTableMetadataReader
     internal sealed record SummaryList<T>(T[]? Value);
     internal sealed record TableSummary(Guid? MetadataId, string? LogicalName, string? SchemaName, string? EntitySetName,
         Label? DisplayName, Label? Description, string? TableType, string? PrimaryIdAttribute,
-        string? PrimaryNameAttribute, string? OwnershipType, DateTime? ModifiedOn);
+        string? PrimaryNameAttribute, string? OwnershipType, DateTime? ModifiedOn, bool? IsActivity = null, Guid? DataProviderId = null);
     internal sealed record TableMetadata(Column[]? Attributes, Relationship[]? ManyToOneRelationships,
         Relationship[]? OneToManyRelationships, ManyToManyRelationship[]? ManyToManyRelationships, Key[]? Keys,
-        Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute);
+        Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute, string? EntitySetName);
     internal sealed record Column(string? LogicalName, string? SchemaName, string? AttributeType, TypeName? AttributeTypeName,
         Label? DisplayName, Label? Description, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustomAttribute,
-        DateTime? ModifiedOn, string? AttributeOf);
+        DateTime? ModifiedOn, string? AttributeOf, bool? IsValidForRead);
     internal sealed record TypeName(string? Value);
+    internal sealed record DateAttribute(string? LogicalName, TypeName? DateTimeBehavior);
+    internal sealed record StringAttribute(string? LogicalName, int? MaxLength);
     internal sealed record Label(LocalizedLabel? UserLocalizedLabel, LocalizedLabel[]? LocalizedLabels);
     internal sealed record LocalizedLabel(string? Label);
     internal sealed record Relationship(string? SchemaName, string? ReferencedEntity, string? ReferencedAttribute,
@@ -224,6 +256,8 @@ internal static class ExplorerTableMetadataReader
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.TableMetadata))]
+[JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.DateAttribute>), TypeInfoPropertyName = "PageOfDateAttribute")]
+[JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.StringAttribute>), TypeInfoPropertyName = "PageOfStringAttribute")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.TableSummary>), TypeInfoPropertyName = "PageOfTableSummary")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerTableMetadataReader.SolutionComponent>), TypeInfoPropertyName = "PageOfSolutionComponent")]
 [JsonSerializable(typeof(ExplorerTableMetadataReader.Page<ExplorerSolution>), TypeInfoPropertyName = "PageOfExplorerSolution")]

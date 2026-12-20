@@ -2,7 +2,7 @@
 namespace XrmTools.CodeCompletion;
 
 using Microsoft.VisualStudio.LanguageServer.Client;
-using Microsoft.VisualStudio.Text.Adornments;
+using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion.Data;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Threading.Tasks;
@@ -19,27 +19,45 @@ internal sealed class DataverseCompletionMiddleLayer : ILanguageClientMiddleLaye
     {
         var result = await sendRequest(methodParam).ConfigureAwait(false);
         var items = result as JArray ?? (result as JObject)?["items"] as JArray;
-        if (items is not null)
-            foreach (var item in items)
-                if (item is JObject entry && entry["data"] is JObject data &&
-                    data["xrmtoolsSymbol"] is JValue { Value: string symbol } && GetIcon(symbol) is { } icon)
-                    entry["_vs_icon"] = new JObject
-                    {
-                        ["ImageId"] = new JObject { ["Guid"] = icon.ImageId.Guid, ["Id"] = icon.ImageId.Id },
-                        ["AutomationName"] = symbol == "table" ? "Dataverse table" : icon.AutomationName
-                    };
+        if (items is null) return result;
+
+        foreach (var item in items)
+        {
+            if (item is not JObject entry || entry["data"] is not JObject data ||
+                data["xrmtoolsSymbol"] is not JValue { Value: string symbol }) continue;
+
+            var category = $"Dataverse {symbol}";
+            if (GetFilter(category) is not { } filter) continue;
+
+            entry["_vs_icon"] = new JObject
+            {
+                ["ImageId"] = new JObject { ["Guid"] = filter.Image.ImageId.Guid, ["Id"] = filter.Image.ImageId.Id },
+                ["AutomationName"] = category
+            };
+
+            // Visual Studio adds its built-in filter from kind before the item manager runs.
+            // Table suggestions already have a Dataverse category and icon.
+            if (symbol is "table" or "standardTable" or "activityTable" or "elasticTable" or "virtualTable")
+                entry.Remove("kind");
+        }
         return result;
     }
 
-    private static ImageElement? GetIcon(string symbol) => symbol switch
+    private static readonly CompletionFilter TableFilter = new("Tables", "T", XrmEntityCompletionFilters.StandardTableIcon);
+
+    internal static CompletionFilter? GetFilter(string? category) => category switch
     {
-        "table" => XrmEntityCompletionFilters.StandardTableIcon,
-        "text" => XrmAttributeCompletionFilters.StringColumnIcon,
-        "boolean" => XrmAttributeCompletionFilters.BooleanColumnIcon,
-        "number" => XrmAttributeCompletionFilters.NumberColumnIcon,
-        "dateTime" => XrmAttributeCompletionFilters.DateTimeColumnIcon,
-        "lookup" or "navigation" => XrmAttributeCompletionFilters.LookupColumnIcon,
-        "column" => XrmAttributeCompletionFilters.MiscColumnIcon,
+        "Dataverse table" => TableFilter,
+        "Dataverse standardTable" => XrmEntityCompletionFilters.StandardTableFilters[0],
+        "Dataverse activityTable" => XrmEntityCompletionFilters.ActivityTableFilters[0],
+        "Dataverse elasticTable" => XrmEntityCompletionFilters.ElasticTableFilters[0],
+        "Dataverse virtualTable" => XrmEntityCompletionFilters.VirtualTableFilters[0],
+        "Dataverse text" => XrmAttributeCompletionFilters.StringColumnFilters[0],
+        "Dataverse boolean" => XrmAttributeCompletionFilters.BooleanColumnFilters[0],
+        "Dataverse number" => XrmAttributeCompletionFilters.NumberColumnFilters[0],
+        "Dataverse dateTime" => XrmAttributeCompletionFilters.DateTimeColumnFilters[0],
+        "Dataverse lookup" or "Dataverse navigation" => XrmAttributeCompletionFilters.LookupColumnFilters[0],
+        "Dataverse column" => XrmAttributeCompletionFilters.MiscColumnFilters[0],
         _ => null
     };
 }

@@ -31,6 +31,14 @@ public sealed class ODataSchemaBindingTests
     [InlineData("/Categories(1)?$filter=Model.QueryFunction(PropertyName='ID')", null)]
     [InlineData("/Categories(1)?$compute=ID as Alias&$select=Alias", null)]
     [InlineData("/OpenResources?$select=DynamicField", null)]
+    [InlineData("/Categories?$filter=Created ge 2026-03-01T10:00:00Z", null)]
+    [InlineData("/Categories?$filter=Created ge 2026-03-01T10:00%2B01:00", null)]
+    [InlineData("/Categories?$filter=Created eq 2026-03-01T10:00:00", "2026-03-01T10:00:00")]
+    [InlineData("/Categories?$filter=2026-02-30 eq Birthday", "2026-02-30")]
+    [InlineData("/Categories?$filter=Birthday in (2024-02-29,2026-02-29)", "2026-02-29")]
+    [InlineData("/Categories?$expand=Products($filter=Created eq @when)&@when='2026-03-01'", "'2026-03-01'")]
+    [InlineData("/Categories?$filter=Birthday eq null", null)]
+    [InlineData("/Categories?$filter=Birthday eq {{birthday}}", null)]
     public async Task BindsKnownResourcesWithoutRejectingDynamicInputs(string target, string? errorToken)
     {
         var schema = await ReadCorpusSchemaAsync();
@@ -59,6 +67,8 @@ public sealed class ODataSchemaBindingTests
                 <Property Name="CategoryName" Type="Edm.String" />
                 <Property Name="Active" Type="Edm.Boolean" />
                 <Property Name="ExternalID" Type="Edm.String" />
+                <Property Name="Created" Type="Edm.DateTimeOffset" />
+                <Property Name="Birthday" Type="Edm.Date" />
                 <Property Name="Address" Type="m.Address" />
                 <Property Name="Thumbnail" Type="Edm.Stream" />
                 <NavigationProperty Name="Products" Type="Collection(m.Product)"/>

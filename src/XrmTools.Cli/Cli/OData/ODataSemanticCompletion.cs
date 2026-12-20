@@ -8,7 +8,8 @@ internal readonly record struct ODataCompletionContext(UrlSpan Replacement, stri
     public const int Limit = 100;
 
     public QueryCompletion[] GetItems(DataverseODataSchema schema, string target, int offset,
-        DataverseAlternateKeys? alternateKeys = null, string method = "GET")
+        DataverseAlternateKeys? alternateKeys = null, string method = "GET",
+        IReadOnlyDictionary<string, DataverseTableSuggestion>? tableCatalog = null)
     {
         var prefix = target.AsSpan(Replacement.Start, offset - Replacement.Start);
         if (Filter is { } filter)
@@ -51,41 +52,35 @@ internal readonly record struct ODataCompletionContext(UrlSpan Replacement, stri
                     var detail = navigation.IsCollection ? $"Collection({navigation.TargetType})" : navigation.TargetType;
                     navigations.Add(new(navigation.Name, detail, Replacement, navigation.Name, "navigation"));
                 }
-                if (navigations.Count == Limit) break;
             }
             return navigations.ToArray();
         }
 
         var items = new List<QueryCompletion>();
         var operations = ODataOperationCompletion.GetNames(schema, null, prefix, Replacement, method, HasArguments);
-        int tableLimit = Limit - Math.Min(20, operations.Length);
         foreach (var name in schema.EntitySets)
         {
-            if (name.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                items.Add(new(name, "Dataverse entity set", Replacement, name, "table"));
-            if (items.Count == tableLimit) break;
+            if (name.Equals("Classes", StringComparison.OrdinalIgnoreCase)) continue;
+            if (DataverseEditorMetadata.MatchesName(name, prefix))
+            {
+                var table = tableCatalog?.GetValueOrDefault(name);
+                items.Add(new(name, "Dataverse entity set", Replacement, name, table?.Symbol ?? "table"));
+            }
         }
-        items.AddRange(operations.Take(Limit - items.Count));
+        items.AddRange(operations.Take(Limit));
         return items.ToArray();
     }
 
     public static QueryCompletion[] GetColumnItems(DataverseODataSchema.Column[] columns, ReadOnlySpan<char> prefix, UrlSpan replacement,
         HashSet<string>? used = null)
     {
-        Span<int> matches = stackalloc int[Limit];
-        int count = 0;
-        for (int i = 0; i < columns.Length && count < matches.Length; i++)
-            if (columns[i].Name.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && used?.Contains(columns[i].Name) != true)
-                matches[count++] = i;
-        if (count == 0) return [];
-
-        var items = new QueryCompletion[count];
-        for (int i = 0; i < count; i++)
+        var items = new List<QueryCompletion>();
+        foreach (var column in columns)
         {
-            var column = columns[matches[i]];
-            items[i] = new(column.Name, column.Type, replacement, column.Name, GetColumnSymbol(column));
+            if (DataverseEditorMetadata.MatchesName(column.Name, prefix) && used?.Contains(column.Name) != true)
+                items.Add(new(column.Name, column.Type, replacement, column.Name, GetColumnSymbol(column)));
         }
-        return items;
+        return items.ToArray();
     }
 
     private static string GetColumnSymbol(DataverseODataSchema.Column column) => column.Type switch

@@ -1,6 +1,7 @@
 namespace XrmTools.FetchXml.Margin;
 
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Threading;
 using System;
@@ -19,7 +20,9 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Imaging;
+using XrmTools.Environments;
 using XrmTools.FetchXml.Model;
+using XrmTools.Sql;
 using XrmTools.Helpers;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Options;
@@ -27,6 +30,7 @@ using XrmTools.Shell.Styles;
 using XrmTools.WebApi;
 using EditorMarginPlacement = XrmTools.Shell.Controls.EditorMarginPlacement;
 using ShellButton = XrmTools.Shell.Controls.Button;
+using ShellReadOnlyCodeView = XrmTools.Shell.Controls.ReadOnlyCodeView;
 using ShellContextMenu = XrmTools.Shell.Controls.ContextMenu;
 using ShellDataGrid = XrmTools.Shell.Controls.DataGrid;
 using ShellDataGridTextColumn = XrmTools.Shell.Controls.DataGridTextColumn;
@@ -37,8 +41,16 @@ using static XrmTools.Shell.Controls.EditorToolbarButton;
 
 internal class BrowserMargin : DockPanel, IDisposable
 {
-    private readonly FetchXmlQueryService queries;
-    private readonly FetchXmlDocument document;
+    private readonly FetchXmlQueryService? queries;
+    private readonly FetchXmlDocument? document;
+    private readonly Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>>? startSql;
+    private readonly Func<SqlEditorInput, bool, CancellationToken, Task<string>>? previewSql;
+    private readonly SqlCodeGenerationToggle? codeGenerationToggle;
+    private CancellationTokenSource? activePreview;
+    private bool hasSqlPreview;
+    private ShellReadOnlyCodeView? fetchXmlPreview;
+    private ShellButton? fetchXmlPreviewButton;
+    private readonly string? fileName;
     private readonly ITextView textView;
     private readonly Dictionary<DataGridColumn, int> columnIndexes = [];
     private readonly Thumb splitter = new();
@@ -69,28 +81,54 @@ internal class BrowserMargin : DockPanel, IDisposable
     internal event EventHandler? ExecutionStateChanged;
 
     public BrowserMargin(ITextView textView, FetchXmlQueryService queries, ILogger logger)
-    {
-        this.queries = queries ?? throw new ArgumentNullException(nameof(queries));
-        this.textView = textView ?? throw new ArgumentNullException(nameof(textView));
-        document = textView.TextBuffer.GetFetchXmlDocument(logger);
+        : this(textView, queries, textView.TextBuffer.GetFetchXmlDocument(logger), null, null, null)
+    { }
 
-        Visibility = previewEnabled ? Visibility.Visible : Visibility.Collapsed;
+    internal BrowserMargin(ITextView textView, ITextDocument? sqlDocument,
+        Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>> startSql,
+        Func<SqlEditorInput, bool, CancellationToken, Task<string>> previewSql)
+        : this(textView, null, null, sqlDocument, startSql, previewSql)
+    { }
+
+    private BrowserMargin(ITextView textView, FetchXmlQueryService? queries, FetchXmlDocument? document,
+        ITextDocument? sqlDocument, Func<SqlEditorInput, int, CancellationToken, Task<FetchXmlRun>>? startSql,
+        Func<SqlEditorInput, bool, CancellationToken, Task<string>>? previewSql)
+    {
+        this.queries = queries;
+        this.textView = textView ?? throw new ArgumentNullException(nameof(textView));
+        this.document = document;
+        this.startSql = startSql;
+        this.previewSql = previewSql;
+        fileName = document?.FileName ?? sqlDocument?.FilePath;
+        if (startSql is not null)
+            codeGenerationToggle = new SqlCodeGenerationToggle(textView, sqlDocument, ShowCodeGenerationError);
+
+        Visibility = document is null || previewEnabled ? Visibility.Visible : Visibility.Collapsed;
         SetResourceReference(BackgroundProperty, VsBrushes.ToolWindowBackgroundKey);
 
         Placement = new EditorMarginPlacement(this,
-            FetchXmlOptions.Instance.PreviewWindowLocation == FetchXmlPreviewLocation.Vertical, ConfigureLayout);
-        var layoutMenu = new ShellContextMenu();
-        Placement.AddMoveCommand(layoutMenu);
-        ContextMenu = layoutMenu;
+            document is not null && FetchXmlOptions.Instance.PreviewWindowLocation == FetchXmlPreviewLocation.Vertical, ConfigureLayout);
         CreateMarginControls(CreateResultsView());
         ConfigureLayout(Placement.IsRight);
 
-        Loaded += OnLoaded;
+        textView.Closed += OnViewClosed;
         textView.GotAggregateFocus += OnViewFocus;
         AttachKeyboardScope();
-        textView.Closed += OnViewClosed;
-        document.Parsed += UpdateResults;
-        FetchXmlOptions.Saved += OptionsSaved;
+        var layoutMenu = new ShellContextMenu();
+        Placement.AddMoveCommand(layoutMenu);
+        ContextMenu = layoutMenu;
+        if (document is not null)
+        {
+            Loaded += OnLoaded;
+            document.Parsed += UpdateResults;
+            FetchXmlOptions.Saved += OptionsSaved;
+        }
+        else
+        {
+            textView.TextBuffer.Changed += SqlTextChanged;
+            DataverseEnvironmentProvider.EnvironmentChanged += SqlEnvironmentChanged;
+            codeGenerationToggle?.Refresh();
+        }
     }
 
     internal bool Enabled => !isDisposed;
@@ -105,12 +143,20 @@ internal class BrowserMargin : DockPanel, IDisposable
         Loaded -= OnLoaded;
         textView.GotAggregateFocus -= OnViewFocus;
         textView.Closed -= OnViewClosed;
-        document.Parsed -= UpdateResults;
+        if (document is not null) document.Parsed -= UpdateResults;
         FetchXmlOptions.Saved -= OptionsSaved;
+        if (document is null)
+        {
+            textView.TextBuffer.Changed -= SqlTextChanged;
+            DataverseEnvironmentProvider.EnvironmentChanged -= SqlEnvironmentChanged;
+        }
         resultsGrid.Sorting -= ResultsGridSorting;
         actionButton.Click -= ActionButtonClick;
         resultActions.CancelExport();
+        fetchXmlPreview?.Dispose();
+        codeGenerationToggle?.Dispose();
 
+        activePreview?.Cancel();
         activeFetchCts?.Cancel();
         pendingFetchCts?.Cancel();
         activeFetchCts = null;
@@ -148,10 +194,10 @@ internal class BrowserMargin : DockPanel, IDisposable
         };
         statusText.SetResourceReference(TextBlock.ForegroundProperty, ShellColors.TextFillPrimaryBrushKey);
         actionButton = IconButton();
-        SetIconButtonAction(actionButton, KnownMonikers.Play, "Execute query", "Ctrl+Shift+E");
+        SetExecuteButton();
         actionButton.Click += ActionButtonClick;
         DockPanel.SetDock(actionButton, Dock.Right);
-        resultActions = new FetchXmlResultActions(CaptureResults, () => displayedRun, document.FileName);
+        resultActions = new FetchXmlResultActions(CaptureResults, () => displayedRun, fileName);
         DockPanel.SetDock(resultActions, Dock.Right);
 
         progressIndicator = new ShellProgressControl
@@ -170,6 +216,16 @@ internal class BrowserMargin : DockPanel, IDisposable
         toolbar.Children.Add(resultActions);
         toolbar.Children.Add(actionButton);
         toolbar.Children.Add(progressIndicator);
+        if (previewSql is not null)
+        {
+            fetchXmlPreviewButton = AddPreviewButton("View FetchXML", explain: false);
+            AddPreviewButton("Explain", explain: true);
+            if (codeGenerationToggle is not null)
+            {
+                DockPanel.SetDock(codeGenerationToggle.Button, Dock.Right);
+                toolbar.Children.Add(codeGenerationToggle.Button);
+            }
+        }
         statusLabel = new TextBlock { FontWeight = FontWeights.SemiBold };
         statusBadge = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 4, 10, 4),
             Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center, Child = statusLabel };
@@ -216,6 +272,16 @@ internal class BrowserMargin : DockPanel, IDisposable
         root.Children.Add(resultActions.ExportProgress);
 
         return root;
+
+        ShellButton AddPreviewButton(string label, bool explain)
+        {
+            var button = new ShellButton { Content = label, Kind = ButtonKind.Subtle };
+            button.Click += (_, _) => ThreadHelper.JoinableTaskFactory.RunAsync(() => PreviewSqlAsync(explain))
+                .FileAndForget("XrmTools/Sql/Preview");
+            DockPanel.SetDock(button, Dock.Right);
+            toolbar.Children.Add(button);
+            return button;
+        }
     }
 
     private FrameworkElement CreatePager()
@@ -279,7 +345,8 @@ internal class BrowserMargin : DockPanel, IDisposable
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (!keyboardScopeAttached)
-            keyboardScopeAttached = EditorCommandRouting.TryAttachKeyboardScope(textView, PackageGuids.FetchXmlKeyboardScope);
+            keyboardScopeAttached = EditorCommandRouting.TryAttachKeyboardScope(textView,
+                document is null ? PackageGuids.SqlKeyboardScope : PackageGuids.FetchXmlKeyboardScope);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -289,6 +356,118 @@ internal class BrowserMargin : DockPanel, IDisposable
         {
             ScheduleFetch(200);
         }
+    }
+
+    private void SetExecuteButton()
+    {
+        if (document is null) SetIconButtonAction(actionButton, KnownMonikers.Play, "Execute Dataverse SQL", "Ctrl+Shift+E");
+        else SetIconButtonAction(actionButton, KnownMonikers.Play, "Execute query", "Ctrl+Shift+E");
+    }
+
+    private SqlEditorInput CaptureSqlText()
+    {
+        if (textView.Selection.IsEmpty)
+            return new(textView.TextDataModel.DocumentBuffer.CurrentSnapshot.GetText());
+
+        var selection = textView.Selection.StreamSelectionSpan.SnapshotSpan;
+        var line = selection.Start.GetContainingLine();
+        return new(selection.GetText(), line.LineNumber, selection.Start.Position - line.Start.Position);
+    }
+
+    private void SqlTextChanged(object sender, Microsoft.VisualStudio.Text.TextContentChangedEventArgs args) =>
+        InvalidateSqlPreview("The query changed. Refresh the preview.");
+
+    private void SqlEnvironmentChanged(DataverseEnvironment environment) =>
+        InvalidateSqlPreview("The environment changed. Refresh the preview.");
+
+    private void InvalidateSqlPreview(string message)
+    {
+        ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (isDisposed || !hasSqlPreview) return;
+            activePreview?.Cancel();
+            hasSqlPreview = false;
+            HideFetchXmlPreview();
+            errorDetails.Text = message;
+            errorDetails.Visibility = Visibility.Visible;
+        }).FileAndForget("XrmTools/Sql/InvalidatePreview");
+    }
+
+    private async Task PreviewSqlAsync(bool explain)
+    {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (isDisposed || IsExecuting || previewSql is null) return;
+        if (!explain && fetchXmlPreview is { Visibility: Visibility.Visible })
+        {
+            HideFetchXmlPreview();
+            hasSqlPreview = false;
+            return;
+        }
+        activePreview?.Cancel();
+        HideFetchXmlPreview();
+        using var request = new CancellationTokenSource();
+        activePreview = request;
+        hasSqlPreview = true;
+        var snapshot = textView.TextSnapshot;
+        var source = CaptureSqlText();
+        try
+        {
+            errorDetails.Text = explain ? "Preparing execution plan..." : "Preparing FetchXML...";
+            errorDetails.Visibility = Visibility.Visible;
+            var preview = await previewSql(source, explain, request.Token);
+            if (isDisposed || activePreview != request || request.IsCancellationRequested) return;
+            if (snapshot != textView.TextSnapshot)
+                errorDetails.Text = "The query changed. Refresh the preview.";
+            else if (explain)
+                errorDetails.Text = preview;
+            else
+                ShowFetchXmlPreview(preview);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!isDisposed && activePreview == request && !request.IsCancellationRequested)
+                errorDetails.Text = "Preview canceled.";
+        }
+        catch (Exception error)
+        {
+            if (!isDisposed && activePreview == request && !request.IsCancellationRequested)
+                errorDetails.Text = error.Message;
+        }
+        finally
+        {
+            if (activePreview == request) activePreview = null;
+        }
+    }
+
+    private void ShowFetchXmlPreview(string xml)
+    {
+        if (fetchXmlPreview is null)
+        {
+            fetchXmlPreview = new ShellReadOnlyCodeView
+            {
+                ContentType = FetchXmlPreviewContentType.Name,
+                TextWrapping = TextWrapping.NoWrap,
+                Height = 140,
+                Margin = Spacings.S,
+                Visibility = Visibility.Collapsed
+            };
+            Grid.SetRow(fetchXmlPreview, 1);
+            ((Grid)errorDetails.Parent).Children.Add(fetchXmlPreview);
+        }
+        fetchXmlPreview.Text = xml;
+        errorDetails.Clear();
+        errorDetails.Visibility = Visibility.Collapsed;
+        fetchXmlPreview.Visibility = Visibility.Visible;
+        if (fetchXmlPreviewButton is not null) fetchXmlPreviewButton.Content = "Hide FetchXML";
+    }
+
+    private void HideFetchXmlPreview()
+    {
+        if (fetchXmlPreview is null) return;
+        fetchXmlPreview.Visibility = Visibility.Collapsed;
+        fetchXmlPreview.Text = "";
+        if (fetchXmlPreviewButton is not null) fetchXmlPreviewButton.Content = "View FetchXML";
     }
 
     private void ActionButtonClick(object sender, RoutedEventArgs e) => ExecuteOrCancel();
@@ -353,7 +532,11 @@ internal class BrowserMargin : DockPanel, IDisposable
         activeFetchCts = executionCts;
         isExplicitExecution = promptForParameters || run is not null;
         var cancellationToken = executionCts.Token;
-        var queryText = run is null ? textView.TextSnapshot.GetText() : null;
+        activePreview?.Cancel();
+        hasSqlPreview = false;
+        HideFetchXmlPreview();
+        var queryText = run is null && startSql is null ? textView.TextSnapshot.GetText() : null;
+        var sqlInput = run is null && startSql is not null ? CaptureSqlText() : default;
         int pageSize = FetchXmlOptions.Instance.PageSize;
         var requestId = Guid.NewGuid();
         activeRequestId = requestId;
@@ -369,9 +552,14 @@ internal class BrowserMargin : DockPanel, IDisposable
         {
             if (run is null)
             {
-                var query = await Task.Run(() => FetchXmlExecutionInput.ParseAsync(queryText!, cancellationToken,
-                    promptForParameters ? PromptForParametersAsync : null), cancellationToken).ConfigureAwait(false);
-                run = await queries.StartAsync(query, pageSize, cancellationToken).ConfigureAwait(false);
+                if (startSql is not null)
+                    run = await startSql(sqlInput, pageSize, cancellationToken).ConfigureAwait(false);
+                else
+                {
+                    var query = await Task.Run(() => FetchXmlExecutionInput.ParseAsync(queryText!, cancellationToken,
+                        promptForParameters ? PromptForParametersAsync : null), cancellationToken).ConfigureAwait(false);
+                    run = await queries!.StartAsync(query, pageSize, cancellationToken).ConfigureAwait(false);
+                }
                 page = run.FirstPage;
             }
 
@@ -410,6 +598,8 @@ internal class BrowserMargin : DockPanel, IDisposable
                 {
                     displayedRun = run;
                     ShowResult(resultSet, stopwatch.ElapsedMilliseconds, run.HasNext);
+                    if (run.EnvironmentName is { } environment)
+                        statusText.Text = environment + " | " + statusText.Text;
                 }
                 else
                 {
@@ -433,26 +623,39 @@ internal class BrowserMargin : DockPanel, IDisposable
         return dialog.ShowModal() == true ? dialog.GetOverrides() : null;
     }
 
+    internal static DataTemplate CreateResultHeaderTemplate()
+    {
+        var text = new FrameworkElementFactory(typeof(TextBlock));
+        text.SetBinding(TextBlock.TextProperty, new Binding());
+        return new DataTemplate { VisualTree = text };
+    }
+
     private void ShowResult(FetchXmlResultSet resultSet, long elapsedMilliseconds, bool moreRecords)
     {
         columnIndexes.Clear();
         resultsGrid.ItemsSource = null;
         resultsGrid.Columns.Clear();
 
+        var headerTemplate = CreateResultHeaderTemplate();
         foreach (var resultColumn in resultSet.Columns)
         {
             var valuePath = $"[{resultColumn.Index}]";
+            var displayPath = nameof(FetchXmlResultRow.DisplayValues) + valuePath;
+            const string nullLabel = "<NULL>";
             var elementStyle = new Style(typeof(ShellTextBlock));
             elementStyle.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.NoWrap));
             elementStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
-            elementStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(valuePath)));
+            elementStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,
+                new Binding(displayPath) { TargetNullValue = nullLabel }));
 
             var gridColumn = new ShellDataGridTextColumn
             {
                 Header = resultColumn.Name,
-                Binding = new Binding(valuePath)
+                HeaderTemplate = headerTemplate,
+                Binding = new Binding(displayPath)
                 {
                     Converter = SingleLineTextConverter.Instance,
+                    TargetNullValue = nullLabel,
                     Mode = BindingMode.OneWay,
                 },
                 ClipboardContentBinding = new Binding(valuePath) { Mode = BindingMode.OneWay },
@@ -492,6 +695,14 @@ internal class BrowserMargin : DockPanel, IDisposable
         errorDetails.Visibility = Visibility.Visible;
     }
 
+    private void ShowCodeGenerationError(string message)
+    {
+        SetStatus("Error", 500);
+        statusText.Text = "Code generation setting failed.";
+        errorDetails.Text = message;
+        errorDetails.Visibility = Visibility.Visible;
+    }
+
     private void SetStatus(string label, int code)
     {
         statusLabel.Text = label;
@@ -513,7 +724,7 @@ internal class BrowserMargin : DockPanel, IDisposable
         progressIndicator.IsRunning = loading;
         progressIndicator.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
         if (loading) SetIconButtonAction(actionButton, KnownMonikers.Stop, "Cancel query");
-        else SetIconButtonAction(actionButton, KnownMonikers.Play, "Execute query", "Ctrl+Shift+E");
+        else SetExecuteButton();
         ExecutionStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -552,6 +763,7 @@ internal class BrowserMargin : DockPanel, IDisposable
         };
         splitter.DragCompleted += (_, _) =>
         {
+            if (document is null) return;
             if (Placement.IsRight) FetchXmlOptions.Instance.FetchXmlPreviewWindowWidth = (int)Width;
             else FetchXmlOptions.Instance.FetchXmlPreviewWindowHeight = (int)Height;
             FetchXmlOptions.Instance.Save();
@@ -577,9 +789,9 @@ internal class BrowserMargin : DockPanel, IDisposable
     {
         public static SingleLineTextConverter Instance { get; } = new();
 
-        public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        public object? Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
-            if (value is not string text) return value ?? string.Empty;
+            if (value is not string text) return value;
             return text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
         }
 

@@ -43,6 +43,9 @@ public sealed class RegistrationNotificationTests
             {
                 Name = "Example.Plugins", FilePath = file,
                 Package = package ? new PluginPackage { Name = "Example.Package", Version = "1.0.0", Content = "AA==" } : null,
+                PluginTypes = package
+                    ? [new PluginTypeConfig { Name = "Example.Api", TypeName = "Example.Api", CustomApi = new CustomApi { UniqueName = "new_Api" } }]
+                    : [],
             };
             var metadata = new Mock<IXrmMetaDataService>();
             metadata.Setup(service => service.ParseProjectPluginsAsync(file, It.IsAny<CancellationToken>())).ReturnsAsync(model);

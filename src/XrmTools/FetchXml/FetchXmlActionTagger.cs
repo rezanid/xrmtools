@@ -28,25 +28,30 @@ internal sealed class FetchXmlActionProvider : IViewTaggerProvider
         if (view.TextBuffer != buffer || view is not IWpfTextView ||
             !view.Roles.Contains(PredefinedTextViewRoles.Editable)) return null;
         var margin = view.Properties.GetOrCreateSingletonProperty(() => new BrowserMargin(view, Queries, Logger));
-        return view.Properties.GetOrCreateSingletonProperty(() => new FetchXmlActionTagger(view, margin)) as ITagger<T>;
+        return view.Properties.GetOrCreateSingletonProperty(() => new EditorQueryActionTagger(
+            view, margin, FetchXmlExecutionInput.FindActionPosition,
+            "Execute the FetchXML document using the selected Xrm Tools environment.")) as ITagger<T>;
     }
 }
 
-/// <summary>A single action for the document's fetch root, using the preview's execution command.</summary>
-internal sealed class FetchXmlActionTagger : ITagger<InterLineAdornmentTag>, IDisposable
+internal sealed class EditorQueryActionTagger : ITagger<InterLineAdornmentTag>, IDisposable
 {
     private readonly ITextView view;
     private readonly BrowserMargin margin;
+    private readonly Func<string, int?> findPosition;
+    private readonly string tooltip;
     private ITextSnapshot snapshot;
     private int? position;
     private InterLineAdornmentTag? tag;
     private bool disposed;
     public event EventHandler<SnapshotSpanEventArgs>? TagsChanged;
 
-    internal FetchXmlActionTagger(ITextView view, BrowserMargin margin)
+    internal EditorQueryActionTagger(ITextView view, BrowserMargin margin, Func<string, int?> findPosition, string tooltip)
     {
         this.view = view;
         this.margin = margin;
+        this.findPosition = findPosition;
+        this.tooltip = tooltip;
         snapshot = view.TextSnapshot;
         UpdatePosition();
         view.TextBuffer.Changed += Changed;
@@ -56,7 +61,7 @@ internal sealed class FetchXmlActionTagger : ITagger<InterLineAdornmentTag>, IDi
 
     private void UpdatePosition()
     {
-        position = FetchXmlExecutionInput.FindActionPosition(snapshot.GetText());
+        position = findPosition(snapshot.GetText());
         if (position.HasValue)
             position = snapshot.GetLineFromPosition(position.Value).Start.Position;
         tag = null;
@@ -82,7 +87,7 @@ internal sealed class FetchXmlActionTagger : ITagger<InterLineAdornmentTag>, IDi
             tag = new InterLineAdornmentTag((_, _, _) =>
             {
                 var link = new Hyperlink(new Run(margin.IsExecuting ? "Cancel query" : "Execute query"))
-                { TextDecorations = null, ToolTip = "Execute the FetchXML document using the selected Xrm Tools environment." };
+                { TextDecorations = null, ToolTip = tooltip };
                 link.Click += (_, _) =>
                 {
                     ThreadHelper.ThrowIfNotOnUIThread();

@@ -30,6 +30,9 @@ internal sealed class DataverseChoiceOptions
 
     public static DataverseChoiceOptions Empty { get; } = new([]);
 
+    internal Dictionary<string, string> Labels() =>
+        options.ToDictionary(option => option.Number, option => option.Label, StringComparer.Ordinal);
+
     public QueryCompletion[] Complete(ReadOnlySpan<char> prefix, UrlSpan replacement)
     {
         var items = new List<QueryCompletion>();
@@ -39,7 +42,6 @@ internal sealed class DataverseChoiceOptions
             if (!matchesNumber && !option.Label.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
             items.Add(new(option.Label, option.Number, replacement, option.Number, "number", Kind: 12,
                 FilterText: matchesNumber && !prefix.IsEmpty ? option.Number : option.Label));
-            if (items.Count == ODataCompletionContext.Limit) break;
         }
         return items.ToArray();
     }

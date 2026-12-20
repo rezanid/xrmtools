@@ -110,6 +110,7 @@ internal static class ODataOperationDiagnostics
             "Edm.Guid" => Guid.TryParseExact(value, "D", out _),
             "Edm.String" => value.Length >= 2 && value[0] == '\'' && value[^1] == '\'',
             "Edm.Int32" => int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _),
+            "Edm.Date" or "Edm.DateTimeOffset" => DataverseDateTime.MatchesEdmLiteral(value, parameter.Type),
             _ => true
         };
         return valid ? null : Expected(parameter.Name, parameter.Type);
@@ -147,6 +148,8 @@ internal static class ODataOperationDiagnostics
             "Edm.String" => value.ValueKind == JsonValueKind.String,
             "Edm.Guid" => value.ValueKind == JsonValueKind.String && value.TryGetGuid(out _),
             "Edm.Int32" => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _),
+            "Edm.Date" or "Edm.DateTimeOffset" => value.ValueKind == JsonValueKind.String &&
+                DataverseDateTime.MatchesEdmLiteral(value.GetString(), type),
             _ => true
         };
         return valid ? null : Expected(path, type);

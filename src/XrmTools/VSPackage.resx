@@ -6,4 +6,5 @@
   <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
   <data name="120" xml:space="preserve"><value>Xrm Tools OData Editor</value></data>
   <data name="121" xml:space="preserve"><value>Xrm Tools FetchXML Editor</value></data>
+  <data name="122" xml:space="preserve"><value>Xrm Tools SQL Editor</value></data>
 </root>

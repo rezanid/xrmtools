@@ -10,8 +10,17 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 
+internal static class FetchXmlPreviewContentType
+{
+    internal const string Name = "XrmTools.FetchXmlPreview";
+
+    [Export, Name(Name), BaseDefinition("code")]
+    internal static readonly ContentTypeDefinition Definition = null!;
+}
+
 [Export(typeof(IClassifierProvider))]
 [ContentType(FetchXmlLspContentType.Name)]
+[ContentType(FetchXmlPreviewContentType.Name)]
 internal sealed class FetchXmlClassifierProvider : IClassifierProvider
 {
     [Import] internal IClassificationTypeRegistryService ClassificationRegistry { get; set; } = null!;

@@ -1,0 +1,102 @@
+# Select a disposable Dataverse sandbox in the Xrm Tools toolbar.
+# Send setup requests individually in order. Run the SQL checks before sending cleanup.
+# For the optional tasks, set futureDueUtc to a UTC timestamp 1–2 hours from now.
+# Run each create only once per test. Named responses retain the IDs needed for cleanup.
+@futureDueUtc = 2099-01-01T12:00:00Z
+@outsideWindowUtc = 2099-02-01T12:00:00Z
+
+### Check the account hierarchy relationship
+GET /EntityDefinitions(LogicalName='account')/OneToManyRelationships?$select=SchemaName,ReferencingAttribute,IsHierarchical&$filter=ReferencingEntity eq 'account' and IsHierarchical eq true
+
+### Create the hierarchy root
+# @name createHierarchyRoot
+# @assert status == 201
+POST /accounts
+Content-Type: application/json
+Prefer: return=representation
+
+{"name":"Xrm Tools SQL fixture - root"}
+
+### Create the child
+# @name createHierarchyChild
+# @assert status == 201
+POST /accounts
+Content-Type: application/json
+Prefer: return=representation
+
+{
+  "name": "Xrm Tools SQL fixture - child",
+  "parentaccountid@odata.bind": "/accounts({{createHierarchyRoot.response.body.$.accountid}})"
+}
+
+### Create the grandchild
+# @name createHierarchyGrandchild
+# @assert status == 201
+POST /accounts
+Content-Type: application/json
+Prefer: return=representation
+
+{
+  "name": "Xrm Tools SQL fixture - grandchild",
+  "parentaccountid@odata.bind": "/accounts({{createHierarchyChild.response.body.$.accountid}})"
+}
+
+### Create an unrelated account
+# @name createHierarchyUnrelated
+# @assert status == 201
+POST /accounts
+Content-Type: application/json
+Prefer: return=representation
+
+{"name":"Xrm Tools SQL fixture - unrelated"}
+
+### Optional - create a task due inside the next three hours
+# @name createTaskInsideWindow
+# @assert status == 201
+POST /tasks
+Content-Type: application/json
+Prefer: return=representation
+
+{
+  "subject": "Xrm Tools SQL fixture - inside hour window",
+  "scheduledend": "{{futureDueUtc}}"
+}
+
+### Optional - create a task due outside the next three hours
+# @name createTaskOutsideWindow
+# @assert status == 201
+POST /tasks
+Content-Type: application/json
+Prefer: return=representation
+
+{
+  "subject": "Xrm Tools SQL fixture - outside hour window",
+  "scheduledend": "{{outsideWindowUtc}}"
+}
+
+### Read the root GUID for the SQL parameters
+GET /accounts({{createHierarchyRoot.response.body.$.accountid}})?$select=accountid,name,createdon
+
+### Cleanup - task inside window, if created
+# @assert status == 204
+DELETE /tasks({{createTaskInsideWindow.response.body.$.activityid}})
+
+### Cleanup - task outside window, if created
+# @assert status == 204
+DELETE /tasks({{createTaskOutsideWindow.response.body.$.activityid}})
+
+### Cleanup - grandchild
+# @assert status == 204
+DELETE /accounts({{createHierarchyGrandchild.response.body.$.accountid}})
+
+### Cleanup - child
+# @assert status == 204
+DELETE /accounts({{createHierarchyChild.response.body.$.accountid}})
+
+### Cleanup - root
+# @assert status == 204
+DELETE /accounts({{createHierarchyRoot.response.body.$.accountid}})
+
+### Cleanup - unrelated account
+# @assert status == 204
+DELETE /accounts({{createHierarchyUnrelated.response.body.$.accountid}})

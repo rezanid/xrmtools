@@ -3,8 +3,11 @@ using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using System.Xml.Linq;
 using XrmTools.Connections;
 using XrmTools.Environments;
+using XrmTools.Cli.Sql;
+using XrmTools.Sql;
 
 namespace XrmTools.Cli;
 
@@ -26,6 +29,18 @@ internal sealed record BackendRequest
     public string? Method { get; init; }
     public string? Path { get; init; }
     public string? Table { get; init; }
+    public string? Sql { get; init; }
+    public string? PrimaryColumn { get; init; }
+    public string? NewLine { get; init; }
+    public int SqlLineOffset { get; init; }
+    public int SqlCharacterOffset { get; init; }
+    public Dictionary<string, string>? SqlParameters { get; init; }
+    public bool SqlCodeGeneration { get; init; }
+    public bool SqlFormatFetchXml { get; init; }
+    public string? FetchXml { get; init; }
+    public string? EntitySet { get; init; }
+    public string[]? Columns { get; init; }
+    public SqlOutputColumn[]? SqlColumns { get; init; }
     public Guid? SolutionId { get; init; }
     public Dictionary<string, string[]>? Headers { get; init; }
     public bool Upload { get; init; }
@@ -47,6 +62,10 @@ internal sealed record BackendEvent(Guid Id, string Kind)
     public string? Environment { get; init; }
     public AppSecretReference? CredentialReference { get; init; }
     public string[]? RenamedProfiles { get; init; }
+    public SqlPreparedQuery? SqlPlan { get; init; }
+    public SqlExplanation? SqlExplanation { get; init; }
+    public SqlCodeGenerationPlan? SqlCodePlan { get; init; }
+    public string? SqlTemplate { get; init; }
 }
 
 internal sealed class BackendServer(FileEnvironmentProfileStore profiles, BackendConnections connections,
@@ -207,6 +226,96 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 return result with { Principal = lease.Principal };
             case "http.send":
                 await SendAsync(request, await FindAsync(request, token), emit, token);
+                return result;
+            case "sql.template":
+                return result with { SqlTemplate = SqlExplorerDrop.CreateQuery(Required(request.Table), request.PrimaryColumn,
+                    request.NewLine ?? Environment.NewLine) ?? throw new ConnectionConfigurationException("Expected a Dataverse table and primary column.") };
+            case "sql.plan":
+                var sql = Required(request.Sql);
+                try
+                {
+                    var query = DataverseSqlCompiler.Parse(sql);
+                    DataverseSqlCompiler.ValidateQualifiers(query);
+                    var sqlProfile = await FindAsync(request, token);
+                    Task<ExplorerTableMetadata> LoadAsync(string name, CancellationToken ct) =>
+                        ExplorerTableMetadataReader.ReadAsync(connections, sqlProfile, name, ct, includeAttributeTypeName: true);
+                    Task<IReadOnlyDictionary<string, string?>> LoadDatesAsync(string name, CancellationToken ct) =>
+                        ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections, sqlProfile, name, ct);
+                    Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string name, CancellationToken ct) =>
+                        ExplorerTableMetadataReader.ReadStringLengthsAsync(connections, sqlProfile, name, ct);
+                    if (request.SqlCodeGeneration)
+                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeAsync(sql, query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync) };
+                    var plan = await SqlQueryService.PrepareAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync, LoadLengthsAsync);
+                    if (!request.SqlFormatFetchXml && plan.Columns.Any(column => column.Type == "MultiSelectPicklist"))
+                    {
+                        var labels = new Dictionary<DataverseChoiceColumn, Dictionary<string, string>>();
+                        var output = (SqlOutputColumn[])plan.Columns.Clone();
+                        for (int i = 0; i < output.Length; i++)
+                        {
+                            if (output[i].Type != "MultiSelectPicklist") continue;
+                            var key = new DataverseChoiceColumn(
+                                output[i].SourceTable ?? throw new ConnectionConfigurationException("Missing SQL choice source table."),
+                                output[i].SourceName ?? throw new ConnectionConfigurationException("Missing SQL choice source column."));
+                            if (!labels.TryGetValue(key, out var options))
+                            {
+                                options = (await DataverseChoiceOptions.LoadAsync(connections, sqlProfile, key,
+                                    "MultiSelectPicklistAttributeMetadata", token)).Labels();
+                                labels.Add(key, options);
+                            }
+                            output[i] = output[i] with { ChoiceLabels = options };
+                        }
+                        plan = plan with { Columns = output };
+                    }
+                    if (request.SqlFormatFetchXml)
+                    {
+                        var xml = XrmTools.FetchXml.FetchXmlRun.Serialize(
+                            XElement.Parse(plan.Translation.FetchXml, LoadOptions.PreserveWhitespace), indent: true);
+                        if (plan.Having is not null)
+                        {
+                            var note = new XComment(" HAVING runs in Xrm Tools after Dataverse returns the aggregates." + Environment.NewLine +
+                                "     Running this FetchXML alone returns groups before that filter." + Environment.NewLine +
+                                "     Use Explain to see the full plan. ");
+                            xml = note + Environment.NewLine + xml;
+                        }
+                        if (plan.Translation.Window is { } window)
+                            xml = $"<!-- OFFSET {window.Offset} FETCH NEXT {window.Fetch}: Xrm Tools skips and limits rows client-side; this XML alone does not represent the SQL window. Paging attributes are added at execution. -->"
+                                + Environment.NewLine + xml;
+                        plan = plan with { Translation = plan.Translation with { FetchXml = xml } };
+                    }
+                    return result with { SqlPlan = plan, SqlExplanation = plan.Explain(sqlProfile.Name) };
+                }
+                catch (DataverseSqlException error)
+                {
+                    var (line, character) = SqlTextPosition.Get(sql, error.Offset);
+                    var documentLine = line + 1L + Math.Max(0, request.SqlLineOffset);
+                    var documentColumn = character + 1L + (line == 0 ? Math.Max(0, request.SqlCharacterOffset) : 0);
+                    throw new ConnectionConfigurationException($"SQL ({documentLine},{documentColumn}): {error.Message}");
+                }
+            case "sql.page":
+                var pageProfile = await FindAsync(request, token);
+                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    deadline.CancelAfter(TimeSpan.FromMinutes(5));
+                    var pageToken = deadline.Token;
+                    var fetchXml = Required(request.FetchXml);
+                    var project = SqlPreparedQuery.CreateProjection(fetchXml,
+                        request.SqlColumns ?? request.Columns?.Select(name => new SqlOutputColumn(name, "")).ToArray()
+                            ?? throw new ConnectionConfigurationException("Expected SQL output columns."));
+                    var page = await new FetchXml.FetchXmlQueryClient(connections, pageProfile).FetchPageAsync(
+                        Required(request.EntitySet), fetchXml, pageToken, preserveDecimals: true);
+                    var rows = project(page.Rows);
+                    var payload = new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["rows"] = rows, ["more"] = page.More, ["cookie"] = page.Cookie
+                    };
+                    await SendDownloadAsync(request.Id, 200, new() { ["Content-Type"] = ["application/json"] }, async destination =>
+                    {
+                        await using var text = new StreamWriter(destination, leaveOpen: true);
+                        using var writer = new Newtonsoft.Json.JsonTextWriter(text) { CloseOutput = false };
+                        await payload.WriteToAsync(writer, pageToken);
+                        await text.FlushAsync(pageToken);
+                    }, emit, pageToken);
+                }
                 return result;
             case "explorer.tableMetadata":
                 var metadataProfile = await FindAsync(request, token);

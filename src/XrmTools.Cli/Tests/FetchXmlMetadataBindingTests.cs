@@ -9,6 +9,40 @@ namespace XrmTools.Cli.Tests;
 
 public sealed class FetchXmlMetadataBindingTests
 {
+    [Theory]
+    [InlineData("<condition attribute='createdon' operator='ge' value='2026-02-30T10:00:00Z'/>", "2026-02-30T10:00:00Z")]
+    [InlineData("<condition attribute='createdon' operator='ge' value='2026-02-28T10:00:00'/>", null)]
+    [InlineData("<condition attribute='createdon' operator='ge' value='{{since}}'/>", null)]
+    [InlineData("<condition attribute='createdon' operator='last-x-days' value='7'/>", null)]
+    [InlineData("<condition attribute='createdon' operator='between'><value>2026-02-28</value><value>2026-13-01</value></condition>", "2026-13-01")]
+    public void ChecksDateOperandsWithoutApplyingTimestampRulesToRelativeFilters(string condition, string? errorValue)
+    {
+        var source = "<fetch><entity name='account'><filter>" + condition + "</filter></entity></fetch>";
+        var document = FetchXmlDocument.Parse(source);
+        Assert.Empty(document.Diagnostics);
+        var diagnostics = new List<FetchXmlDiagnostic>();
+        Binding().Validate(document.Root, diagnostics);
+        if (errorValue is null) Assert.Empty(diagnostics);
+        else
+        {
+            var diagnostic = Assert.Single(diagnostics);
+            Assert.Equal("FX104", diagnostic.Code);
+            Assert.Contains(errorValue, source.Substring(diagnostic.Start, diagnostic.Length));
+        }
+    }
+
+    [Fact]
+    public void DateColumnHoverShowsItsDataverseBehavior()
+    {
+        var (document, position) = ReadDocument("<fetch><entity name='account'><attribute name='cre|atedon'/></entity></fetch>");
+        var binding = new FetchXmlMetadataBinding(null, Metadata, getDateBehavior: (table, column) =>
+        {
+            Assert.Equal(("account", "createdon"), (table, column));
+            return "UserLocal";
+        });
+        Assert.Contains("Date/time behavior: User Local", document.Hover(position, () => binding)?.Contents.Value);
+    }
+
     [Fact]
     public async Task DataverseReaderPaginatesLogicalNamesAndPreservesDetailedColumnTypes()
     {
@@ -21,7 +55,7 @@ public sealed class FetchXmlMetadataBindingTests
             Assert.Equal(Fakes.Profile.OrganizationUrl.Host, uri.Host);
             var json = requests.Count switch
             {
-                1 => $$"""{"value":[{"LogicalName":"account"}],"@odata.nextLink":"{{Fakes.Profile.OrganizationUrl.GetLeftPart(UriPartial.Authority)}}{{DataverseWebApi.ApiRoot}}EntityDefinitions?$skiptoken=page2"}""",
+                1 => $$"""{"value":[{"LogicalName":"account","TableType":"Standard"}],"@odata.nextLink":"{{Fakes.Profile.OrganizationUrl.GetLeftPart(UriPartial.Authority)}}{{DataverseWebApi.ApiRoot}}EntityDefinitions?$skiptoken=page2"}""",
                 2 => """{"value":[{"LogicalName":"contact"}]}""",
                 3 => """
                     {"DisplayName":{"UserLocalizedLabel":{"Label":"Account"}},"TableType":"Standard","PrimaryIdAttribute":"accountid",
@@ -36,12 +70,13 @@ public sealed class FetchXmlMetadataBindingTests
         var connections = new BackendConnections(http, _ => new FakeAuthentication());
         var token = TestContext.Current.CancellationToken;
 
-        var names = await ExplorerTableMetadataReader.ListLogicalNamesAsync(connections, Fakes.Profile, token);
+        var names = await ExplorerTableMetadataReader.ListTableSuggestionsAsync(connections, Fakes.Profile, token, includeDisplayNames: false);
         var metadata = await ExplorerTableMetadataReader.ReadAsync(connections, Fakes.Profile, "account", token,
             includeAttributeTypeName: true);
 
-        Assert.True(names.SetEquals(["account", "contact"]));
-        Assert.Equal(DataverseWebApi.ApiRoot + "EntityDefinitions?$select=LogicalName", requests[0]);
+        Assert.Equal(["account", "contact"], names.Select(table => table.Name));
+        Assert.Equal("standardTable", names[0].Symbol);
+        Assert.Equal(DataverseWebApi.ApiRoot + "EntityDefinitions?$select=LogicalName,TableType,IsActivity,EntitySetName,DataProviderId", requests[0]);
         Assert.EndsWith("EntityDefinitions?$skiptoken=page2", requests[1]);
         Assert.Contains("AttributeTypeName", requests[2]);
         Assert.Equal("MultiSelectPicklistType", Assert.Single(metadata.Columns).ColumnType);
@@ -76,7 +111,7 @@ public sealed class FetchXmlMetadataBindingTests
         await using var metadata = new MemoryStream("""{"GlobalOptionSet":{"Options":[{"Value":12,"Label":{"UserLocalizedLabel":{"Label":"Preferred"}}}]}}"""u8.ToArray());
         var choices = await DataverseChoiceOptions.ReadAsync(metadata, TestContext.Current.CancellationToken);
         var requests = new List<(DataverseChoiceColumn Column, string Type)>();
-        var binding = new FetchXmlMetadataBinding(new HashSet<string>(["account", "contact"]), Metadata,
+        var binding = new FetchXmlMetadataBinding(TableCatalog(), Metadata,
             getChoices: (column, type) => { requests.Add((column, type)); return choices; });
 
         Check("<fetch><entity name='account'><filter><condition attribute='statuscode' operator='eq' value='Pre|'/></filter></entity></fetch>",
@@ -114,7 +149,7 @@ public sealed class FetchXmlMetadataBindingTests
     }
 
     [Theory]
-    [InlineData("<fetch><entity name='ac|'/></fetch>", "table")]
+    [InlineData("<fetch><entity name='CCOU|'/></fetch>", "standardTable")]
     [InlineData("<fetch><entity name='account'><attribute name='name|'/></entity></fetch>", "text")]
     [InlineData("<fetch><entity name='account'><attribute name='createdon|'/></entity></fetch>", "dateTime")]
     [InlineData("<fetch><entity name='account'><attribute name='primarycontactid|'/></entity></fetch>", "lookup")]
@@ -123,6 +158,18 @@ public sealed class FetchXmlMetadataBindingTests
         var (document, position) = ReadDocument(markedText);
         var item = Assert.Single(document.Complete(position, Binding()));
         Assert.Equal(symbol, item.Data?.XrmtoolsSymbol);
+    }
+
+    [Fact]
+    public void CompletingALinkNameFillsTheRelationshipWithoutOverwritingExplicitColumns()
+    {
+        var (document, position) = ReadDocument("<fetch><entity name='account'><link-entity name='cont|' /></entity></fetch>");
+        var item = Assert.Single(document.Complete(position, Binding()));
+        Assert.Equal("contact", item.TextEdit.NewText);
+        Assert.Equal(" from=\"contactid\" to=\"primarycontactid\"", Assert.Single(item.AdditionalTextEdits!).NewText);
+
+        (document, position) = ReadDocument("<fetch><entity name='account'><link-entity name='cont|' to='customid' /></entity></fetch>");
+        Assert.Null(Assert.Single(document.Complete(position, Binding())).AdditionalTextEdits);
     }
 
     [Fact]
@@ -198,7 +245,7 @@ public sealed class FetchXmlMetadataBindingTests
     [Fact]
     public void RelationshipChoicesUseMetadataJoinColumnsAndKeepSelfRelationshipDirections()
     {
-        var binding = new FetchXmlMetadataBinding(new HashSet<string>(["account", "contact"]), name =>
+        var binding = new FetchXmlMetadataBinding(TableCatalog(), name =>
             name == "account" ? Metadata(name)! with
             {
                 Relations =
@@ -219,7 +266,13 @@ public sealed class FetchXmlMetadataBindingTests
         Assert.Empty(binding.RelationshipChoices("account", "other")!);
     }
 
-    private static FetchXmlMetadataBinding Binding() => new(new HashSet<string>(["account", "contact"]), Metadata);
+    private static FetchXmlMetadataBinding Binding() => new(TableCatalog(), Metadata);
+
+    private static Dictionary<string, DataverseTableSuggestion> TableCatalog() => new(StringComparer.Ordinal)
+    {
+        ["account"] = new("account", Type: "Standard"),
+        ["contact"] = new("contact")
+    };
 
     internal static ExplorerTableMetadata? Metadata(string name) => name switch
     {

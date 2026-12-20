@@ -11,7 +11,8 @@ internal sealed record ExplorerTable(Guid? MetadataId, string LogicalName, strin
 internal sealed record ExplorerSolution(Guid SolutionId, string FriendlyName, string UniqueName);
 
 internal sealed record ExplorerTableMetadata(ExplorerColumn[] Columns, ExplorerRelation[] Relations, ExplorerKey[] Keys,
-    string? DisplayName = null, string? TableType = null, string? Description = null, string? PrimaryIdAttribute = null);
+    string? DisplayName = null, string? TableType = null, string? Description = null, string? PrimaryIdAttribute = null,
+    string? EntitySetName = null);
 
 internal sealed record ExplorerTableChildren(ExplorerTableMetadata Metadata, ExplorerForm[] Forms, ExplorerView[] Views);
 
@@ -23,7 +24,7 @@ internal sealed record ExplorerView(Guid? SavedQueryId, string? Name, string? De
 
 internal sealed record ExplorerColumn(string? LogicalName, string? SchemaName, string DisplayName, string Description,
     string ColumnType, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustom, DateTime? ModifiedOn,
-    string? AttributeOf = null);
+    string? AttributeOf = null, bool? IsValidForRead = null);
 
 internal enum ExplorerRelationKind { ManyToOne, OneToMany, ManyToMany }
 

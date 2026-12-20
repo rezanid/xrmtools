@@ -1,0 +1,5 @@
+SELECT TOP (20) c.fullname,
+       c.parentcustomerid AS customer,
+       c.ownerid AS owner
+FROM contact AS c
+ORDER BY c.fullname, c.contactid;

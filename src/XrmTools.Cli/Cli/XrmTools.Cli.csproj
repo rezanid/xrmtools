@@ -17,6 +17,7 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="StreamJsonRpc" Version="2.22.11" />
     <Compile Include="../../XrmTools.Core/Environments/ExplorerTableMetadata.cs" Link="Explorer/ExplorerTableMetadata.cs" />
+    <Compile Include="../../XrmTools.Core/Sql/DataverseSqlCompiler.cs" Link="Sql/DataverseSqlCompiler.cs" />
     <Compile Include="../../XrmTools/FetchXml/FetchXmlCompletionContext.cs" Link="FetchXml/FetchXmlCompletionContext.cs" />
     <Compile Include="../../XrmTools/FetchXml/FetchXmlRelationshipLink.cs" Link="FetchXml/FetchXmlRelationshipLink.cs" />
     <Compile Include="../../XrmTools/FetchXml/FetchXmlParameterParser.cs;

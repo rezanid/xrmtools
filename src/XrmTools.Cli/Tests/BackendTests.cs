@@ -1,15 +1,693 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using XrmTools.Cli.TestSupport;
 using XrmTools.Connections;
 using XrmTools.Environments;
+using XrmTools.Sql;
 
 namespace XrmTools.Cli.Tests;
 
 public sealed class BackendTests
 {
     private const string Accounts = DataverseWebApi.ApiRoot + "accounts";
+
+    [Fact]
+    public async Task JoinedWildcardEditorAndGeneratorUseTheSameProjection()
+    {
+        int optionReads = 0;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var content = path.Contains("MultiSelectPicklistAttributeMetadata", StringComparison.Ordinal)
+                ? Options() : path.Contains("EntityDefinitions", StringComparison.Ordinal) ? Metadata(path) : """
+                {"value":[{"c.contactid":"00000000-0000-0000-0000-000000000001","a.new_tags":"1"}]}
+                """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(content, Encoding.UTF8, "application/json")
+            });
+
+            string Options()
+            {
+                optionReads++;
+                return """{"OptionSet":{"Options":[{"Value":1,"Label":{"UserLocalizedLabel":{"Label":"Art"}}}]}}""";
+            }
+
+            static string Metadata(string path) => path.Contains("LogicalName='contact'", StringComparison.Ordinal) ? """
+                {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                 {"LogicalName":"contactid","AttributeType":"Uniqueidentifier","IsValidForRead":true},
+                 {"LogicalName":"parentcustomerid","AttributeType":"Customer","IsValidForRead":true}],
+                 "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                  "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                """ : """
+                {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
+                 {"LogicalName":"accountid","AttributeType":"Uniqueidentifier","IsValidForRead":true},
+                 {"LogicalName":"name","AttributeType":"String","IsValidForRead":true},
+                 {"LogicalName":"new_tags","AttributeTypeName":{"Value":"MultiSelectPicklistType"},"IsValidForRead":true}]}
+                """;
+        });
+        var request = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT TOP (10) c.*, a.* FROM contact AS c LEFT JOIN account AS a ON c.parentcustomerid = a.accountid"
+        };
+        var plan = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request)).SqlPlan);
+        var preview = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request with { SqlFormatFetchXml = true })).SqlPlan);
+        var generated = Assert.IsType<SqlCodeGenerationPlan>((await backend.CallAsync(request with { SqlCodeGeneration = true })).SqlCodePlan);
+        var expected = new[] { "c.contactid", "c.parentcustomerid", "a.accountid", "a.name", "a.new_tags" };
+        Assert.Equal(expected, plan.Columns.Select(column => column.Name));
+        foreach (var xml in new[] { plan.Translation.FetchXml, preview.Translation.FetchXml, generated.Translation.FetchXml })
+            Assert.Equal(expected, XElement.Parse(xml).Descendants("attribute").Select(attribute => (string?)attribute.Attribute("alias")));
+        Assert.Equal(1, optionReads);
+        using var output = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new BackendRequest
+        {
+            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
+        }, null, output));
+        using var json = JsonDocument.Parse(output.ToArray());
+        var row = json.RootElement.GetProperty("rows")[0];
+        Assert.Equal([1], row.GetProperty("a.new_tags").EnumerateArray().Select(value => value.GetInt32()));
+        Assert.Equal("Art", row.GetProperty("a.new_tags@OData.Community.Display.V1.FormattedValue").GetString());
+    }
+
+    [Fact]
+    public async Task WildcardEditorAndGeneratorUseExpandedChoiceSources()
+    {
+        int optionReads = 0;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("MultiSelectPicklistAttributeMetadata", StringComparison.Ordinal))
+            {
+                optionReads++;
+                return Task.FromResult(Json("""{"OptionSet":{"Options":[{"Value":1,"Label":{"UserLocalizedLabel":{"Label":"Art"}}}]}}"""));
+            }
+            if (path.Contains("EntityDefinitions", StringComparison.Ordinal))
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                     {"LogicalName":"contactid","AttributeType":"Uniqueidentifier","IsValidForRead":true},
+                     {"LogicalName":"new_interests","AttributeTypeName":{"Value":"MultiSelectPicklistType"},"IsValidForRead":true},
+                     {"LogicalName":"fullname","AttributeType":"String","IsValidForRead":true}]}
+                    """));
+            return Task.FromResult(Json("""{"value":[{"fullname":"A","new_interests":"1","extra":"A"}]}"""));
+        });
+        var request = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT c.*, c.fullname AS extra FROM contact AS c"
+        };
+        var reply = await backend.CallAsync(request);
+        var plan = Assert.IsType<Sql.SqlPreparedQuery>(reply.SqlPlan);
+        Assert.Equal(["contactid", "fullname", "new_interests", "extra"], plan.Columns.Select(column => column.Name));
+        Assert.Equal(1, optionReads);
+        using var output = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new BackendRequest
+        {
+            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
+        }, null, output));
+        using var json = JsonDocument.Parse(output.ToArray());
+        Assert.Equal("Art", json.RootElement.GetProperty("rows")[0]
+            .GetProperty("new_interests@OData.Community.Display.V1.FormattedValue").GetString());
+        var preview = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request with { SqlFormatFetchXml = true })).SqlPlan);
+        Assert.Equal(["contactid", "fullname", "new_interests", "fullname"],
+            XElement.Parse(preview.Translation.FetchXml).Descendants("attribute").Select(attribute => (string?)attribute.Attribute("name")));
+        var generated = Assert.IsType<SqlCodeGenerationPlan>((await backend.CallAsync(request with { SqlCodeGeneration = true })).SqlCodePlan);
+        Assert.Equal(["contactid", "fullname", "new_interests", "fullname"],
+            XElement.Parse(generated.Translation.FetchXml).Descendants("attribute").Select(attribute => (string?)attribute.Attribute("name")));
+        Assert.Equal(1, optionReads);
+
+        static HttpResponseMessage Json(string content) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(content, Encoding.UTF8, "application/json")
+        };
+    }
+
+    [Fact]
+    public async Task SqlEditorProjectsLookupAnnotationsWithoutAdditionalRequests()
+    {
+        int dataRequests = 0, metadataRequests = 0;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("EntityDefinitions", StringComparison.Ordinal))
+            {
+                metadataRequests++;
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                     {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                     {"LogicalName":"fullname","AttributeType":"String"},
+                     {"LogicalName":"parentcustomerid","AttributeType":"Customer"},
+                     {"LogicalName":"ownerid","AttributeType":"Owner"}]}
+                    """));
+            }
+            dataRequests++;
+            Assert.Contains("Microsoft.Dynamics.CRM.lookuplogicalname", request.Headers.GetValues("Prefer").Single());
+            return Task.FromResult(Json("""
+                {"value":[{"fullname":"One","customer":"00000000-0000-0000-0000-000000000001",
+                 "customer@Microsoft.Dynamics.CRM.lookuplogicalname":"account",
+                 "customer@OData.Community.Display.V1.FormattedValue":"A company",
+                 "owner":"00000000-0000-0000-0000-000000000002",
+                 "owner@Microsoft.Dynamics.CRM.lookuplogicalname":"team"},{"fullname":"Empty"}]}
+                """));
+        });
+        var reply = await backend.CallAsync(new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT c.fullname, c.parentcustomerid AS customer, c.ownerid AS owner FROM contact AS c"
+        });
+        var plan = Assert.IsType<Sql.SqlPreparedQuery>(reply.SqlPlan);
+        using var output = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new BackendRequest
+        {
+            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
+        }, null, output));
+        using var json = JsonDocument.Parse(output.ToArray());
+        var rows = json.RootElement.GetProperty("rows");
+        Assert.Equal("A company", rows[0].GetProperty("customer@OData.Community.Display.V1.FormattedValue").GetString());
+        Assert.Equal("account", rows[0].GetProperty("customer").GetProperty("logicalName").GetString());
+        Assert.Equal("team", rows[0].GetProperty("owner").GetProperty("logicalName").GetString());
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("customer").ValueKind);
+        Assert.Equal(1, metadataRequests);
+        Assert.Equal(1, dataRequests);
+
+        static HttpResponseMessage Json(string content) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(content, Encoding.UTF8, "application/json")
+        };
+    }
+
+    [Fact]
+    public async Task SqlCodeGenerationPlansJoinedLookupProjection()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var contact = request.RequestUri!.AbsolutePath.Contains("EntityDefinitions(LogicalName='contact')", StringComparison.Ordinal);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(contact ? """
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                     {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                     {"LogicalName":"fullname","AttributeType":"String"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                      "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                    """ : """
+                    {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
+                     {"LogicalName":"accountid","AttributeType":"Uniqueidentifier"},
+                     {"LogicalName":"primarycontactid","AttributeType":"Lookup"}]}
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        var reply = await backend.CallAsync(new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Sql = "SELECT TOP 1 c.fullname, a.primarycontactid AS manager FROM contact AS c " +
+                  "LEFT JOIN account AS a ON c.parentcustomerid = a.accountid"
+        });
+        var plan = Assert.IsType<SqlCodeGenerationPlan>(reply.SqlCodePlan);
+        var link = Assert.Single(XElement.Parse(plan.Translation.FetchXml).Descendants("link-entity"));
+        Assert.Equal("outer", (string?)link.Attribute("link-type"));
+        Assert.Equal("manager", (string?)link.Element("attribute")!.Attribute("alias"));
+    }
+
+    [Fact]
+    public async Task SqlEditorLoadsChoiceLabelsOnceAndProjectsThemForEveryPage()
+    {
+        int optionLoads = 0, pageLoads = 0;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("MultiSelectPicklistAttributeMetadata", StringComparison.Ordinal))
+            {
+                optionLoads++;
+                return Task.FromResult(Json("""
+                    {"OptionSet":{"Options":[{"Value":1,"Label":{"UserLocalizedLabel":{"Label":"Art"}}},
+                                               {"Value":2,"Label":{"UserLocalizedLabel":{"Label":"Music"}}}]}}
+                    """));
+            }
+            if (path.Contains("EntityDefinitions", StringComparison.Ordinal))
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"fullname","AttributeType":"String"},
+                      {"LogicalName":"new_interests","AttributeType":"Virtual","AttributeTypeName":{"Value":"MultiSelectPicklistType"}}]}
+                    """));
+            pageLoads++;
+            return Task.FromResult(Json(pageLoads == 1
+                ? """{"value":[{"fullname":"One","interests":"1"},{"fullname":"Both","interests":"1,2,99"}]}"""
+                : """{"value":[{"fullname":"Empty"}]}"""));
+        });
+        var planReply = await backend.CallAsync(new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT c.fullname, c.new_interests AS interests FROM contact AS c WHERE CONTAINS_CHOICES(c.new_interests, 1)"
+        });
+        var plan = Assert.IsType<Sql.SqlPreparedQuery>(planReply.SqlPlan);
+        Assert.Equal(1, optionLoads);
+        async Task<JsonDocument> PageAsync()
+        {
+            using var output = new MemoryStream();
+            Assert.Equal(200, await backend.TransferAsync(new BackendRequest
+            {
+                Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+                FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
+            }, null, output));
+            return JsonDocument.Parse(output.ToArray());
+        }
+        using var first = await PageAsync();
+        var rows = first.RootElement.GetProperty("rows");
+        Assert.Equal([1], rows[0].GetProperty("interests").EnumerateArray().Select(value => value.GetInt32()));
+        Assert.Equal([1, 2, 99], rows[1].GetProperty("interests").EnumerateArray().Select(value => value.GetInt32()));
+        Assert.Equal("Art; Music; 99", rows[1].GetProperty("interests@OData.Community.Display.V1.FormattedValue").GetString());
+        using var second = await PageAsync();
+        Assert.Equal(JsonValueKind.Null, second.RootElement.GetProperty("rows")[0].GetProperty("interests").ValueKind);
+        Assert.Equal(1, optionLoads);
+        Assert.Equal(2, pageLoads);
+
+        static HttpResponseMessage Json(string content) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(content, Encoding.UTF8, "application/json")
+        };
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SqlEditorRestoresColumnsFromQualifiedKeysAndAliases(bool nested, bool includeOption)
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("EntityDefinitions(LogicalName='ber_category')", StringComparison.Ordinal))
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"ber_categories","PrimaryIdAttribute":"ber_categoryid",
+                     "Attributes":[{"LogicalName":"ber_s_title","AttributeType":"String"}]}
+                    """));
+            if (path.Contains("EntityDefinitions(LogicalName='ber_question')", StringComparison.Ordinal))
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"ber_questions","PrimaryIdAttribute":"ber_questionid",
+                     "Attributes":[{"LogicalName":"ber_s_label","AttributeType":"String"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"ber_category","ReferencedAttribute":"ber_categoryid",
+                      "ReferencingEntity":"ber_question","ReferencingAttribute":"ber_lk_category"}]}
+                    """));
+            if (path.Contains("EntityDefinitions(LogicalName='ber_response')", StringComparison.Ordinal))
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"ber_responses","PrimaryIdAttribute":"ber_responseid",
+                     "Attributes":[{"LogicalName":"ber_s_textvalue","AttributeType":"String"},
+                                   {"LogicalName":"ber_responseid","AttributeType":"Uniqueidentifier"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"ber_question","ReferencedAttribute":"ber_questionid",
+                      "ReferencingEntity":"ber_response","ReferencingAttribute":"ber_lk_question"}]}
+                    """));
+            if (path.Contains("EntityDefinitions(LogicalName='ber_option')", StringComparison.Ordinal))
+                return Task.FromResult(Json("""
+                    {"EntitySetName":"ber_options","PrimaryIdAttribute":"ber_optionid",
+                     "Attributes":[{"LogicalName":"ber_s_label","AttributeType":"String"}],
+                     "ManyToOneRelationships":[{"ReferencedEntity":"ber_question","ReferencedAttribute":"ber_questionid",
+                      "ReferencingEntity":"ber_option","ReferencingAttribute":"ber_lk_question"}]}
+                    """));
+
+            if (nested)
+            {
+                Assert.EndsWith("/ber_categories", path);
+                var entity = XElement.Parse(WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..])).Element("entity")!;
+                var question = Assert.Single(entity.Elements("link-entity"));
+                Assert.Equal("q", (string?)question.Attribute("alias"));
+                if (includeOption)
+                {
+                    Assert.Equal("question_label", (string?)question.Element("attribute")!.Attribute("alias"));
+                    var option = Assert.Single(question.Elements("link-entity"), link => (string?)link.Attribute("alias") == "o");
+                    Assert.Equal("option_label", (string?)option.Element("attribute")!.Attribute("alias"));
+                    return Task.FromResult(Json("""
+                        {"value":[{"ber_s_title":"Category A","question_label":"Question A",
+                                   "r_x002e_ber_responseid":"53f868bb-91f9-4ad0-8274-9f4f051e0592",
+                                   "o_x002e_ber_s_label":"Option A"}]}
+                        """));
+                }
+                Assert.Null(question.Element("attribute")!.Attribute("alias"));
+                var response = Assert.Single(question.Elements("link-entity"));
+                Assert.Equal("r", (string?)response.Attribute("alias"));
+                Assert.Null(response.Element("attribute")!.Attribute("alias"));
+                return Task.FromResult(Json("""
+                    {"value":[{"ber_s_title":"Category A","q_x002e_ber_s_label":"Question A","r_x002e_ber_s_textvalue":"Response A"},
+                              {"ber_s_title":"Category B","q.ber_s_label":"Question B"}]}
+                    """));
+            }
+            Assert.EndsWith("/ber_questions", path);
+            var link = Assert.Single(XElement.Parse(WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..])).Descendants("link-entity"));
+            Assert.Equal("cat", (string?)link.Attribute("alias"));
+            Assert.Null(link.Element("attribute")!.Attribute("alias"));
+            return Task.FromResult(Json("""
+                {"value":[{"cat_x002e_ber_s_title":"Category A","ber_questionid":"ignored"},
+                          {"cat.ber_s_title":"Category B"},
+                          {"ber_s_title":"Do not substitute an unqualified value"}]}
+                """));
+        });
+        var planRequest = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = includeOption ? """
+                SELECT cat.ber_s_title, q.ber_s_label AS question_label, r.ber_responseid, o.ber_s_label AS option_label
+                FROM ber_category AS cat
+                INNER JOIN ber_question AS q ON cat.ber_categoryid = q.ber_lk_category
+                INNER JOIN ber_response AS r ON q.ber_questionid = r.ber_lk_question
+                INNER JOIN ber_option AS o ON q.ber_questionid = o.ber_lk_question
+                """ : nested ? """
+                SELECT cat.ber_s_title, q.ber_s_label, r.ber_s_textvalue
+                FROM ber_category AS cat
+                INNER JOIN ber_question AS q ON cat.ber_categoryid = q.ber_lk_category
+                INNER JOIN ber_response AS r ON q.ber_questionid = r.ber_lk_question
+                """ : """
+                SELECT cat.ber_s_title
+                FROM ber_category AS cat
+                INNER JOIN ber_question AS q ON cat.ber_categoryid = q.ber_lk_category
+                """
+        };
+        var planReply = await backend.CallAsync(planRequest);
+        var plan = Assert.IsType<Sql.SqlPreparedQuery>(planReply.SqlPlan);
+        using var output = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(new()
+        {
+            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            FetchXml = plan.Translation.FetchXml, Columns = plan.Columns.Select(column => column.Name).ToArray()
+        }, null, output));
+        using var result = JsonDocument.Parse(output.ToArray());
+        if (includeOption)
+        {
+            var row = Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray());
+            Assert.Equal(["ber_s_title", "question_label", "ber_responseid", "option_label"], row.EnumerateObject().Select(column => column.Name));
+            Assert.Equal("Question A", row.GetProperty("question_label").GetString());
+            Assert.Equal("Option A", row.GetProperty("option_label").GetString());
+            var codeReply = await backend.CallAsync(planRequest with { SqlCodeGeneration = true });
+            var generated = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>(codeReply.SqlCodePlan);
+            Assert.Equal(["question_label", "option_label"], XElement.Parse(generated.Translation.FetchXml).Descendants("attribute")
+                .Where(field => (string?)field.Attribute("name") == "ber_s_label").Select(field => (string?)field.Attribute("alias")));
+            var duplicate = await backend.CallAsync(planRequest with { Sql = planRequest.Sql!.Replace("option_label", "question_label", StringComparison.Ordinal) });
+            Assert.Equal("error", duplicate.Kind);
+            Assert.Contains("Use distinct AS aliases", duplicate.Message);
+            return;
+        }
+        if (nested)
+        {
+            var rows = result.RootElement.GetProperty("rows");
+            Assert.Equal(2, rows.GetArrayLength());
+            Assert.Equal(["ber_s_title", "ber_s_label", "ber_s_textvalue"], rows[0].EnumerateObject().Select(column => column.Name));
+            Assert.Equal(["Category A", "Question A", "Response A"], rows[0].EnumerateObject().Select(column => column.Value.GetString()));
+            Assert.Equal(["Category B", "Question B", null], rows[1].EnumerateObject().Select(column => column.Value.GetString()));
+            return;
+        }
+        var titles = result.RootElement.GetProperty("rows").EnumerateArray()
+            .Select(row => Assert.Single(row.EnumerateObject()).Value.GetString());
+        Assert.Equal(["Category A", "Category B", null], titles);
+
+        static HttpResponseMessage Json(string payload) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
+    }
+
+    [Fact]
+    public async Task SqlCodePlanInfersDateParameterTypesAndPreservesRangePositions()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            string payload = path.EndsWith("/Attributes/Microsoft.Dynamics.CRM.DateTimeAttributeMetadata", StringComparison.Ordinal)
+                ? """
+                    {"value":[{"LogicalName":"createdon","DateTimeBehavior":{"Value":"UserLocal"}},
+                              {"LogicalName":"birthday","DateTimeBehavior":{"Value":"DateOnly"}}]}
+                    """
+                : """
+                    {"EntitySetName":"contacts","Attributes":[{"LogicalName":"fullname","AttributeType":"String"},
+                        {"LogicalName":"createdon","AttributeType":"DateTime"},{"LogicalName":"birthday","AttributeType":"DateTime"}]}
+                    """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(payload, Encoding.UTF8, "application/json") });
+        });
+        var reply = await backend.CallAsync(new()
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Sql = "SELECT TOP 10 fullname FROM contact WHERE createdon BETWEEN @first AND @last OR birthday = @day"
+        });
+        var plan = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>(reply.SqlCodePlan);
+        Assert.Equal(["UserLocal", "UserLocal", "DateOnly"], plan.Parameters.Select(parameter => parameter.Type));
+        Assert.Equal([0, 1, 2], plan.Parameters.Select(parameter => Assert.Single(parameter.Conditions)));
+        Assert.Equal(["ge", "le", "eq"], XElement.Parse(plan.Translation.FetchXml).Descendants("condition")
+            .Select(condition => (string?)condition.Attribute("operator")));
+    }
+
+    [Fact]
+    public async Task SqlCodePlanKeepsAggregateAliasesAndParameterBindings()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            Assert.Contains("EntityDefinitions", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"EntitySetName":"accounts","Attributes":[{"LogicalName":"revenue","AttributeType":"Money"},
+                        {"LogicalName":"createdon","AttributeType":"DateTime"},{"LogicalName":"statecode","AttributeType":"State"}]}
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        var reply = await backend.CallAsync(new()
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Sql = "SELECT SUM(revenue) AS total, MAX(createdon) AS latest, COUNT(DISTINCT statecode) AS states " +
+                "FROM account WHERE statecode = @state HAVING total > @threshold AND (states >= @STATE OR latest IS NULL)"
+        });
+        var plan = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>(reply.SqlCodePlan);
+        Assert.Equal(["Integer", "Money"], plan.Parameters.Select(parameter => parameter.Type));
+        Assert.Empty(plan.Parameters[1].Conditions);
+        Assert.Equal("and", plan.Having?.Operator);
+        Assert.Equal("threshold", plan.Having?.Terms?[0].Parameter);
+        Assert.Equal("total", plan.Having?.Terms?[0].Alias);
+        Assert.Equal("or", plan.Having?.Terms?[1].Operator);
+        Assert.Equal("STATE", plan.Having?.Terms?[1].Terms?[0].Parameter);
+        var columns = XElement.Parse(plan.Translation.FetchXml).Descendants("attribute").ToArray();
+        Assert.Equal(["sum", "max", "countcolumn"], columns.Select(column => (string?)column.Attribute("aggregate")));
+        Assert.Equal(["total", "latest", "states"], columns.Select(column => (string?)column.Attribute("alias")));
+        Assert.Equal("true", (string?)columns[2].Attribute("distinct"));
+    }
+
+    [Fact]
+    public async Task SqlCurrentUserPreviewAndGeneratedPlanPreserveServerConditions()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            Assert.Contains("EntityDefinitions", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"fullname","AttributeType":"String"},
+                      {"LogicalName":"ownerid","AttributeType":"Owner"}]}
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        var request = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT fullname FROM contact WHERE IS_CURRENT_USER(ownerid) OR IS_CURRENT_USER_OR_TEAM(ownerid)"
+        };
+        var execution = await backend.CallAsync(request);
+        var original = Assert.IsType<Sql.SqlPreparedQuery>(execution.SqlPlan);
+        Assert.NotNull(execution.SqlExplanation);
+        var preview = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request with { SqlFormatFetchXml = true })).SqlPlan);
+        var generated = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>((await backend.CallAsync(request with { SqlCodeGeneration = true })).SqlCodePlan);
+        var originalXml = XElement.Parse(original.Translation.FetchXml);
+        Assert.True(XNode.DeepEquals(originalXml, XElement.Parse(preview.Translation.FetchXml)));
+        Assert.True(XNode.DeepEquals(originalXml, XElement.Parse(generated.Translation.FetchXml)));
+        var conditions = originalXml.Descendants("condition").ToArray();
+        Assert.Equal(["eq-userid", "eq-useroruserteams"], conditions.Select(condition => (string?)condition.Attribute("operator")));
+        Assert.All(conditions, condition => Assert.Null(condition.Attribute("value")));
+    }
+
+    [Fact]
+    public async Task SqlMultiChoicePreviewAndGeneratedPlanPreserveValues()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            Assert.Contains("EntityDefinitions", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"fullname","AttributeType":"String"},
+                      {"LogicalName":"new_interests","AttributeType":"Virtual","AttributeTypeName":{"Value":"MultiSelectPicklistType"}}]}
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        var request = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT fullname FROM contact WHERE CONTAINS_CHOICES(new_interests, @interest, 2)",
+            SqlParameters = new() { ["interest"] = "1" }
+        };
+        var reply = await backend.CallAsync(request);
+        var execution = Assert.IsType<Sql.SqlPreparedQuery>(reply.SqlPlan);
+        Assert.NotNull(reply.SqlExplanation);
+        var preview = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request with { SqlFormatFetchXml = true })).SqlPlan);
+        var generated = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>((await backend.CallAsync(request with { SqlCodeGeneration = true })).SqlCodePlan);
+        var condition = XElement.Parse(preview.Translation.FetchXml).Descendants("condition").Single();
+        Assert.Equal("contain-values", (string?)condition.Attribute("operator"));
+        Assert.Equal(["1", "2"], condition.Elements("value").Select(value => value.Value));
+        Assert.True(XNode.DeepEquals(XElement.Parse(execution.Translation.FetchXml), XElement.Parse(preview.Translation.FetchXml)));
+        var parameter = Assert.Single(generated.Parameters);
+        Assert.Equal("Integer", parameter.Type);
+        Assert.Equal(new XrmTools.Sql.SqlCodeListValue(0, 0), Assert.Single(parameter.ListValues!));
+    }
+
+    [Fact]
+    public async Task SqlFiscalPreviewAndGeneratedPlanPreserveOperandOrder()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            Assert.Contains("EntityDefinitions", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                      {"LogicalName":"contactid","AttributeType":"Uniqueidentifier"},
+                      {"LogicalName":"fullname","AttributeType":"String"},
+                      {"LogicalName":"createdon","AttributeType":"DateTime"}]}
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        var request = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT fullname FROM contact WHERE IN_FISCAL_PERIOD_AND_YEAR(createdon, @period, @year)",
+            SqlParameters = new() { ["period"] = "3", ["year"] = "2026" }
+        };
+        var reply = await backend.CallAsync(request);
+        var execution = Assert.IsType<Sql.SqlPreparedQuery>(reply.SqlPlan);
+        Assert.NotNull(reply.SqlExplanation);
+        var preview = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request with { SqlFormatFetchXml = true })).SqlPlan);
+        var generated = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>((await backend.CallAsync(request with { SqlCodeGeneration = true })).SqlCodePlan);
+        var condition = XElement.Parse(preview.Translation.FetchXml).Descendants("condition").Single();
+        Assert.Equal("in-fiscal-period-and-year", (string?)condition.Attribute("operator"));
+        Assert.Equal(["3", "2026"], condition.Elements("value").Select(value => value.Value));
+        Assert.True(XNode.DeepEquals(XElement.Parse(execution.Translation.FetchXml), XElement.Parse(preview.Translation.FetchXml)));
+        Assert.Equal(["BigInt", "BigInt"], generated.Parameters.Select(parameter => parameter.Type));
+        Assert.Equal(new XrmTools.Sql.SqlCodeListValue(0, 0), Assert.Single(generated.Parameters[0].ListValues!));
+        Assert.Equal(new XrmTools.Sql.SqlCodeListValue(0, 1), Assert.Single(generated.Parameters[1].ListValues!));
+    }
+
+    [Fact]
+    public async Task SqlFetchXmlPreviewShowsTheDataverseRequestAndWarnsAboutHaving()
+    {
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            Assert.Contains("EntityDefinitions", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid",
+                     "Attributes":[{"LogicalName":"address1_city","AttributeType":"String"}]}
+                    """, Encoding.UTF8, "application/json")
+            });
+        });
+        var request = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT address1_city AS city, COUNT(*) AS contacts FROM contact GROUP BY address1_city HAVING contacts >= 2"
+        };
+        var execution = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request)).SqlPlan);
+        var reply = await backend.CallAsync(request with { SqlFormatFetchXml = true });
+        var preview = Assert.IsType<Sql.SqlPreparedQuery>(reply.SqlPlan);
+        var document = XDocument.Parse(preview.Translation.FetchXml);
+        var note = Assert.IsType<XComment>(document.FirstNode);
+        Assert.Contains("HAVING runs in Xrm Tools after Dataverse returns the aggregates", note.Value);
+        Assert.Contains("Running this FetchXML alone returns groups before that filter", note.Value);
+        Assert.Contains(Environment.NewLine + "  <entity", preview.Translation.FetchXml);
+        Assert.True(XNode.DeepEquals(XElement.Parse(execution.Translation.FetchXml), document.Root));
+        Assert.Equal(execution.Having, preview.Having);
+        Assert.Equal("Having", reply.SqlExplanation?.Operators[1].Kind);
+    }
+
+    [Fact]
+    public async Task SqlEditorPreparesAndStreamsTheCapturedEnvironment()
+    {
+        int dataRequests = 0;
+        string? fetchXml = null;
+        await using var backend = await CreateHarnessAsync((request, _) =>
+        {
+            Assert.Equal(Fakes.Profile.OrganizationUrl.Host, request.RequestUri!.Host);
+            if (request.RequestUri.AbsolutePath.Contains("EntityDefinitions"))
+                return Task.FromResult(Json("""{"EntitySetName":"accounts","Attributes":[{"LogicalName":"name","AttributeType":"String"}]}"""));
+            dataRequests++;
+            Assert.Equal(fetchXml, WebUtility.UrlDecode(request.RequestUri.Query["?fetchXml=".Length..]));
+            return Task.FromResult(Json("""{"value":[{"name":"Contoso","accountid":"ignored"}]}"""));
+        });
+        var planRequest = new BackendRequest
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT TOP 1 a.name FROM account AS a WHERE a.name = 'A & <B>'"
+        };
+        var planReply = await backend.CallAsync(planRequest);
+        var plan = Assert.IsType<Sql.SqlPreparedQuery>(planReply.SqlPlan);
+        Assert.Equal(Fakes.Profile.Name, planReply.SqlExplanation?.Environment);
+        Assert.DoesNotContain('\n', plan.Translation.FetchXml);
+        var preview = await backend.CallAsync(planRequest with { SqlFormatFetchXml = true });
+        var previewXml = Assert.IsType<Sql.SqlPreparedQuery>(preview.SqlPlan).Translation.FetchXml;
+        Assert.Contains(Environment.NewLine + "  <entity", previewXml);
+        Assert.True(XNode.DeepEquals(XElement.Parse(plan.Translation.FetchXml), XElement.Parse(previewXml)));
+        Assert.Equal(0, dataRequests);
+        var codeReply = await backend.CallAsync(new()
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Sql = "SELECT TOP 1 a.name FROM account AS a WHERE a.name NOT LIKE @Name OR (a.name NOT IN ('fixed', @name) AND a.name != @name) AND a.name = @name"
+        });
+        var codePlan = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>(codeReply.SqlCodePlan);
+        var parameter = Assert.Single(codePlan.Parameters);
+        Assert.Equal("String", parameter.Type);
+        var codeXml = XElement.Parse(codePlan.Translation.FetchXml);
+        Assert.Equal([0, 4, 6], parameter.Conditions);
+        Assert.Equal(["not-like", "not-null", "not-in", "not-null", "ne", "not-null", "eq"],
+            codeXml.Descendants("condition").Select(condition => (string?)condition.Attribute("operator")));
+        Assert.Equal(new XrmTools.Sql.SqlCodeListValue(2, 1), Assert.Single(parameter.ListValues!));
+        Assert.Equal(["fixed", ""], codeXml.Descendants("value").Select(value => value.Value));
+        Assert.DoesNotContain("@Name", codePlan.Translation.FetchXml);
+        Assert.Equal(0, dataRequests);
+        fetchXml = plan.Translation.FetchXml;
+        var page = new BackendRequest
+        {
+            Operation = "sql.page",
+            Environment = Fakes.Profile.Name,
+            OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri,
+            EntitySet = plan.EntitySet,
+            FetchXml = fetchXml,
+            Columns = plan.Columns.Select(column => column.Name).ToArray()
+        };
+        var denied = await backend.CallAsync(page with { OrganizationUrl = "https://other.crm.dynamics.com/" });
+        Assert.Equal("error", denied.Kind);
+        Assert.Equal(0, dataRequests);
+        var invalidSelection = await backend.CallAsync(new()
+        {
+            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Sql = "SELECT name\r\nFROM account AS a\r\nWHERE x.name = N'😀'",
+            SqlLineOffset = 4, SqlCharacterOffset = 6
+        });
+        Assert.Contains("SQL (7,7)", invalidSelection.Message);
+        Assert.Equal(0, dataRequests);
+        var other = new EnvironmentProfile("Other", new Uri("https://other.crm.dynamics.com/"));
+        await backend.Profiles.AddAsync(other, TestContext.Current.CancellationToken);
+        await backend.Profiles.SetCurrentAsync(other, TestContext.Current.CancellationToken);
+        using var output = new MemoryStream();
+        Assert.Equal(200, await backend.TransferAsync(page, null, output));
+        using var result = JsonDocument.Parse(output.ToArray());
+        var row = Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray());
+        Assert.Equal("Contoso", Assert.Single(row.EnumerateObject()).Value.GetString());
+        Assert.Equal(1, dataRequests);
+
+        static HttpResponseMessage Json(string payload) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
+    }
+
 
     [Fact]
     public async Task ExplorerExpandsTableWithOnePipeAndConcurrentSummaryRequests()
