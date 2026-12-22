@@ -9,3 +9,4 @@
 .nuget/
 **/nuget.config
 /.vs
+/BenchmarkDotNet.Artifacts

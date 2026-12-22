@@ -879,6 +879,9 @@ internal static class SqlPlanningService
         private static readonly IReadOnlyDictionary<string, int?> EmptyStringLengths =
             new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
 
+        public Task<DataverseTableCatalogItem[]> GetTableCatalogAsync(bool includeDisplayNames = true) =>
+            throw new NotSupportedException("Table catalog access is unavailable for delegate-backed SQL metadata.");
+
         public Task<ExplorerTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection) =>
             loadMetadata(logicalName, token);
 

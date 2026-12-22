@@ -3,6 +3,7 @@ namespace XrmTools.Cli.Tests;
 using System.Collections.Concurrent;
 using System.Net;
 using XrmTools.Connections;
+using XrmTools.Environments;
 using XrmTools.Runtime.Metadata;
 
 public sealed class DataverseMetadataSessionTests
@@ -17,6 +18,70 @@ public sealed class DataverseMetadataSessionTests
         {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
          {"LogicalName":"name","AttributeType":"String","AttributeTypeName":{"Value":"StringType"},"IsValidForRead":true}]}
         """;
+
+    [Fact]
+    public async Task SqlEditorProjectionKeepsEditorMetadataWithoutExplorerOnlyExpansions()
+    {
+        string? requestPath = null;
+        var sender = new RequestSender((_, request, _) =>
+        {
+            requestPath = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            return Task.FromResult(JsonResponse("""
+                {"DisplayName":{"UserLocalizedLabel":{"Label":"Account"}},
+                 "TableType":"Standard","Description":{"UserLocalizedLabel":{"Label":"Accounts"}},
+                 "PrimaryIdAttribute":"accountid","EntitySetName":"accounts",
+                 "Attributes":[{"LogicalName":"name","AttributeType":"String",
+                   "AttributeTypeName":{"Value":"StringType"},"DisplayName":{"UserLocalizedLabel":{"Label":"Name"}},
+                   "Description":{"UserLocalizedLabel":{"Label":"The account name."}}}],
+                 "ManyToOneRelationships":[{"SchemaName":"account_parent","ReferencedEntity":"account",
+                   "ReferencedAttribute":"accountid","ReferencingEntity":"account","ReferencingAttribute":"parentid"}],
+                 "OneToManyRelationships":[],
+                 "ManyToManyRelationships":[{"SchemaName":"ignored"}],"Keys":[{"LogicalName":"ignored"}]}
+                """));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var metadata = await session.GetTableAsync("account", DataverseTableProjection.SqlEditor());
+
+        Assert.Equal("Account", metadata.DisplayName);
+        Assert.Equal("accountid", metadata.PrimaryIdAttribute);
+        Assert.Equal("Name", Assert.Single(metadata.Columns).DisplayName);
+        Assert.Equal("StringType", metadata.Columns[0].ColumnType);
+        Assert.Equal("The account name.", metadata.Columns[0].Description);
+        Assert.Equal(ExplorerRelationKind.ManyToOne, Assert.Single(metadata.Relations).Kind);
+        Assert.Empty(metadata.Keys);
+        var path = Assert.IsType<string>(requestPath);
+        Assert.DoesNotContain("ManyToManyRelationships", path);
+        Assert.DoesNotContain("Keys(", path);
+        Assert.Contains("Attributes($select=LogicalName,AttributeType,AttributeTypeName,AttributeOf,DisplayName,Description,IsValidForRead)",
+            path);
+        Assert.Contains("ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute)",
+            path);
+    }
+
+    [Fact]
+    public async Task TableCatalogUsesRuntimePagingAndCanSkipLabels()
+    {
+        var paths = new ConcurrentQueue<string>();
+        var sender = new RequestSender((_, request, _) =>
+        {
+            string path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            paths.Enqueue(path);
+            string json = paths.Count == 1
+                ? """{"value":[{"LogicalName":"account","TableType":"Standard","IsActivity":false,"EntitySetName":"accounts"}],"@odata.nextLink":"https://metadata.crm.dynamics.com/api/data/v9.2/EntityDefinitions?$skiptoken=next"}"""
+                : """{"value":[{"LogicalName":"contact","TableType":"Standard","IsActivity":false,"EntitySetName":"contacts"}]}""";
+            return Task.FromResult(JsonResponse(json));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var catalog = await session.GetTableCatalogAsync(includeDisplayNames: false);
+
+        Assert.Equal(["", ""], catalog.Select(table => table.DisplayName));
+        Assert.Equal(["account", "contact"], catalog.Select(table => table.LogicalName));
+        Assert.Equal(2, sender.RequestCount);
+        Assert.DoesNotContain("DisplayName", paths.First());
+        Assert.Contains("$skiptoken=next", paths.Last());
+    }
 
     [Fact]
     public async Task ConcurrentEquivalentRequestsShareOneReadWithinAnOperation()

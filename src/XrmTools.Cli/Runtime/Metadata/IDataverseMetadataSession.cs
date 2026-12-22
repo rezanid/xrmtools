@@ -4,6 +4,7 @@ using XrmTools.Environments;
 
 internal interface IDataverseMetadataSession
 {
+    Task<DataverseTableCatalogItem[]> GetTableCatalogAsync(bool includeDisplayNames = true);
     Task<ExplorerTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection);
     Task<IReadOnlyDictionary<string, string?>> GetDateTimeBehaviorsAsync(
         string logicalName, IReadOnlyCollection<string>? attributeNames = null);
@@ -13,30 +14,39 @@ internal interface IDataverseMetadataSession
         string table, string column, string metadataType);
 }
 
+internal sealed record DataverseTableCatalogItem(string LogicalName, string? DisplayName, string? TableType,
+    bool IsActivity, string? EntitySetName, Guid? DataProviderId);
+
 internal sealed class DataverseTableProjection
 {
-    private DataverseTableProjection(bool isSql, bool includeAttributeTypeName, bool includeRelationships, string[]? attributeNames)
+    private DataverseTableProjection(bool isSql, bool isSqlEditor, bool includeAttributeTypeName,
+        bool includeRelationships, string[]? attributeNames)
     {
         IsSql = isSql;
+        IsSqlEditor = isSqlEditor;
         IncludeAttributeTypeName = includeAttributeTypeName;
         IncludeRelationships = includeRelationships;
         AttributeNames = attributeNames;
         CacheKey = isSql
             ? $"sql:{includeRelationships}:{(attributeNames is null ? "*" : string.Join('\0', attributeNames))}"
-            : $"explorer:{includeAttributeTypeName}";
+            : isSqlEditor ? "sql-editor" : $"explorer:{includeAttributeTypeName}";
     }
 
     internal bool IsSql { get; }
+    internal bool IsSqlEditor { get; }
     internal bool IncludeAttributeTypeName { get; }
     internal bool IncludeRelationships { get; }
     internal string[]? AttributeNames { get; }
     internal string CacheKey { get; }
 
     internal static DataverseTableProjection Explorer(bool includeAttributeTypeName) =>
-        new(false, includeAttributeTypeName, true, null);
+        new(false, false, includeAttributeTypeName, true, null);
 
     internal static DataverseTableProjection Sql(IEnumerable<string>? attributeNames, bool includeRelationships) =>
-        new(true, true, includeRelationships, Normalize(attributeNames));
+        new(true, false, true, includeRelationships, Normalize(attributeNames));
+
+    internal static DataverseTableProjection SqlEditor() =>
+        new(false, true, true, true, null);
 
     internal static string[]? Normalize(IEnumerable<string>? names)
     {

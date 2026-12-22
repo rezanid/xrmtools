@@ -15,9 +15,14 @@ internal sealed partial class DataverseMetadataSession(
     private const string ExplorerColumnFields =
         "LogicalName,SchemaName,AttributeType,AttributeOf,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn";
     private const string SqlColumnFields = "LogicalName,AttributeType,AttributeTypeName,AttributeOf,IsValidForRead";
+    private const string SqlEditorTableFields = "DisplayName,TableType,Description,PrimaryIdAttribute";
+    private const string SqlEditorColumnFields =
+        "LogicalName,AttributeType,AttributeTypeName,AttributeOf,DisplayName,Description,IsValidForRead";
     private const string ExplorerRelationshipFields =
         "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName";
     private const string SqlRelationshipFields = "ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
+    private const string SqlEditorRelationshipFields =
+        "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
     private const string ExplorerManyToManyFields =
         "SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1NavigationPropertyName,Entity2NavigationPropertyName,Entity1IntersectAttribute,Entity2IntersectAttribute";
     private const string ExplorerKeyFields = "LogicalName,SchemaName,EntityLogicalName,KeyAttributes";
@@ -29,6 +34,18 @@ internal sealed partial class DataverseMetadataSession(
     private readonly SemaphoreSlim principalGate = new(1, 1);
     private string? principal;
     private int principalResolved;
+
+    public async Task<DataverseTableCatalogItem[]> GetTableCatalogAsync(bool includeDisplayNames = true)
+    {
+        const string fields = "LogicalName,TableType,IsActivity,EntitySetName,DataProviderId";
+        string select = includeDisplayNames ? fields + ",DisplayName" : fields;
+        var tables = await ReadPagesAsync(DataverseWebApi.ApiRoot + "EntityDefinitions?$select=" + select,
+            "table names", DataverseMetadataJson.Default.PageOfTableCatalog).ConfigureAwait(false);
+        return tables.Where(table => !string.IsNullOrWhiteSpace(table.LogicalName))
+            .Select(table => new DataverseTableCatalogItem(table.LogicalName!, LabelText(table.DisplayName),
+                table.TableType, table.IsActivity == true, table.EntitySetName, table.DataProviderId))
+            .ToArray();
+    }
 
     public Task<ExplorerTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection)
     {
@@ -101,7 +118,7 @@ internal sealed partial class DataverseMetadataSession(
         var expansions = new List<string>(4);
         if (projection.AttributeNames is null || projection.AttributeNames.Length != 0)
         {
-            var fields = projection.IsSql ? SqlColumnFields : ExplorerColumnFields +
+            var fields = projection.IsSql ? SqlColumnFields : projection.IsSqlEditor ? SqlEditorColumnFields : ExplorerColumnFields +
                 (projection.IncludeAttributeTypeName ? ",AttributeTypeName,IsValidForRead" : "");
             var attributes = new StringBuilder("Attributes($select=").Append(fields);
             if (projection.AttributeNames is { } names)
@@ -111,10 +128,11 @@ internal sealed partial class DataverseMetadataSession(
 
         if (projection.IncludeRelationships)
         {
-            if (projection.IsSql)
+            if (projection.IsSql || projection.IsSqlEditor)
             {
-                expansions.Add($"ManyToOneRelationships($select={SqlRelationshipFields})");
-                expansions.Add($"OneToManyRelationships($select={SqlRelationshipFields})");
+                var fields = projection.IsSqlEditor ? SqlEditorRelationshipFields : SqlRelationshipFields;
+                expansions.Add($"ManyToOneRelationships($select={fields})");
+                expansions.Add($"OneToManyRelationships($select={fields})");
             }
             else
             {
@@ -125,7 +143,8 @@ internal sealed partial class DataverseMetadataSession(
             }
         }
 
-        string select = projection.IsSql ? "PrimaryIdAttribute,EntitySetName" : TableFields;
+        string select = projection.IsSql ? "PrimaryIdAttribute,EntitySetName" :
+            projection.IsSqlEditor ? SqlEditorTableFields : TableFields;
         string query = $"EntityDefinitions(LogicalName='{logicalName}')?$select={select}";
         if (expansions.Count != 0) query += "&$expand=" + string.Join(',', expansions);
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + query, UriKind.Relative));
@@ -159,7 +178,7 @@ internal sealed partial class DataverseMetadataSession(
             .Select(relation => ToRelation(relation, ExplorerRelationKind.ManyToOne))
             .Concat((metadata.OneToManyRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.OneToMany)));
         ExplorerRelation[] relationArray;
-        if (projection.IsSql)
+        if (projection.IsSql || projection.IsSqlEditor)
             relationArray = projection.IncludeRelationships
                 ? relations.ToArray()
                 : [];
@@ -173,7 +192,7 @@ internal sealed partial class DataverseMetadataSession(
                 .ThenBy(relation => relation.SchemaName ?? "", StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-        var keys = projection.IsSql ? [] : (metadata.Keys ?? [])
+        var keys = projection.IsSql || projection.IsSqlEditor ? [] : (metadata.Keys ?? [])
             .OrderBy(key => key.LogicalName ?? "", StringComparer.OrdinalIgnoreCase)
             .Select(key => new ExplorerKey(key.LogicalName, key.SchemaName,
                 key.DisplayName?.UserLocalizedLabel?.Label ?? key.LogicalName ?? "Key", key.KeyAttributes)).ToArray();
@@ -208,6 +227,12 @@ internal sealed partial class DataverseMetadataSession(
     {
         string path = DataverseWebApi.ApiRoot + $"EntityDefinitions(LogicalName='{table}')/Attributes/Microsoft.Dynamics.CRM.{endpoint}";
         if (names is { Length: > 0 }) path += "&$filter=" + BuildAttributeFilter(names);
+        return await ReadPagesAsync(path, description, type, table).ConfigureAwait(false);
+    }
+
+    private async Task<List<T>> ReadPagesAsync<T>(string path, string description, JsonTypeInfo<Page<T>> type,
+        string? table = null)
+    {
         var results = new List<T>();
         string? nextPath = path;
         while (nextPath is not null)
@@ -215,7 +240,8 @@ internal sealed partial class DataverseMetadataSession(
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(nextPath, UriKind.Relative));
             using var response = await SendAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new ConnectionException($"Dataverse could not load {description} for '{table}' (HTTP {(int)response.StatusCode}).");
+                throw new ConnectionException($"Dataverse could not load {description}" +
+                    (table is null ? "" : $" for '{table}'") + $" (HTTP {(int)response.StatusCode}).");
 
             await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
             try
@@ -235,7 +261,8 @@ internal sealed partial class DataverseMetadataSession(
             }
             catch (JsonException)
             {
-                throw new ConnectionException($"Dataverse returned invalid {description} for '{table}'.");
+                throw new ConnectionException($"Dataverse returned invalid {description}" +
+                    (table is null ? "." : $" for '{table}'."));
             }
         }
         return results;
@@ -389,6 +416,8 @@ internal sealed partial class DataverseMetadataSession(
     private sealed record TableMetadata(Column[]? Attributes, Relationship[]? ManyToOneRelationships,
         Relationship[]? OneToManyRelationships, ManyToManyRelationship[]? ManyToManyRelationships, Key[]? Keys,
         Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute, string? EntitySetName);
+    private sealed record TableCatalogEntry(string? LogicalName, Label? DisplayName, string? TableType,
+        bool? IsActivity, string? EntitySetName, Guid? DataProviderId);
     private sealed record Page<T>(T[]? Value, [property: JsonPropertyName("@odata.nextLink")] string? NextLink);
     private sealed record Column(string? LogicalName, string? SchemaName, string? AttributeType, TypeName? AttributeTypeName,
         Label? DisplayName, Label? Description, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustomAttribute,
@@ -408,6 +437,7 @@ internal sealed partial class DataverseMetadataSession(
 
     [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
     [JsonSerializable(typeof(TableMetadata))]
+    [JsonSerializable(typeof(Page<TableCatalogEntry>), TypeInfoPropertyName = "PageOfTableCatalog")]
     [JsonSerializable(typeof(Page<DateAttribute>), TypeInfoPropertyName = "PageOfDateAttribute")]
     [JsonSerializable(typeof(Page<StringAttribute>), TypeInfoPropertyName = "PageOfStringAttribute")]
     private sealed partial class DataverseMetadataJson : JsonSerializerContext;

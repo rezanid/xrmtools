@@ -61,10 +61,11 @@ internal sealed class CliComposition : IDisposable
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
         var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
         await SqlLanguageServer.RunAsync(input, output,
-            async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
+            async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
                 connections.Value, await FindProfileAsync(environment, token), token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadAsync(
-                connections.Value, await FindProfileAsync(environment, token), table, token, includeAttributeTypeName: true),
+                connections.Value, await FindProfileAsync(environment, token), table, token,
+                includeAttributeTypeName: true, sqlEditor: true),
             context.CancellationToken,
             async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(connections.Value,
                 await FindProfileAsync(environment, token), column, metadataType, token),
