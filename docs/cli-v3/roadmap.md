@@ -1,0 +1,80 @@
+# Xrm Tools CLI independence
+
+Working branch `feature/cli-v3` • Baseline `dca07a5` • [First Copilot task](../../.github/prompts/cli-v3-start.prompt.md)
+
+The goal is to complete a Dataverse development cycle with Visual Studio closed. Visual Studio remains the primary UX. A developer or agent should be able to inspect a schema, generate checked-in code, build, review registration changes, deploy with authorization, run assertions and diagnose failures by correlation ID.
+
+## Architecture
+
+Keep one executable and a small set of cohesive libraries. Introduce projects as real code moves. The names and release number are proposals.
+
+| Component | Owns |
+| --- | --- |
+| XrmTools.Cli | Composition, CLI binding, formatting, persistent backend, LSP and local MCP transports |
+| XrmTools.Connections | Existing profiles, credentials, authentication and Dataverse connectivity |
+| XrmTools.Runtime | Metadata, query and language semantics, tracing and reusable Dataverse operations |
+| XrmTools.Development | Project interpretation, Scriban generation, registration and deployment |
+| VSIX | Editor buffers, custom tools, dialogs, commands, navigation, project system and visual feedback |
+
+Development depends on Runtime, which uses Connections. The host composes all three lazily. Keep Roslyn, MSBuild and Scriban off the query startup path. Organize features by folder until performance, compatibility or deployment warrants another assembly.
+
+CLI, backend, LSP and MCP adapters invoke typed services directly. Services accept explicit inputs and cancellation and return data, diagnostics or streams. Keep prompts, console output and VS objects in adapters. Preserve the warm VS backend and protocol framing. Extend the existing hello handshake with additive capabilities and test older clients. Keep the bundled backend as a known-compatible fallback.
+
+The CLI project currently links SQL and OData sources from Core and execution and export files from the VSIX. Track ownership per feature. Move one consumer at a time behind a tested boundary before removing links. Avoid forcing the .NET Framework extension to load modern backend assemblies.
+
+## Public contract under review
+
+Current SQL uses `execute --env`, FetchXML uses `run --environment` and OData exposes only LSP. FetchXML has extra output, parameter file and row assertion options. Explorer metadata is available through private backend methods. Preserve current spellings during the first refactor.
+
+Candidate examples for discussion only
+
+```shell
+xrmtools metadata table get contact -e dev -o json
+xrmtools sql execute Contacts.xsql -e dev --param city=Ghent
+xrmtools fetchxml execute Contacts.fetchxml -e dev --params-file values.json
+xrmtools odata execute Customer.odata --request GetCustomer -e test
+xrmtools trace list --correlation-id <guid> -e test
+xrmtools generate --project Plugins.csproj --check
+xrmtools plugin plan Plugins.csproj -e dev
+xrmtools mcp serve --stdio
+```
+
+Decide canonical verbs, aliases, defaults, parameter precedence, output envelopes, exit codes and deprecation policy before changing public behavior. Separate local solution paths from Dataverse solution names. Derive help and machine discovery from the same command definitions. Reserve stdout for results or protocol frames and stderr for diagnostics. Support bounded output, cancellation, stable error identifiers, secret redaction and unattended execution without sign-in prompts.
+
+## Delivery sequence and acceptance criteria
+
+| Phase | Deliverable | Evidence to advance |
+| --- | --- | --- |
+| 0 | Inventory commands, private methods and VS callers. Add characterization tests and measure startup. | Current behavior and proposed changes are recorded separately. |
+| 1 | Extract one shared operation, then migrate remaining services incrementally. | CLI and backend produce equivalent results from the same fixtures. Existing VSIX and LSP clients still work. |
+| 2 | Expose tables, columns, keys, relationships, choices, messages and solutions. Add search, projection, snapshots and refresh. Complete query execution. | From a terminal, discover a schema, validate and stream queries, then run a chained OData document with a failing assertion and observe a failing exit code. |
+| 3 | Move trace filtering, correlation, detail, watch and temporary logging policies. | Find failed executions and demonstrate lease recovery after process interruption. Document what restores logging if no client restarts. |
+| 4 | Migrate generation and introduce offline build verification. | Equivalent outputs compile in classic and SDK projects. Stale artifacts fail verification. |
+| 5 | Migrate plugin assemblies, packages and Custom APIs together. | A second plan after successful application is empty. Detect remote drift, removals and partial failure. |
+| 6 | Move web resource manifest comparison and deployment. Share scaffolding and orchestrate PAC where useful. | A project can be created and deployed without VS. |
+| 7 | Publish agent guidance and curated local MCP tools using the same operations. | Run a development scenario through CLI and MCP. Test denied actions as well as successful calls. |
+| 8 | Dedicated app registration, platform testing, local and global .NET tools, standalone packages and signing. | Test clean install, pinned tool restore, upgrade and VSIX fallback. |
+
+Capture generation and registration fixtures early. Measure cold CLI startup, warm backend latency, memory, metadata calls and large result streaming throughout. Record test environment and baseline before setting budgets.
+
+## Decisions that protect workflow reliability
+
+### Queries and metadata
+
+Share cache logic across consumers. Scope cached data to organization, environment, identity and language. Test isolation, expiration and explicit refresh. Support files, stdin and inline queries where meaningful. Stream tabular results as JSON, NDJSON, CSV or Markdown. Preserve SQL explanation and FetchXML translation. Preserve OData request selection, sidecar variables, captures, chaining, guards, assertions and non-tabular HTTP responses.
+
+### Generation
+
+Keep generated source in Git. VS custom tools pass current buffer text and project context to the backend and retain nesting and project integration. CLI file, project and optional watch modes use the same generator. Preserve template precedence, custom extensions, line endings, nullable modes and all existing generator families.
+
+Track source dependencies, project attributes, included templates, generator version, configuration, pinned metadata and output hashes in a deterministic manifest. Track shared global option sets across inputs. Reject conflicting writes and preserve files with uncertain ownership. Test clean checkouts and interrupted writes.
+
+Use an offline pre-compilation check with a precise regeneration command for missing, edited or stale outputs. Keep network refresh explicit. Local verification cannot detect live schema changes. Decide adoption defaults for existing projects and new templates separately.
+
+### Registration
+
+Extract decisions from PluginRegistrationService and IPluginRegistrationUI. Inspect artifacts without running plugin code. Compare desired state with Dataverse, preserve IDs and validate prefixes, API shapes, steps and images. Present additions, updates and removals separately. Bind reviewed plans to the artifact, organization, solution and relevant remote state. Revalidate before applying. Require explicit destructive authorization. Preserve phased API message refresh, report partial success and verify final state before retrying.
+
+### Agents
+
+Make direct CLI use reliable first. Expose a small local MCP surface with explicit environment and workspace scope. Separate metadata access, business data, traces, file writes and deployment permissions. Enforce policy at execution, including chained requests, actions and batches. Reject ambiguous operations under read-only access. Keep credentials and secure configuration out of plans and responses. Defer remote hosting.
