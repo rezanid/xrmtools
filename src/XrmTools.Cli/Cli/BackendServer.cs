@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -7,6 +8,7 @@ using System.Xml.Linq;
 using XrmTools.Connections;
 using XrmTools.Environments;
 using XrmTools.Cli.Sql;
+using XrmTools.Runtime.Metadata;
 using XrmTools.Sql;
 
 namespace XrmTools.Cli;
@@ -236,15 +238,10 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 {
                     var query = SqlQueryService.ParseAndValidate(sql);
                     var sqlProfile = await FindAsync(request, token);
-                    Task<ExplorerTableMetadata> LoadAsync(string name, CancellationToken ct) =>
-                        ExplorerTableMetadataReader.ReadAsync(connections, sqlProfile, name, ct, includeAttributeTypeName: true);
-                    Task<IReadOnlyDictionary<string, string?>> LoadDatesAsync(string name, CancellationToken ct) =>
-                        ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections, sqlProfile, name, ct);
-                    Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string name, CancellationToken ct) =>
-                        ExplorerTableMetadataReader.ReadStringLengthsAsync(connections, sqlProfile, name, ct);
+                    var metadataSession = new DataverseMetadataSession(sqlProfile, connections, token);
                     if (request.SqlCodeGeneration)
-                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeValidatedAsync(sql, query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync) };
-                    var plan = await SqlQueryService.PrepareValidatedAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync, LoadLengthsAsync);
+                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeValidatedAsync(sql, query, metadataSession, token) };
+                    var plan = await SqlQueryService.PrepareValidatedAsync(sql, query, metadataSession, token, request.SqlParameters);
                     if (!request.SqlFormatFetchXml && plan.Columns.Any(column => column.Type == "MultiSelectPicklist"))
                     {
                         var labels = new Dictionary<DataverseChoiceColumn, Dictionary<string, string>>();
@@ -257,8 +254,11 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                                 output[i].SourceName ?? throw new ConnectionConfigurationException("Missing SQL choice source column."));
                             if (!labels.TryGetValue(key, out var options))
                             {
-                                options = (await DataverseChoiceOptions.LoadAsync(connections, sqlProfile, key,
-                                    "MultiSelectPicklistAttributeMetadata", token)).Labels();
+                                var metadataOptions = await metadataSession.GetChoiceOptionsAsync(
+                                    key.Table, key.Column, "MultiSelectPicklistAttributeMetadata");
+                                options = new(metadataOptions.Count, StringComparer.Ordinal);
+                                foreach (var option in metadataOptions)
+                                    options.TryAdd(option.Value.ToString(CultureInfo.InvariantCulture), option.Label);
                                 labels.Add(key, options);
                             }
                             output[i] = output[i] with { ChoiceLabels = options };

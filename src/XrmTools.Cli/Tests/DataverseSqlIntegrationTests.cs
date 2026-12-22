@@ -1719,7 +1719,9 @@ public sealed class DataverseSqlIntegrationTests
             var uri = request.RequestUri!;
             if (uri.AbsolutePath.EndsWith("/Attributes/Microsoft.Dynamics.CRM.DateTimeAttributeMetadata", StringComparison.Ordinal))
             {
-                Assert.Equal("?$select=LogicalName,DateTimeBehavior", uri.Query);
+                var query = Uri.UnescapeDataString(uri.Query);
+                Assert.Contains("$select=LogicalName,DateTimeBehavior&$filter=LogicalName eq 'birthdate' or " +
+                    "LogicalName eq 'createdon' or LogicalName eq 'localstart'", query, StringComparison.Ordinal);
                 dateMetadataReads++;
                 return Json(DateBehaviors);
             }

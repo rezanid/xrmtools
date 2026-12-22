@@ -3,6 +3,7 @@ namespace XrmTools.Cli.Sql;
 using System.Text.Json;
 using XrmTools.Connections;
 using XrmTools.FetchXml;
+using XrmTools.Runtime.Metadata;
 using XrmTools.Sql;
 
 internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<BackendConnections> connections)
@@ -48,19 +49,14 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
             }
             profile = await EnvironmentCommands.FindProfileAsync(profiles.Value, context, explicitProfile);
             var selected = profile;
-            Task<XrmTools.Environments.ExplorerTableMetadata> LoadAsync(string name, CancellationToken ct) =>
-                ExplorerTableMetadataReader.ReadAsync(connections.Value, selected, name, ct, includeAttributeTypeName: true);
-            Task<IReadOnlyDictionary<string, string?>> LoadDatesAsync(string name, CancellationToken ct) =>
-                ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value, selected, name, ct);
-            Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string name, CancellationToken ct) =>
-                ExplorerTableMetadataReader.ReadStringLengthsAsync(connections.Value, selected, name, ct);
+            var metadataSession = new DataverseMetadataSession(selected, connections.Value, token);
             if (action == "validate" && parameters is null)
             {
-                await SqlQueryService.ValidateValidatedAsync(query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync);
+                await SqlQueryService.ValidateValidatedAsync(query, metadataSession, token);
                 await context.WriteLineAsync("Dataverse SQL is valid.");
                 return;
             }
-            var prepared = await SqlQueryService.PrepareValidatedAsync(source, query, LoadAsync, token, parameters, LoadDatesAsync, LoadLengthsAsync);
+            var prepared = await SqlQueryService.PrepareValidatedAsync(source, query, metadataSession, token, parameters);
             switch (action)
             {
                 case "validate":

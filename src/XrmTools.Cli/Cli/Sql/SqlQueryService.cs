@@ -8,6 +8,7 @@ using XrmTools.Connections;
 using XrmTools.Environments;
 using XrmTools.FetchXml;
 using XrmTools.Runtime.Sql;
+using XrmTools.Runtime.Metadata;
 using XrmTools.Sql;
 
 internal sealed record SqlOutputColumn(string Name, string Type, Dictionary<string, string>? ChoiceLabels = null,
@@ -136,6 +137,14 @@ internal static class SqlQueryService
         return await PrepareValidatedAsync(source, query, loadMetadata, token, parameters, loadDateBehaviors, loadStringLengths);
     }
 
+    internal static async Task<SqlPreparedQuery> PrepareAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token,
+        IReadOnlyDictionary<string, string>? parameters = null)
+    {
+        DataverseSqlCompiler.ValidateQualifiers(query);
+        return await PrepareValidatedAsync(source, query, metadataSession, token, parameters);
+    }
+
     internal static async Task<SqlPreparedQuery> PrepareValidatedAsync(string source, SqlSelect query,
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
         IReadOnlyDictionary<string, string>? parameters = null,
@@ -143,11 +152,13 @@ internal static class SqlQueryService
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
         var plan = await SqlPlanningService.PrepareAsync(source, query, loadMetadata, token, parameters, loadDateBehaviors, loadStringLengths);
-        return new(plan.Translation, plan.EntitySet,
-            Array.ConvertAll(plan.Columns, column => new SqlOutputColumn(column.Name, column.Type,
-                SourceTable: column.SourceTable, SourceName: column.SourceName)),
-            plan.Delegated, plan.Having, plan.Wildcard, plan.Wildcards, plan.EffectiveOrder);
+        return ToPrepared(plan);
     }
+
+    internal static async Task<SqlPreparedQuery> PrepareValidatedAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token,
+        IReadOnlyDictionary<string, string>? parameters = null) =>
+        ToPrepared(await SqlPlanningService.PrepareAsync(source, query, metadataSession, token, parameters));
 
     internal static Task<SqlCodeGenerationPlan> PrepareCodeAsync(string source, SqlSelect query,
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
@@ -158,11 +169,22 @@ internal static class SqlQueryService
         return PrepareCodeValidatedAsync(source, query, loadMetadata, token, loadDateBehaviors, loadStringLengths);
     }
 
+    internal static Task<SqlCodeGenerationPlan> PrepareCodeAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token)
+    {
+        DataverseSqlCompiler.ValidateQualifiers(query);
+        return PrepareCodeValidatedAsync(source, query, metadataSession, token);
+    }
+
     internal static Task<SqlCodeGenerationPlan> PrepareCodeValidatedAsync(string source, SqlSelect query,
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null) =>
         SqlPlanningService.PrepareCodeAsync(source, query, loadMetadata, token, loadDateBehaviors, loadStringLengths);
+
+    internal static Task<SqlCodeGenerationPlan> PrepareCodeValidatedAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token) =>
+        SqlPlanningService.PrepareCodeAsync(source, query, metadataSession, token);
 
     internal static Task ValidateAsync(SqlSelect query, ExplorerTableMetadata[] metadata,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors,
@@ -170,6 +192,12 @@ internal static class SqlQueryService
     {
         DataverseSqlCompiler.ValidateQualifiers(query);
         return SqlPlanningService.ValidateAsync(query, metadata, loadDateBehaviors, token, loadStringLengths);
+    }
+
+    internal static Task ValidateAsync(SqlSelect query, IDataverseMetadataSession metadataSession, CancellationToken token)
+    {
+        DataverseSqlCompiler.ValidateQualifiers(query);
+        return SqlPlanningService.ValidateAsync(query, metadataSession, token);
     }
 
     internal static Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
@@ -185,6 +213,9 @@ internal static class SqlQueryService
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null) =>
         SqlPlanningService.ValidateAsync(query, loadMetadata, token, loadDateBehaviors, loadStringLengths);
 
+    internal static Task ValidateValidatedAsync(SqlSelect query, IDataverseMetadataSession metadataSession, CancellationToken token) =>
+        SqlPlanningService.ValidateAsync(query, metadataSession, token);
+
     internal static FetchXmlRun Start(SqlPreparedQuery prepared, BackendConnections connections, EnvironmentProfile profile) =>
         new FetchXmlQueryClient(connections, profile).CreateRun(prepared.Translation.FetchXml, prepared.EntitySet,
             SqlPreparedQuery.CreateProjection(prepared.Translation.FetchXml, prepared.Columns),
@@ -197,4 +228,10 @@ internal static class SqlQueryService
 
     internal static bool SupportsCurrentUserColumn(SqlCurrentUser predicate, string type) =>
         SqlPlanningService.SupportsCurrentUserColumn(predicate, type);
+
+    private static SqlPreparedQuery ToPrepared(SqlPlan plan) =>
+        new(plan.Translation, plan.EntitySet,
+            Array.ConvertAll(plan.Columns, column => new SqlOutputColumn(column.Name, column.Type,
+                SourceTable: column.SourceTable, SourceName: column.SourceName)),
+            plan.Delegated, plan.Having, plan.Wildcard, plan.Wildcards, plan.EffectiveOrder);
 }

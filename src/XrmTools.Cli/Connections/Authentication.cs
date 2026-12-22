@@ -30,6 +30,12 @@ public interface IEnvironmentAccessTokenProvider
         new(await GetAccessTokenAsync(profile, cancellationToken).ConfigureAwait(false), DateTimeOffset.MinValue);
 }
 
+public interface IDataverseRequestSender : IEnvironmentAccessTokenProvider
+{
+    Task<HttpResponseMessage> SendAsync(EnvironmentProfile profile, HttpRequestMessage request,
+        CancellationToken cancellationToken, string? expectedPrincipal = null, Func<Task>? readyToSend = null);
+}
+
 public interface IEnvironmentAuthentication : IEnvironmentAccessTokenProvider
 {
     Task SignInAsync(EnvironmentProfile profile, InteractiveSignInMethod method, Func<string, Task> showInstructions, CancellationToken cancellationToken);

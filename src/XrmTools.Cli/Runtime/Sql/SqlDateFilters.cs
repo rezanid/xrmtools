@@ -2,6 +2,7 @@ namespace XrmTools.Runtime.Sql;
 
 using System.Globalization;
 using XrmTools.Environments;
+using XrmTools.Runtime.Metadata;
 using XrmTools.Runtime;
 using XrmTools.Sql;
 
@@ -11,9 +12,9 @@ internal static class SqlDateFilters
 
     internal static async Task<Dictionary<string, IReadOnlyDictionary<string, string?>>?> LoadBehaviorsAsync(
         SqlSelect query, Dictionary<string, ExplorerColumn>[] columns,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>> load, CancellationToken token)
+        IDataverseMetadataSession metadata, CancellationToken token)
     {
-        Dictionary<string, Task<IReadOnlyDictionary<string, string?>>>? tables = null;
+        Dictionary<string, HashSet<string>>? tables = null;
         foreach (var predicate in query.Predicates)
         {
             if (predicate.ColumnOperand is not null || !(predicate.IsHourRange || IsComparison(predicate.Operator))) continue;
@@ -31,17 +32,24 @@ internal static class SqlDateFilters
         }
 
         if (tables is null) return null;
-        await Task.WhenAll(tables.Values);
-        var results = new Dictionary<string, IReadOnlyDictionary<string, string?>>(tables.Count, StringComparer.Ordinal);
-        foreach (var (table, result) in tables) results.Add(table, await result);
+        token.ThrowIfCancellationRequested();
+        var names = tables.ToArray();
+        var reads = new Task<IReadOnlyDictionary<string, string?>>[names.Length];
+        for (int i = 0; i < names.Length; i++)
+            reads[i] = metadata.GetDateTimeBehaviorsAsync(names[i].Key, names[i].Value);
+        var values = await Task.WhenAll(reads);
+        var results = new Dictionary<string, IReadOnlyDictionary<string, string?>>(names.Length, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < names.Length; i++) results.Add(names[i].Key, values[i]);
         return results;
 
         void Add(string table, Dictionary<string, ExplorerColumn> tableColumns, SqlPredicate predicate)
         {
-            if (tables?.ContainsKey(table) == true) return;
             if (!tableColumns.TryGetValue(predicate.Column.Name.Text, out var column) ||
                 column.ColumnType is not ("DateTime" or "DateTimeType")) return;
-            (tables ??= new(StringComparer.Ordinal)).Add(table, load(table, token));
+            if (column.LogicalName is not { } name) return;
+            if (!(tables ??= new(StringComparer.OrdinalIgnoreCase)).TryGetValue(table, out var attributes))
+                tables.Add(table, attributes = new(StringComparer.OrdinalIgnoreCase));
+            attributes.Add(name);
         }
     }
 

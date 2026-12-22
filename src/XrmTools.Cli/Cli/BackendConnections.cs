@@ -6,7 +6,7 @@ namespace XrmTools.Cli;
 
 // One instance per backend process. A request keeps the immutable profile it resolved at dispatch.
 internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfile, IEnvironmentAuthentication> userAuthentication)
-    : IEnvironmentAccessTokenProvider
+    : IDataverseRequestSender
 {
     private readonly ConcurrentDictionary<EnvironmentProfile, Session> sessions = new();
 

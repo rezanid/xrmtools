@@ -9,6 +9,7 @@ using XrmTools.Cli.Sql;
 using XrmTools.Cli.TestSupport;
 using XrmTools.Connections;
 using XrmTools.Environments;
+using XrmTools.Runtime.Metadata;
 
 public sealed class SqlPlanningParityTests
 {
@@ -141,6 +142,54 @@ public sealed class SqlPlanningParityTests
             loads++;
             return Task.FromResult(new ExplorerTableMetadata([], [], []));
         }
+    }
+
+    [Fact]
+    public async Task RuntimeMetadataSessionDeduplicatesRepeatedTableReferencesAndPlansCodeGeneration()
+    {
+        var requests = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new StubHttpHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            requests.Enqueue(path);
+            var content = path.Contains("LogicalName='contact'", StringComparison.OrdinalIgnoreCase) ? """
+                {"EntitySetName":"contacts","PrimaryIdAttribute":"contactid","Attributes":[
+                 {"LogicalName":"contactid","AttributeType":"Uniqueidentifier","IsValidForRead":true},
+                 {"LogicalName":"fullname","AttributeType":"String","IsValidForRead":true},
+                 {"LogicalName":"parentcustomerid","AttributeType":"Customer","IsValidForRead":true}],
+                 "ManyToOneRelationships":[{"ReferencedEntity":"account","ReferencedAttribute":"accountid",
+                  "ReferencingEntity":"contact","ReferencingAttribute":"parentcustomerid"}]}
+                """ : """
+                {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
+                 {"LogicalName":"accountid","AttributeType":"Uniqueidentifier","IsValidForRead":true},
+                 {"LogicalName":"name","AttributeType":"String","IsValidForRead":true}]}
+                """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(content, Encoding.UTF8, "application/json")
+            });
+        }));
+        var connections = new BackendConnections(http, _ => new BackendAuthentication());
+        const string repeatedJoin =
+            "SELECT a.name, c.fullname AS contact_name, p.fullname AS parent_name FROM account AS a " +
+            "JOIN contact AS c ON c.parentcustomerid = a.accountid JOIN CONTACT AS p ON p.parentcustomerid = a.accountid";
+        var query = SqlQueryService.ParseAndValidate(repeatedJoin);
+        var session = new DataverseMetadataSession(Fakes.Profile, connections, TestContext.Current.CancellationToken);
+
+        var plan = await SqlQueryService.PrepareValidatedAsync(repeatedJoin, query, session, TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, plan.Columns.Length);
+        Assert.Equal(2, requests.Count);
+        Assert.Single(requests, path => path.Contains("LogicalName='account'", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(requests, path => path.Contains("LogicalName='contact'", StringComparison.OrdinalIgnoreCase));
+
+        const string codeSql = "SELECT name FROM account WHERE name = @name";
+        var codeQuery = SqlQueryService.ParseAndValidate(codeSql);
+        var codeSession = new DataverseMetadataSession(Fakes.Profile, connections, TestContext.Current.CancellationToken);
+        var codePlan = await SqlQueryService.PrepareCodeValidatedAsync(codeSql, codeQuery, codeSession,
+            TestContext.Current.CancellationToken);
+        Assert.Equal("String", Assert.Single(codePlan.Parameters).Type);
+        Assert.Equal(3, requests.Count);
     }
 
     private static CliApplication CreateApplication(FileEnvironmentProfileStore profiles, BackendConnections connections)

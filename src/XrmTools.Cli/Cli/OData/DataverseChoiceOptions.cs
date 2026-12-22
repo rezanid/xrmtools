@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using XrmTools.Connections;
 using XrmTools.Environments;
+using XrmTools.Runtime.Metadata;
 
 namespace XrmTools.Cli;
 
@@ -64,39 +65,23 @@ internal sealed class DataverseChoiceOptions
     internal static async Task<DataverseChoiceOptions> LoadAsync(BackendConnections connections, EnvironmentProfile profile,
         DataverseChoiceColumn column, string metadataType, CancellationToken token)
     {
-        string path = $"{column.MetadataPath}/Microsoft.Dynamics.CRM.{metadataType}?$select=LogicalName&$expand=OptionSet($select=Options),GlobalOptionSet($select=Options)";
-        using var request = new HttpRequestMessage(HttpMethod.Get, DataverseWebApi.ApiRoot + path);
-        request.Headers.Accept.ParseAdd("application/json");
-        using var response = await connections.SendAsync(profile, request, token, null, null);
-        response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(token);
-        return await ReadAsync(stream, token);
+        var session = new DataverseMetadataSession(profile, connections, token);
+        return From(await session.GetChoiceOptionsAsync(column.Table, column.Column, metadataType));
     }
 
     public static async Task<DataverseChoiceOptions> ReadAsync(Stream stream, CancellationToken token)
     {
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-        var root = document.RootElement;
-        var values = new Dictionary<int, Option>();
-        AddOptions(Property(root, "OptionSet"));
-        AddOptions(Property(root, "GlobalOptionSet"));
-        return values.Count == 0 ? Empty : new(values.Values.ToArray());
+        var options = await DataverseMetadataSession.ReadChoiceOptionsAsync(stream, token);
+        return From(options);
+    }
 
-        void AddOptions(JsonElement set)
-        {
-            var options = Property(set, "Options");
-            if (options.ValueKind != JsonValueKind.Array) return;
-            foreach (var option in options.EnumerateArray())
-            {
-                token.ThrowIfCancellationRequested();
-                var number = Property(option, "Value");
-                if (number.ValueKind != JsonValueKind.Number || !number.TryGetInt32(out int value)) continue;
-                var labels = Property(option, "Label");
-                string? label = ReadLabel(labels);
-                string literal = value.ToString(CultureInfo.InvariantCulture);
-                values.TryAdd(value, new(string.IsNullOrEmpty(label) ? literal : label, literal));
-            }
-        }
+    private static DataverseChoiceOptions From(IReadOnlyList<DataverseChoiceOption> options)
+    {
+        if (options.Count == 0) return Empty;
+        var result = new Option[options.Count];
+        for (int i = 0; i < options.Count; i++)
+            result[i] = new(options[i].Label, options[i].Value.ToString(CultureInfo.InvariantCulture));
+        return new(result);
     }
 
     internal static string? ReadLabel(JsonElement labels)

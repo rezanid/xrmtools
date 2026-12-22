@@ -1,0 +1,187 @@
+namespace XrmTools.Cli.Tests;
+
+using System.Collections.Concurrent;
+using System.Net;
+using XrmTools.Connections;
+using XrmTools.Runtime.Metadata;
+
+public sealed class DataverseMetadataSessionTests
+{
+    private static readonly EnvironmentProfile Profile = new("Metadata", new Uri("https://metadata.crm.dynamics.com/"));
+    private const string FullTable = """
+        {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
+         {"LogicalName":"accountid","AttributeType":"Uniqueidentifier","AttributeTypeName":{"Value":"UniqueidentifierType"},"IsValidForRead":true},
+         {"LogicalName":"name","AttributeType":"String","AttributeTypeName":{"Value":"StringType"},"IsValidForRead":true}]}
+        """;
+    private const string NarrowTable = """
+        {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
+         {"LogicalName":"name","AttributeType":"String","AttributeTypeName":{"Value":"StringType"},"IsValidForRead":true}]}
+        """;
+
+    [Fact]
+    public async Task ConcurrentEquivalentRequestsShareOneReadWithinAnOperation()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sender = new RequestSender(async (_, _, token) =>
+        {
+            started.TrySetResult();
+            return await response.Task.WaitAsync(token);
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var first = session.GetTableAsync("account", DataverseTableProjection.Sql(["name"], includeRelationships: false));
+        await started.Task;
+        var second = session.GetTableAsync("ACCOUNT", DataverseTableProjection.Sql(["NAME"], includeRelationships: false));
+        response.SetResult(JsonResponse(NarrowTable));
+
+        var results = await Task.WhenAll(first, second);
+        Assert.Equal(1, sender.RequestCount);
+        Assert.Same(results[0], results[1]);
+        Assert.Single(results[0].Columns);
+    }
+
+    [Fact]
+    public async Task DifferentProjectionsAndIndependentOperationsDoNotReusePartialMetadata()
+    {
+        var requests = new ConcurrentQueue<string>();
+        var sender = new RequestSender((_, request, _) =>
+        {
+            string path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            requests.Enqueue(path);
+            return Task.FromResult(JsonResponse(path.Contains("$filter=LogicalName eq 'name'", StringComparison.OrdinalIgnoreCase)
+                ? NarrowTable : FullTable));
+        });
+        var projection = DataverseTableProjection.Sql(["name"], includeRelationships: false);
+        var firstOperation = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var narrow = await firstOperation.GetTableAsync("account", projection);
+        var complete = await firstOperation.GetTableAsync("account",
+            DataverseTableProjection.Sql(attributeNames: null, includeRelationships: false));
+        var nextOperation = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        var nextNarrow = await nextOperation.GetTableAsync("account", projection);
+
+        Assert.Single(narrow.Columns);
+        Assert.Equal(2, complete.Columns.Length);
+        Assert.Single(nextNarrow.Columns);
+        Assert.Equal(3, sender.RequestCount);
+        var paths = requests.ToArray();
+        Assert.Contains("$filter=LogicalName eq 'name'", paths[0], StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("$filter=", paths[1], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("$filter=LogicalName eq 'name'", paths[2], StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DateAndStringMetadataUseNarrowCaseInsensitiveProjections()
+    {
+        var requests = new ConcurrentQueue<string>();
+        var sender = new RequestSender((_, request, _) =>
+        {
+            string path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            requests.Enqueue(path);
+            return Task.FromResult(JsonResponse(path.Contains("DateTimeAttributeMetadata", StringComparison.Ordinal)
+                ? """{"value":[{"LogicalName":"createdon","DateTimeBehavior":{"Value":"UserLocal"}}]}"""
+                : """{"value":[{"LogicalName":"name","MaxLength":80}]}"""));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var dates = await session.GetDateTimeBehaviorsAsync("account", ["CreatedOn", "createdon"]);
+        var lengths = await session.GetStringMaxLengthsAsync("account", ["NAME"]);
+
+        Assert.Equal("UserLocal", dates["createdon"]);
+        Assert.Equal<int?>(80, lengths["name"]);
+        Assert.Equal(2, sender.RequestCount);
+        Assert.All(requests, path => Assert.Contains("$filter=LogicalName eq", path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task FailedAndCanceledReadsDoNotPoisonOtherOperations()
+    {
+        int attempts = 0;
+        var sender = new RequestSender((_, _, _) =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1) throw new HttpRequestException("temporary");
+            return Task.FromResult(JsonResponse(NarrowTable));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        var projection = DataverseTableProjection.Sql(["name"], includeRelationships: false);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => session.GetTableAsync("account", projection));
+        Assert.Single((await session.GetTableAsync("account", projection)).Columns);
+        Assert.Equal(2, sender.RequestCount);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sender.Respond = async (_, _, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return JsonResponse(NarrowTable);
+        };
+        using var cancellation = new CancellationTokenSource();
+        var canceledSession = new DataverseMetadataSession(Profile, sender, cancellation.Token);
+        var canceledRead = canceledSession.GetTableAsync("account", projection);
+        await started.Task;
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledRead);
+
+        sender.Respond = (_, _, _) => Task.FromResult(JsonResponse(NarrowTable));
+        var recovered = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        Assert.Single((await recovered.GetTableAsync("account", projection)).Columns);
+        Assert.Equal(4, sender.RequestCount);
+    }
+
+    [Fact]
+    public async Task SessionIsBoundToItsFirstIdentityAndSelectedEnvironment()
+    {
+        var hosts = new ConcurrentQueue<string>();
+        var sender = new RequestSender((profile, _, _) =>
+        {
+            hosts.Enqueue(profile.OrganizationUrl.Host);
+            return Task.FromResult(JsonResponse(profile.Name == "Other"
+                ? """{"EntitySetName":"otheraccounts","PrimaryIdAttribute":"accountid","Attributes":[{"LogicalName":"name","AttributeType":"String"}]}"""
+                : NarrowTable));
+        });
+        var projection = DataverseTableProjection.Sql(["name"], includeRelationships: false);
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        Assert.Equal("accounts", (await session.GetTableAsync("account", projection)).EntitySetName);
+
+        sender.Principal = "identity-b";
+        await Assert.ThrowsAsync<ConnectionException>(() => session.GetTableAsync("account",
+            DataverseTableProjection.Sql(["accountid"], includeRelationships: false)));
+
+        var otherProfile = new EnvironmentProfile("Other", new Uri("https://other.crm.dynamics.com/"));
+        var otherSession = new DataverseMetadataSession(otherProfile, sender, CancellationToken.None);
+        Assert.Equal("otheraccounts", (await otherSession.GetTableAsync("account", projection)).EntitySetName);
+        Assert.Equal(new[] { "metadata.crm.dynamics.com", "other.crm.dynamics.com" }, hosts.ToArray());
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+    };
+
+    private sealed class RequestSender(
+        Func<EnvironmentProfile, HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : IDataverseRequestSender
+    {
+        private int requestCount;
+        public Func<EnvironmentProfile, HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Respond { get; set; } = respond;
+        public string? Principal { get; set; } = "identity-a";
+        public int RequestCount => Volatile.Read(ref requestCount);
+
+        public Task<string> GetAccessTokenAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
+            Task.FromResult("token");
+
+        public Task<AccessTokenLease> GetTokenLeaseAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
+            Task.FromResult(new AccessTokenLease("token", DateTimeOffset.UtcNow.AddHours(1)) { Principal = Principal });
+
+        public Task<HttpResponseMessage> SendAsync(EnvironmentProfile profile, HttpRequestMessage request,
+            CancellationToken cancellationToken, string? expectedPrincipal = null, Func<Task>? readyToSend = null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (expectedPrincipal is not null && !string.Equals(expectedPrincipal, Principal, StringComparison.Ordinal))
+                throw new ConnectionException("The authenticated identity changed.");
+            Interlocked.Increment(ref requestCount);
+            return Respond(profile, request, cancellationToken);
+        }
+    }
+}

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Xml;
 using XrmTools.Connections;
 using XrmTools.Environments;
+using XrmTools.Runtime.Metadata;
 using XrmTools.Sql;
 
 internal sealed record SqlWildcardExclusion(string Column, string Reason);
@@ -27,12 +28,18 @@ internal static class SqlPlanningService
         IReadOnlyDictionary<string, string>? parameters = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
+        => await PrepareAsync(source, query,
+            new DelegateMetadataSession(loadMetadata, loadDateBehaviors, loadStringLengths, token), token, parameters);
+
+    internal static async Task<SqlPlan> PrepareAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token,
+        IReadOnlyDictionary<string, string>? parameters = null)
     {
         token.ThrowIfCancellationRequested();
         var values = CheckParameters(query, parameters);
-        var metadata = await LoadMetadataAsync(query, loadMetadata, token);
+        var metadata = await LoadMetadataAsync(query, metadataSession);
         query = ExpandWildcards(query, metadata, out var wildcards);
-        var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, loadDateBehaviors, loadStringLengths, token);
+        var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, metadataSession, token);
         query = bound;
         var (plannedQuery, root) = PlanRead(query, metadata);
         query = plannedQuery;
@@ -68,7 +75,7 @@ internal static class SqlPlanningService
         var join = query.Joins[0];
         if (join.IsLeft || query.Limit.HasValue || query.Predicates.Any(predicate => predicate.ColumnOperand is not null || predicate.IsHierarchy) ||
             query.Sort.Any(order => !query.IsLinked(order.Column)) ||
-            root.PrimaryIdAttribute != join.ParentColumn.Text ||
+            !string.Equals(root.PrimaryIdAttribute, join.ParentColumn.Text, StringComparison.OrdinalIgnoreCase) ||
             !IsLogicalName(linked.PrimaryIdAttribute) || !IsLogicalName(linked.EntitySetName) ||
             query.Columns.Any(column => !query.IsLinked(column.Column) && column.OutputName.Text == linked.PrimaryIdAttribute))
             return null;
@@ -90,10 +97,15 @@ internal static class SqlPlanningService
         Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
+        => await PrepareCodeAsync(source, query,
+            new DelegateMetadataSession(loadMetadata, loadDateBehaviors, loadStringLengths, token), token);
+
+    internal static async Task<SqlCodeGenerationPlan> PrepareCodeAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token)
     {
-        var metadata = await LoadMetadataAsync(query, loadMetadata, token);
+        var metadata = await LoadMetadataAsync(query, metadataSession);
         query = ExpandWildcards(query, metadata, out _);
-        var (_, types, bound, having) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
+        var (_, types, bound, having) = await BindColumnsAsync(query, metadata, null, metadataSession, token);
         query = bound;
         // Generated helpers expose SDK Entity instances whose logical name and attributes depend on the FetchXML root.
         query = PlanOrder(query, metadata);
@@ -139,9 +151,14 @@ internal static class SqlPlanningService
     internal static async Task ValidateAsync(SqlSelect query, ExplorerTableMetadata[] metadata,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
+        => await ValidateAsync(query, new DelegateMetadataSession(CreatePreloadedLoader(query, metadata),
+            loadDateBehaviors, loadStringLengths, token), token);
+
+    internal static async Task ValidateAsync(SqlSelect query, IDataverseMetadataSession metadataSession, CancellationToken token)
     {
+        var metadata = await LoadMetadataAsync(query, metadataSession);
         query = ExpandWildcards(query, metadata, out _);
-        var (_, _, bound, _) = await BindColumnsAsync(query, metadata, null, loadDateBehaviors, loadStringLengths, token);
+        var (_, _, bound, _) = await BindColumnsAsync(query, metadata, null, metadataSession, token);
         PlanRead(bound, metadata);
     }
 
@@ -247,7 +264,8 @@ internal static class SqlPlanningService
             var id = metadata[0].PrimaryIdAttribute;
             if (!IsLogicalName(id))
                 throw new DataverseSqlException("OFFSET/FETCH requires primary key metadata for stable ordering.", query.Table.Offset);
-            if (query.Sort.Any(term => term.Column.Name.Text == id && query.SourceIndex(term.Column.Qualifier) == 0))
+            if (query.Sort.Any(term => string.Equals(term.Column.Name.Text, id, StringComparison.OrdinalIgnoreCase) &&
+                query.SourceIndex(term.Column.Qualifier) == 0))
                 return query;
             return query with { Sort = [.. query.Sort, new(new(new(id!, query.Table.Offset), query.Alias ?? query.Table), false)] };
         }
@@ -270,41 +288,119 @@ internal static class SqlPlanningService
             var id = table.PrimaryIdAttribute;
             if (!IsLogicalName(id))
                 throw new DataverseSqlException("Paging a join requires primary key metadata for both tables.", qualifier.Offset);
-            if (!sort.Any(order => order.Column.Qualifier?.Text == qualifier.Text && order.Column.Name.Text == id))
+            if (!sort.Any(order => string.Equals(order.Column.Qualifier?.Text, qualifier.Text, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(order.Column.Name.Text, id, StringComparison.OrdinalIgnoreCase)))
                 sort.Add(new(new(new(id!, qualifier.Offset), qualifier), false));
         }
     }
 
-    internal static async Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
+    internal static Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
         CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
-        var metadata = await LoadMetadataAsync(query, loadMetadata, token);
-        await ValidateAsync(query, metadata, loadDateBehaviors, token, loadStringLengths);
+        var session = new DelegateMetadataSession(loadMetadata, loadDateBehaviors, loadStringLengths, token);
+        return ValidateAsync(query, session, token);
     }
 
-    private static async Task<ExplorerTableMetadata[]> LoadMetadataAsync(SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token)
+    private static async Task<ExplorerTableMetadata[]> LoadMetadataAsync(SqlSelect query, IDataverseMetadataSession metadataSession)
     {
-        var root = loadMetadata(query.Table.Text, token);
-        var byTable = new Dictionary<string, Task<ExplorerTableMetadata>>(StringComparer.Ordinal) { [query.Table.Text] = root };
         var tasks = new Task<ExplorerTableMetadata>[query.Joins.Length + 1 + query.Existences.Count];
-        tasks[0] = root;
+        var requirements = BuildMetadataRequirements(query);
+        for (int i = 0; i < tasks.Length; i++)
+        {
+            string table = i < query.Joins.Length + 1
+                ? query.SourceAt(i).Table.Text
+                : query.Existences[i - query.Joins.Length - 1].Source.Table.Text;
+            var required = requirements[table];
+            var read = required.Read;
+            if (read is null)
+            {
+                var projection = DataverseTableProjection.Sql(
+                    required.AllAttributes ? null : required.AttributeNames, required.IncludeRelationships);
+                required.Read = read = metadataSession.GetTableAsync(table, projection);
+            }
+            tasks[i] = read;
+        }
+        return await Task.WhenAll(tasks);
+    }
+
+    private static Dictionary<string, MetadataRequirement> BuildMetadataRequirements(SqlSelect query)
+    {
+        var requirements = new Dictionary<string, MetadataRequirement>(StringComparer.OrdinalIgnoreCase);
+        var relationships = query.Joins.Length != 0 || query.Existences.Count != 0;
+        _ = Get(query.Table.Text);
+        for (int i = 0; i < query.Joins.Length; i++) _ = Get(query.Joins[i].Source.Table.Text);
+        for (int i = 0; i < query.Existences.Count; i++) _ = Get(query.Existences[i].Source.Table.Text);
+
+        foreach (var projection in query.Columns)
+        {
+            if (projection.Aggregate == SqlAggregateKind.CountRows) continue;
+            int source = query.Joins.Length == 0 ? 0 : query.SourceIndex(projection.Column.Qualifier);
+            if (projection.IsWildcard) Get(query.SourceAt(source).Table.Text).AllAttributes = true;
+            else Get(query.SourceAt(source).Table.Text).AttributeNames.Add(projection.Column.Name.Text);
+        }
+        foreach (var predicate in query.Predicates)
+        {
+            AddColumn(predicate.Column);
+            if (predicate.ColumnOperand is { } operand) AddColumn(operand);
+        }
+        foreach (var sort in query.Sort) AddColumn(sort.Column);
+        if (query.GroupBy is { } groupBy)
+            foreach (var group in groupBy) Get(query.Table.Text).AttributeNames.Add(group.Name.Text);
         for (int i = 0; i < query.Joins.Length; i++)
         {
-            var table = query.Joins[i].Source.Table.Text;
-            if (!byTable.TryGetValue(table, out var load))
-                byTable.Add(table, load = loadMetadata(table, token));
-            tasks[i + 1] = load;
+            var join = query.Joins[i];
+            Get(query.SourceAt(join.ParentIndex).Table.Text).AttributeNames.Add(join.ParentColumn.Text);
+            Get(join.Source.Table.Text).AttributeNames.Add(join.LinkedColumn.Text);
         }
         for (int i = 0; i < query.Existences.Count; i++)
         {
-            var table = query.Existences[i].Source.Table.Text;
-            if (!byTable.TryGetValue(table, out var load))
-                byTable.Add(table, load = loadMetadata(table, token));
-            tasks[query.Joins.Length + 1 + i] = load;
+            var exists = query.Existences[i];
+            Get(query.Table.Text).AttributeNames.Add(exists.OuterKey.Name.Text);
+            var inner = Get(exists.Source.Table.Text);
+            inner.AttributeNames.Add(exists.InnerLookup.Name.Text);
+            foreach (var predicate in exists.Predicates)
+            {
+                inner.AttributeNames.Add(predicate.Column.Name.Text);
+                if (predicate.ColumnOperand is { } operand) inner.AttributeNames.Add(operand.Name.Text);
+            }
         }
-        return await Task.WhenAll(tasks);
+        foreach (var requirement in requirements.Values) requirement.IncludeRelationships = relationships;
+        return requirements;
+
+        MetadataRequirement Get(string table)
+        {
+            if (!requirements.TryGetValue(table, out var requirement))
+                requirements.Add(table, requirement = new());
+            return requirement;
+        }
+
+        void AddColumn(SqlColumn column)
+        {
+            int source = query.SourceIndex(column.Qualifier);
+            Get(query.SourceAt(source).Table.Text).AttributeNames.Add(column.Name.Text);
+        }
+    }
+
+    private static Func<string, CancellationToken, Task<ExplorerTableMetadata>> CreatePreloadedLoader(
+        SqlSelect query, ExplorerTableMetadata[] metadata)
+    {
+        var tables = new Dictionary<string, ExplorerTableMetadata>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < query.Joins.Length + 1; i++)
+            tables.TryAdd(query.SourceAt(i).Table.Text, metadata[i]);
+        for (int i = 0; i < query.Existences.Count; i++)
+            tables.TryAdd(query.Existences[i].Source.Table.Text, metadata[query.Joins.Length + 1 + i]);
+        return (table, _) => Task.FromResult(tables.TryGetValue(table, out var value)
+            ? value
+            : throw new ConnectionConfigurationException($"Metadata for table '{table}' was not provided."));
+    }
+
+    private sealed class MetadataRequirement
+    {
+        public List<string> AttributeNames { get; } = [];
+        public bool AllAttributes { get; set; }
+        public bool IncludeRelationships { get; set; }
+        public Task<ExplorerTableMetadata>? Read { get; set; }
     }
 
     private static Dictionary<string, string>? CheckParameters(SqlSelect query, IReadOnlyDictionary<string, string>? supplied)
@@ -339,11 +435,9 @@ internal static class SqlPlanningService
         SqlHavingPlan? Having)> BindColumnsAsync(
         SqlSelect query, ExplorerTableMetadata[] metadata,
         IReadOnlyDictionary<string, string>? values,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors,
-        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths, CancellationToken token)
+        IDataverseMetadataSession metadataSession, CancellationToken token)
     {
         var columns = Array.ConvertAll(metadata, IndexColumns);
-        var dates = loadDateBehaviors is null ? null : await SqlDateFilters.LoadBehaviorsAsync(query, columns, loadDateBehaviors, token);
         token.ThrowIfCancellationRequested();
         var aggregate = query.IsAggregate;
         if (query.Distinct && aggregate)
@@ -418,9 +512,19 @@ internal static class SqlPlanningService
                 string table = query.SourceAt(query.SourceIndex(projection.Column.Qualifier)).Table.Text;
                 if (!lengthsByTable.TryGetValue(table, out var lengths))
                 {
-                    if (loadStringLengths is null)
-                        throw new DataverseSqlException($"String length metadata is unavailable for '{projection.Column.Name.Text}'.", projection.Column.Name.Offset);
-                    lengthsByTable.Add(table, lengths = await loadStringLengths(table, token));
+                    var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int j = 0; j < query.Columns.Count; j++)
+                    {
+                        var candidate = query.Columns[j];
+                        if (candidate.Aggregate == SqlAggregateKind.CountRows || candidate.IsWildcard) continue;
+                        int candidateSource = query.SourceIndex(candidate.Column.Qualifier);
+                        if (!StringComparer.OrdinalIgnoreCase.Equals(
+                            query.SourceAt(candidateSource).Table.Text, table)) continue;
+                        if (columns[candidateSource].TryGetValue(candidate.Column.Name.Text, out var candidateColumn) &&
+                            GetType(candidateColumn) == "String")
+                            names.Add(candidateColumn.LogicalName ?? candidate.Column.Name.Text);
+                    }
+                    lengthsByTable.Add(table, lengths = await metadataSession.GetStringMaxLengthsAsync(table, names));
                 }
                 if (!lengths.TryGetValue(projection.Column.Name.Text, out var length) || length is null or <= 0)
                     throw new DataverseSqlException($"String length metadata is unavailable for '{projection.Column.Name.Text}'.", projection.Column.Name.Offset);
@@ -460,6 +564,7 @@ internal static class SqlPlanningService
                 if (!query.Columns.Any(column => column.Aggregate == SqlAggregateKind.None && column.Column.Name.Text == group.Name.Text))
                     throw new DataverseSqlException("Include every GROUP BY column in SELECT.", group.Name.Offset);
 
+        var dates = await SqlDateFilters.LoadBehaviorsAsync(query, columns, metadataSession, token);
         Dictionary<string, string>? parameterTypes = null;
         var boundQuery = DataverseSqlCompiler.ResolveOrderAliases(boundColumns is null ? query : query with { Columns = boundColumns });
         SqlPredicate[]? bound = null;
@@ -733,8 +838,10 @@ internal static class SqlPlanningService
         return root.Relations.Any(Matches) || linked.Relations.Any(Matches);
 
         bool Matches(ExplorerRelation relation) => relation.Kind != ExplorerRelationKind.ManyToMany &&
-            relation.ReferencingEntity == referencingEntity && relation.ReferencingAttribute == referencingColumn &&
-            relation.ReferencedEntity == referencedEntity && relation.ReferencedAttribute == referencedColumn;
+            string.Equals(relation.ReferencingEntity, referencingEntity, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(relation.ReferencingAttribute, referencingColumn, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(relation.ReferencedEntity, referencedEntity, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(relation.ReferencedAttribute, referencedColumn, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string GetType(ExplorerColumn column) => column.ColumnType.EndsWith("Type", StringComparison.Ordinal)
@@ -760,4 +867,33 @@ internal static class SqlPlanningService
 
     private static bool IsLogicalName(string? name) => !string.IsNullOrEmpty(name) &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+
+    private sealed class DelegateMetadataSession(
+        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors,
+        Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths,
+        CancellationToken token) : IDataverseMetadataSession
+    {
+        private static readonly IReadOnlyDictionary<string, string?> EmptyDateBehaviors =
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        private static readonly IReadOnlyDictionary<string, int?> EmptyStringLengths =
+            new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+
+        public Task<ExplorerTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection) =>
+            loadMetadata(logicalName, token);
+
+        public Task<IReadOnlyDictionary<string, string?>> GetDateTimeBehaviorsAsync(
+            string logicalName, IReadOnlyCollection<string>? attributeNames = null) =>
+            loadDateBehaviors?.Invoke(logicalName, token) ??
+            Task.FromResult(EmptyDateBehaviors);
+
+        public Task<IReadOnlyDictionary<string, int?>> GetStringMaxLengthsAsync(
+            string logicalName, IReadOnlyCollection<string>? attributeNames = null) =>
+            loadStringLengths?.Invoke(logicalName, token) ??
+            Task.FromResult(EmptyStringLengths);
+
+        public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsAsync(
+            string table, string column, string metadataType) =>
+            Task.FromResult<IReadOnlyList<DataverseChoiceOption>>([]);
+    }
 }
