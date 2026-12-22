@@ -1,6 +1,7 @@
 namespace XrmTools.Cli;
 
 using XrmTools.Environments;
+using XrmTools.Runtime;
 
 internal sealed record DataverseTableSuggestion(string Name, string? DisplayName = null, string? Type = null,
     bool IsActivity = false, string? EntitySetName = null, Guid? DataProviderId = null)

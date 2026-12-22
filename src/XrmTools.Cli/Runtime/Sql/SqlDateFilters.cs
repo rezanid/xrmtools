@@ -1,7 +1,8 @@
-namespace XrmTools.Cli.Sql;
+namespace XrmTools.Runtime.Sql;
 
 using System.Globalization;
 using XrmTools.Environments;
+using XrmTools.Runtime;
 using XrmTools.Sql;
 
 internal static class SqlDateFilters

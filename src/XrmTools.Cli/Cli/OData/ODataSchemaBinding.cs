@@ -1,4 +1,5 @@
 using System.Globalization;
+using XrmTools.Runtime;
 
 namespace XrmTools.Cli;
 

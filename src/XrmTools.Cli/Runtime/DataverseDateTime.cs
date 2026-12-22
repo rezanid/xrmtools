@@ -1,4 +1,4 @@
-namespace XrmTools.Cli;
+namespace XrmTools.Runtime;
 
 using System.Globalization;
 

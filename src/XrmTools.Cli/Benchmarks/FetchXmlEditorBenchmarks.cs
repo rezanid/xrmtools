@@ -24,8 +24,9 @@ public class FetchXmlEditorBenchmarks
             return new ExplorerColumn(name, null, name, "", "StringType", null, null, null, null);
         }).ToArray();
         var account = new ExplorerTableMetadata(columns, [], []);
-        var names = Enumerable.Range(0, 1000).Select(index => $"table{index:D4}").ToHashSet(StringComparer.Ordinal);
-        names.Add("account");
+        var names = Enumerable.Range(0, 1000).Select(index => $"table{index:D4}")
+            .ToDictionary(name => name, name => new DataverseTableSuggestion(name, name, "Standard"), StringComparer.Ordinal);
+        names.Add("account", new("account", "Account", "Standard"));
         metadata = new(names, name => name == "account" ? account : null);
         var conditions = string.Join("\n", Enumerable.Range(0, Conditions).Select(index =>
             $"    <condition attribute='column{index:D3}' operator='eq' value='active' />"));

@@ -234,8 +234,7 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 var sql = Required(request.Sql);
                 try
                 {
-                    var query = DataverseSqlCompiler.Parse(sql);
-                    DataverseSqlCompiler.ValidateQualifiers(query);
+                    var query = SqlQueryService.ParseAndValidate(sql);
                     var sqlProfile = await FindAsync(request, token);
                     Task<ExplorerTableMetadata> LoadAsync(string name, CancellationToken ct) =>
                         ExplorerTableMetadataReader.ReadAsync(connections, sqlProfile, name, ct, includeAttributeTypeName: true);
@@ -244,8 +243,8 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                     Task<IReadOnlyDictionary<string, int?>> LoadLengthsAsync(string name, CancellationToken ct) =>
                         ExplorerTableMetadataReader.ReadStringLengthsAsync(connections, sqlProfile, name, ct);
                     if (request.SqlCodeGeneration)
-                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeAsync(sql, query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync) };
-                    var plan = await SqlQueryService.PrepareAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync, LoadLengthsAsync);
+                        return result with { SqlCodePlan = await SqlQueryService.PrepareCodeValidatedAsync(sql, query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync) };
+                    var plan = await SqlQueryService.PrepareValidatedAsync(sql, query, LoadAsync, token, request.SqlParameters, LoadDatesAsync, LoadLengthsAsync);
                     if (!request.SqlFormatFetchXml && plan.Columns.Any(column => column.Type == "MultiSelectPicklist"))
                     {
                         var labels = new Dictionary<DataverseChoiceColumn, Dictionary<string, string>>();

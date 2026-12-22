@@ -1,6 +1,7 @@
 using Microsoft.Language.Xml;
 using XrmTools.Environments;
 using XrmTools.FetchXml;
+using XrmTools.Runtime;
 
 namespace XrmTools.Cli.FetchXml;
 

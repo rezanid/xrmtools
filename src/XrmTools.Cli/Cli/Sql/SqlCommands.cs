@@ -35,8 +35,7 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
         EnvironmentProfile? profile = null;
         try
         {
-            var query = DataverseSqlCompiler.Parse(source);
-            DataverseSqlCompiler.ValidateQualifiers(query);
+            var query = SqlQueryService.ParseAndValidate(source);
             if (action == "translate" && query.Having is { } having)
                 throw new DataverseSqlException("HAVING runs after the FetchXML request. Use sql explain to see the full plan.", having.Alias.Offset);
             var parameters = ReadParameters(context.GetRepeatedValues("--param"));
@@ -57,11 +56,11 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
                 ExplorerTableMetadataReader.ReadStringLengthsAsync(connections.Value, selected, name, ct);
             if (action == "validate" && parameters is null)
             {
-                await SqlQueryService.ValidateAsync(query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync);
+                await SqlQueryService.ValidateValidatedAsync(query, LoadAsync, token, LoadDatesAsync, LoadLengthsAsync);
                 await context.WriteLineAsync("Dataverse SQL is valid.");
                 return;
             }
-            var prepared = await SqlQueryService.PrepareAsync(source, query, LoadAsync, token, parameters, LoadDatesAsync, LoadLengthsAsync);
+            var prepared = await SqlQueryService.PrepareValidatedAsync(source, query, LoadAsync, token, parameters, LoadDatesAsync, LoadLengthsAsync);
             switch (action)
             {
                 case "validate":

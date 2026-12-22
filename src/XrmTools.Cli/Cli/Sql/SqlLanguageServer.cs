@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using XrmTools.Environments;
+using XrmTools.Runtime.Sql;
 using XrmTools.Sql;
 using static XrmTools.Cli.FetchXml.FetchXmlLanguageServer;
 using Position = XrmTools.Cli.FetchXml.FetchXmlLanguageServer.Position;

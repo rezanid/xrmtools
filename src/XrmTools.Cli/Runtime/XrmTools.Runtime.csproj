@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>XrmTools.Runtime</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Connections/XrmTools.Connections.csproj" />
+    <Compile Include="../../XrmTools.Core/Environments/ExplorerTableMetadata.cs" Link="Environments/ExplorerTableMetadata.cs" />
+    <Compile Include="../../XrmTools.Core/Sql/DataverseSqlCompiler.cs" Link="Sql/DataverseSqlCompiler.cs" />
+    <InternalsVisibleTo Include="xrmtools" />
+    <InternalsVisibleTo Include="XrmTools.Cli.Tests" />
+    <InternalsVisibleTo Include="XrmTools.Cli.Benchmarks" />
+  </ItemGroup>
+</Project>
