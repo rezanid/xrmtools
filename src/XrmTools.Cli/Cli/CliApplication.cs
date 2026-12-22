@@ -10,6 +10,9 @@ internal sealed record CliCommand(string Name, string Description, string? Argum
     Func<CommandContext, Task> Execute);
 internal sealed record CliOption(string Name, string? ValueLabel, bool Required = true, bool Repeatable = false)
 {
+    public static CliOption RepeatedParameter { get; } =
+        new("--param", "<name=value>", Required: false, Repeatable: true);
+
     public override string ToString()
     {
         var syntax = ValueLabel is null ? Name : $"{Name} {ValueLabel}";

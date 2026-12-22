@@ -18,7 +18,17 @@ Keep one executable and a small set of cohesive libraries. Introduce projects as
 
 Development depends on Runtime, which uses Connections. The host composes all three lazily. Keep Roslyn, MSBuild and Scriban off the query startup path. Organize features by folder until performance, compatibility or deployment warrants another assembly.
 
-CLI, backend, LSP and MCP adapters invoke typed services directly. Services accept explicit inputs and cancellation and return data, diagnostics or streams. Keep prompts, console output and VS objects in adapters. Preserve the warm VS backend and protocol framing. Extend the existing hello handshake with additive capabilities and test older clients. Keep the bundled backend as a known-compatible fallback.
+CLI, backend, LSP and MCP adapters invoke typed services directly. Services accept explicit inputs and cancellation and return data, diagnostics or streams. Keep prompts, console output and VS objects in adapters. Preserve the warm VS backend and standard LSP framing.
+
+## Compatibility and performance
+
+Drop backward compatibility for pre-release public command syntax. Choose one consistent vocabulary. Add shortcuts only for usability. Update callers, help, tests and examples together. The Phase 0 inventory describes history and imposes no permanent compatibility requirement.
+
+Working assumption for private IPC: ship and test a matched VSIX and backend. Allow breaking changes when they simplify the design or improve performance. Update both ends and packaging together. Detect incompatible versions at startup and give an actionable error. Avoid parallel protocol implementations unless a supported deployment needs them. Preserve user data, profiles and generated source independently of interface changes.
+
+Performance is a release criterion. Compare equivalent Release builds on the same fixtures. Measure cold process startup separately from warm planning, first-page latency, allocations and metadata requests. Explain variance and resolve reproducible regressions before expanding the migration. Prefer direct typed calls and avoid redundant parsing, metadata fetches and serialization.
+
+Start with [Phase 1A](../../.github/prompts/cli-v3-sql-planning.prompt.md).
 
 The CLI project currently links SQL and OData sources from Core and execution and export files from the VSIX. Track ownership per feature. Move one consumer at a time behind a tested boundary before removing links. Avoid forcing the .NET Framework extension to load modern backend assemblies.
 
@@ -46,7 +56,7 @@ Decide canonical verbs, aliases, defaults, parameter precedence, output envelope
 | Phase | Deliverable | Evidence to advance |
 | --- | --- | --- |
 | 0 | Inventory commands, private methods and VS callers. Add characterization tests and measure startup. | Current behavior and proposed changes are recorded separately. |
-| 1 | Extract one shared operation, then migrate remaining services incrementally. | CLI and backend produce equivalent results from the same fixtures. Existing VSIX and LSP clients still work. |
+| 1 | Extract shared SQL planning, then migrate remaining services incrementally. | Equivalent plans on common fixtures, matched VSIX/backend integration, LSP smoke tests and before/after performance evidence. |
 | 2 | Expose tables, columns, keys, relationships, choices, messages and solutions. Add search, projection, snapshots and refresh. Complete query execution. | From a terminal, discover a schema, validate and stream queries, then run a chained OData document with a failing assertion and observe a failing exit code. |
 | 3 | Move trace filtering, correlation, detail, watch and temporary logging policies. | Find failed executions and demonstrate lease recovery after process interruption. Document what restores logging if no client restarts. |
 | 4 | Migrate generation and introduce offline build verification. | Equivalent outputs compile in classic and SDK projects. Stale artifacts fail verification. |

@@ -9,7 +9,7 @@ internal sealed class FetchXmlRunCommand(Lazy<IEnvironmentProfileStore> profiles
 {
     internal CliCommand Command => new("run", "Run a FetchXML file and stream the query results.", "file",
         [new("--environment", "<name>", Required: false),
-            new("--param", "<name=value>", Required: false, Repeatable: true),
+            CliOption.RepeatedParameter,
             new("--params-file", "<file.json>", Required: false),
             new("--output", "<json|csv|markdown>", Required: false),
             new("--output-file", "<path>", Required: false),

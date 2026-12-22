@@ -12,16 +12,15 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
     private static readonly CliOption Environment = new("--env", "<name>", Required: false);
-    private static readonly CliOption Parameter = new("--param", "<name=value>", Required: false, Repeatable: true);
 
     internal CliGroup Group(Func<CommandContext, Task> serve) => new("sql", "Work with Dataverse SQL queries.",
-        [new("validate", "Validate a Dataverse SQL file.", "file", [Environment, Parameter], context => RunAsync(context, "validate")),
+        [new("validate", "Validate a Dataverse SQL file.", "file", [Environment, CliOption.RepeatedParameter], context => RunAsync(context, "validate")),
          new("explain", "Describe the planned Dataverse request without retrieving rows.", "file",
-             [Environment, new("--output", "json", Required: false), Parameter], context => RunAsync(context, "explain")),
+             [Environment, new("--output", "json", Required: false), CliOption.RepeatedParameter], context => RunAsync(context, "explain")),
          new("translate", "Print the planned FetchXML without retrieving rows.", "file",
-             [Environment, new("--to", "fetchxml"), Parameter], context => RunAsync(context, "translate")),
+             [Environment, new("--to", "fetchxml"), CliOption.RepeatedParameter], context => RunAsync(context, "translate")),
          new("execute", "Execute one read-only Dataverse SQL query and stream JSON results.", "file",
-             [Environment, Parameter], context => RunAsync(context, "execute")),
+             [Environment, CliOption.RepeatedParameter], context => RunAsync(context, "execute")),
          new("lsp", "Run the Dataverse SQL language server over standard I/O.", null, [new("--stdio", null)], serve)]);
 
     private async Task RunAsync(CommandContext context, string action)

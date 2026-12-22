@@ -160,6 +160,46 @@ public sealed class ProcessTests(ITestOutputHelper log)
         }
     }
 
+    [Theory]
+    [InlineData("odata")]
+    [InlineData("fetchxml")]
+    [InlineData("sql")]
+    public async Task LanguageServerLaunchesExitWhenStandardInputCloses(string area)
+    {
+        using var data = new TemporaryDirectory();
+        var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "xrmtools.exe" : "xrmtools");
+        var info = new ProcessStartInfo(executable)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        info.ArgumentList.Add(area);
+        info.ArgumentList.Add("lsp");
+        info.ArgumentList.Add("--stdio");
+        info.Environment["XRMTOOLS_HOME"] = data.Path;
+
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Failed to start language server.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var error = process.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.Equal(0, process.ExitCode);
+            Assert.Empty(await error);
+            _ = await output;
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+    }
+
     [Fact]
     [Trait("Category", "Performance")]
     public async Task MeasureReleaseCliOverhead()

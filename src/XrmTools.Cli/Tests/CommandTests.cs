@@ -1,4 +1,6 @@
 using System.Text.Json;
+using XrmTools.Cli.FetchXml;
+using XrmTools.Cli.Sql;
 using XrmTools.Connections;
 
 namespace XrmTools.Cli.Tests;
@@ -47,6 +49,69 @@ public sealed class CommandTests
         Assert.Empty(result.Output);
         Assert.Contains(expected, result.Error);
         Assert.Empty(await store.ListAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task SqlAndFetchXmlKeepTheirOptionAndRepeatedParameterContracts()
+    {
+        using var temp = new TemporaryDirectory();
+        var sqlPath = Path.Combine(temp.Path, "query.xsql");
+        var fetchXmlPath = Path.Combine(temp.Path, "query.fetchxml");
+        await File.WriteAllTextAsync(sqlPath,
+            "SELECT name FROM account WHERE name = @name AND address1_city = @city", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(fetchXmlPath, """
+            <fetch><entity name="account"><filter>
+              <condition attribute="name" operator="eq" value="{{name}}"/>
+              <condition attribute="address1_city" operator="eq" value="{{city}}"/>
+            </filter></entity></fetch>
+            """, TestContext.Current.CancellationToken);
+
+        var app = CreateSqlAndFetchXmlApplication(new FileEnvironmentProfileStore(Path.Combine(temp.Path, "profiles")));
+
+        var sqlWrongEnvironmentOption = await RunAsync(app, ["sql", "validate", sqlPath, "--environment", "qa"]);
+        Assert.Equal(2, sqlWrongEnvironmentOption.Code);
+        Assert.Contains("Unknown option", sqlWrongEnvironmentOption.Error);
+
+        var fetchXmlWrongEnvironmentOption = await RunAsync(app, ["fetchxml", "run", fetchXmlPath, "--env", "qa"]);
+        Assert.Equal(2, fetchXmlWrongEnvironmentOption.Code);
+        Assert.Contains("Unknown option", fetchXmlWrongEnvironmentOption.Error);
+
+        var sqlMissingParameterValue = await RunAsync(app, ["sql", "validate", sqlPath, "--param"]);
+        Assert.Equal(2, sqlMissingParameterValue.Code);
+        Assert.Contains("Provide a value for --param", sqlMissingParameterValue.Error);
+
+        var fetchXmlMissingParameterValue = await RunAsync(app, ["fetchxml", "run", fetchXmlPath, "--param"]);
+        Assert.Equal(2, fetchXmlMissingParameterValue.Code);
+        Assert.Contains("Provide a value for --param", fetchXmlMissingParameterValue.Error);
+
+        var sqlDuplicateEnvironment = await RunAsync(app, ["sql", "validate", sqlPath, "--env", "qa", "--env", "qa"]);
+        Assert.Equal(2, sqlDuplicateEnvironment.Code);
+        Assert.Contains("Specify --env once", sqlDuplicateEnvironment.Error);
+
+        var fetchXmlDuplicateEnvironment = await RunAsync(app,
+            ["fetchxml", "run", fetchXmlPath, "--environment", "qa", "--environment", "qa"]);
+        Assert.Equal(2, fetchXmlDuplicateEnvironment.Code);
+        Assert.Contains("Specify --environment once", fetchXmlDuplicateEnvironment.Error);
+
+        var sqlRepeatedParameters = await RunAsync(app,
+            ["sql", "validate", sqlPath, "--param", "name=first", "--param", "city=Ghent"]);
+        Assert.Equal(2, sqlRepeatedParameters.Code);
+        Assert.Contains("No current environment", sqlRepeatedParameters.Error);
+
+        var fetchXmlRepeatedParameters = await RunAsync(app,
+            ["fetchxml", "run", fetchXmlPath, "--param", "name=first", "--param", "city=Ghent"]);
+        Assert.Equal(2, fetchXmlRepeatedParameters.Code);
+        Assert.Contains("No current environment", fetchXmlRepeatedParameters.Error);
+
+        var sqlDuplicateParameter = await RunAsync(app,
+            ["sql", "validate", sqlPath, "--param", "name=first", "--param", "name=second"]);
+        Assert.Equal(2, sqlDuplicateParameter.Code);
+        Assert.Contains("SQL parameter @name was supplied more than once", sqlDuplicateParameter.Error);
+
+        var fetchXmlDuplicateParameter = await RunAsync(app,
+            ["fetchxml", "run", fetchXmlPath, "--param", "name=first", "--param", "name=second"]);
+        Assert.Equal(2, fetchXmlDuplicateParameter.Code);
+        Assert.Contains("Parameter 'name' was specified more than once with --param", fetchXmlDuplicateParameter.Error);
     }
 
     [Fact]
@@ -309,12 +374,29 @@ public sealed class CommandTests
     }
 
     private static async Task<(int Code, string Output, string Error)> RunAsync(CliApplication app, string command,
+        CancellationToken? cancellationToken = null) =>
+        await RunAsync(app, command.Split(' '), cancellationToken);
+
+    private static async Task<(int Code, string Output, string Error)> RunAsync(CliApplication app, string[] args,
         CancellationToken? cancellationToken = null)
     {
         using var output = new StringWriter();
         using var error = new StringWriter();
-        var code = await app.RunAsync(command.Split(' '), output, error, cancellationToken ?? TestContext.Current.CancellationToken);
+        var code = await app.RunAsync(args, output, error, cancellationToken ?? TestContext.Current.CancellationToken);
         return (code, output.ToString(), error.ToString());
+    }
+
+    private static CliApplication CreateSqlAndFetchXmlApplication(IEnvironmentProfileStore profiles)
+    {
+        var profileStore = new Lazy<IEnvironmentProfileStore>(() => profiles);
+        var connections = new Lazy<BackendConnections>(() => throw new InvalidOperationException("Unexpected Dataverse connection."));
+        var sql = new SqlCommands(profileStore, connections);
+        var fetchXml = new FetchXmlRunCommand(profileStore, connections);
+        return new CliApplication("1.0.0",
+        [
+            sql.Group(_ => Task.CompletedTask),
+            new CliGroup("fetchxml", "Work with FetchXML queries.", [fetchXml.Command])
+        ]);
     }
 
     private static IEnvironmentAuthentication UnexpectedAuthentication() => throw new InvalidOperationException("Unexpected authentication initialization.");
