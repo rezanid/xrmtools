@@ -92,6 +92,13 @@ internal static class ExplorerTableMetadataReader
             table.IsActivity, table.EntitySetName, table.DataProviderId)).ToArray();
     }
 
+    internal static async Task<ExplorerTableMetadata> ReadFetchXmlAsync(BackendConnections connections,
+        EnvironmentProfile profile, string table, CancellationToken token)
+    {
+        var session = new DataverseMetadataSession(profile, connections, token);
+        return await session.GetTableAsync(table, DataverseTableProjection.FetchXml());
+    }
+
     public static async Task<ExplorerSolution[]> ListSolutionsAsync(BackendConnections connections, EnvironmentProfile profile,
         CancellationToken token)
     {

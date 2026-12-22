@@ -18,8 +18,14 @@ internal sealed partial class DataverseMetadataSession(
     private const string SqlEditorTableFields = "DisplayName,TableType,Description,PrimaryIdAttribute";
     private const string SqlEditorColumnFields =
         "LogicalName,AttributeType,AttributeTypeName,AttributeOf,DisplayName,Description,IsValidForRead";
+    private const string FetchXmlTableFields = "DisplayName,TableType,Description,PrimaryIdAttribute";
+    private const string FetchXmlColumnFields = "LogicalName,AttributeType,AttributeTypeName,DisplayName,Description";
     private const string ExplorerRelationshipFields =
         "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName";
+    private const string FetchXmlRelationshipFields =
+        "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
+    private const string FetchXmlManyToManyFields =
+        "SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1IntersectAttribute,Entity2IntersectAttribute";
     private const string SqlRelationshipFields = "ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
     private const string SqlEditorRelationshipFields =
         "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
@@ -118,7 +124,8 @@ internal sealed partial class DataverseMetadataSession(
         var expansions = new List<string>(4);
         if (projection.AttributeNames is null || projection.AttributeNames.Length != 0)
         {
-            var fields = projection.IsSql ? SqlColumnFields : projection.IsSqlEditor ? SqlEditorColumnFields : ExplorerColumnFields +
+            var fields = projection.IsSql ? SqlColumnFields : projection.IsSqlEditor ? SqlEditorColumnFields :
+                projection.IsFetchXml ? FetchXmlColumnFields : ExplorerColumnFields +
                 (projection.IncludeAttributeTypeName ? ",AttributeTypeName,IsValidForRead" : "");
             var attributes = new StringBuilder("Attributes($select=").Append(fields);
             if (projection.AttributeNames is { } names)
@@ -134,6 +141,12 @@ internal sealed partial class DataverseMetadataSession(
                 expansions.Add($"ManyToOneRelationships($select={fields})");
                 expansions.Add($"OneToManyRelationships($select={fields})");
             }
+            else if (projection.IsFetchXml)
+            {
+                expansions.Add($"ManyToOneRelationships($select={FetchXmlRelationshipFields})");
+                expansions.Add($"OneToManyRelationships($select={FetchXmlRelationshipFields})");
+                expansions.Add($"ManyToManyRelationships($select={FetchXmlManyToManyFields})");
+            }
             else
             {
                 expansions.Add($"ManyToOneRelationships($select={ExplorerRelationshipFields})");
@@ -144,7 +157,7 @@ internal sealed partial class DataverseMetadataSession(
         }
 
         string select = projection.IsSql ? "PrimaryIdAttribute,EntitySetName" :
-            projection.IsSqlEditor ? SqlEditorTableFields : TableFields;
+            projection.IsSqlEditor ? SqlEditorTableFields : projection.IsFetchXml ? FetchXmlTableFields : TableFields;
         string query = $"EntityDefinitions(LogicalName='{logicalName}')?$select={select}";
         if (expansions.Count != 0) query += "&$expand=" + string.Join(',', expansions);
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + query, UriKind.Relative));
@@ -192,7 +205,7 @@ internal sealed partial class DataverseMetadataSession(
                 .ThenBy(relation => relation.SchemaName ?? "", StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-        var keys = projection.IsSql || projection.IsSqlEditor ? [] : (metadata.Keys ?? [])
+        var keys = projection.IsSql || projection.IsSqlEditor || projection.IsFetchXml ? [] : (metadata.Keys ?? [])
             .OrderBy(key => key.LogicalName ?? "", StringComparer.OrdinalIgnoreCase)
             .Select(key => new ExplorerKey(key.LogicalName, key.SchemaName,
                 key.DisplayName?.UserLocalizedLabel?.Label ?? key.LogicalName ?? "Key", key.KeyAttributes)).ToArray();

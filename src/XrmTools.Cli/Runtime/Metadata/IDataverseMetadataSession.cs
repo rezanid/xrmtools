@@ -19,34 +19,39 @@ internal sealed record DataverseTableCatalogItem(string LogicalName, string? Dis
 
 internal sealed class DataverseTableProjection
 {
-    private DataverseTableProjection(bool isSql, bool isSqlEditor, bool includeAttributeTypeName,
+    private DataverseTableProjection(bool isSql, bool isSqlEditor, bool isFetchXml, bool includeAttributeTypeName,
         bool includeRelationships, string[]? attributeNames)
     {
         IsSql = isSql;
         IsSqlEditor = isSqlEditor;
+        IsFetchXml = isFetchXml;
         IncludeAttributeTypeName = includeAttributeTypeName;
         IncludeRelationships = includeRelationships;
         AttributeNames = attributeNames;
         CacheKey = isSql
             ? $"sql:{includeRelationships}:{(attributeNames is null ? "*" : string.Join('\0', attributeNames))}"
-            : isSqlEditor ? "sql-editor" : $"explorer:{includeAttributeTypeName}";
+            : isSqlEditor ? "sql-editor" : isFetchXml ? "fetchxml" : $"explorer:{includeAttributeTypeName}";
     }
 
     internal bool IsSql { get; }
     internal bool IsSqlEditor { get; }
+    internal bool IsFetchXml { get; }
     internal bool IncludeAttributeTypeName { get; }
     internal bool IncludeRelationships { get; }
     internal string[]? AttributeNames { get; }
     internal string CacheKey { get; }
 
     internal static DataverseTableProjection Explorer(bool includeAttributeTypeName) =>
-        new(false, false, includeAttributeTypeName, true, null);
+        new(false, false, false, includeAttributeTypeName, true, null);
 
     internal static DataverseTableProjection Sql(IEnumerable<string>? attributeNames, bool includeRelationships) =>
-        new(true, false, true, includeRelationships, Normalize(attributeNames));
+        new(true, false, false, true, includeRelationships, Normalize(attributeNames));
 
     internal static DataverseTableProjection SqlEditor() =>
-        new(false, true, true, true, null);
+        new(false, true, false, true, true, null);
+
+    internal static DataverseTableProjection FetchXml() =>
+        new(false, false, true, true, true, null);
 
     internal static string[]? Normalize(IEnumerable<string>? names)
     {

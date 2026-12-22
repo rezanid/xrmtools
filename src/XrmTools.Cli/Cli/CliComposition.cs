@@ -89,10 +89,10 @@ internal sealed class CliComposition : IDisposable
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
         var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
         await FetchXmlLanguageServer.RunAsync(input, output, context.CancellationToken,
-            async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
+            async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
                 connections.Value, await FindProfileAsync(environment, token), token, includeDisplayNames: false),
-            async (environment, table, token) => await ExplorerTableMetadataReader.ReadAsync(
-                connections.Value, await FindProfileAsync(environment, token), table, token, includeAttributeTypeName: true),
+            async (environment, table, token) => await ExplorerTableMetadataReader.ReadFetchXmlAsync(
+                connections.Value, await FindProfileAsync(environment, token), table, token),
             async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(
                 connections.Value, await FindProfileAsync(environment, token), column, metadataType, token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,

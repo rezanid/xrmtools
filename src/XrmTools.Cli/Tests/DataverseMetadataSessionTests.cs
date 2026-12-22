@@ -60,6 +60,61 @@ public sealed class DataverseMetadataSessionTests
     }
 
     [Fact]
+    public async Task FetchXmlProjectionLoadsEditorMetadataAndRelationshipsWithoutExplorerOnlyFields()
+    {
+        var paths = new ConcurrentQueue<string>();
+        var sender = new RequestSender((_, request, _) =>
+        {
+            paths.Enqueue(Uri.UnescapeDataString(request.RequestUri!.OriginalString));
+            return Task.FromResult(JsonResponse("""
+                {"DisplayName":{"UserLocalizedLabel":{"Label":"Account"}},
+                 "TableType":"Standard","Description":{"UserLocalizedLabel":{"Label":"Account details"}},
+                 "PrimaryIdAttribute":"accountid","EntitySetName":"accounts",
+                 "Attributes":[{"LogicalName":"statuscode","AttributeType":"Status",
+                   "AttributeTypeName":{"Value":"StatusType"},"DisplayName":{"UserLocalizedLabel":{"Label":"Status"}},
+                   "Description":{"UserLocalizedLabel":{"Label":"Account state"}}}],
+                 "ManyToOneRelationships":[{"SchemaName":"account_primary_contact","ReferencedEntity":"contact",
+                   "ReferencedAttribute":"contactid","ReferencingEntity":"account","ReferencingAttribute":"primarycontactid"}],
+                 "OneToManyRelationships":[],
+                 "ManyToManyRelationships":[{"SchemaName":"account_tag","Entity1LogicalName":"account",
+                   "Entity2LogicalName":"tag","IntersectEntityName":"account_tag",
+                   "Entity1IntersectAttribute":"accountid","Entity2IntersectAttribute":"tagid"}],
+                 "Keys":[{"LogicalName":"ignored","SchemaName":"IgnoredKey"}]}
+                """));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var fetchXml = await session.GetTableAsync("account", DataverseTableProjection.FetchXml());
+        var explorer = await session.GetTableAsync("account", DataverseTableProjection.Explorer(includeAttributeTypeName: true));
+
+        Assert.Equal("accountid", fetchXml.PrimaryIdAttribute);
+        Assert.Equal("Account details", fetchXml.Description);
+        var column = Assert.Single(fetchXml.Columns);
+        Assert.Equal("StatusType", column.ColumnType);
+        Assert.Equal("Status", column.DisplayName);
+        Assert.Equal("Account state", column.Description);
+        Assert.Contains(fetchXml.Relations, relation => relation.Kind == ExplorerRelationKind.ManyToOne);
+        var manyToMany = Assert.Single(fetchXml.Relations, relation => relation.Kind == ExplorerRelationKind.ManyToMany);
+        Assert.Equal("account_tag", manyToMany.IntersectEntityName);
+        Assert.Equal("accountid", manyToMany.Entity1IntersectAttribute);
+        Assert.Equal("tagid", manyToMany.Entity2IntersectAttribute);
+        Assert.Empty(fetchXml.Keys);
+        Assert.Single(explorer.Keys);
+        Assert.Equal(2, sender.RequestCount);
+
+        string fetchPath = paths.First();
+        Assert.Contains("$select=DisplayName,TableType,Description,PrimaryIdAttribute", fetchPath);
+        Assert.Contains("Attributes($select=LogicalName,AttributeType,AttributeTypeName,DisplayName,Description)", fetchPath);
+        Assert.Contains("ManyToOneRelationships($select=SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute)",
+            fetchPath);
+        Assert.Contains("ManyToManyRelationships($select=SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1IntersectAttribute,Entity2IntersectAttribute)",
+            fetchPath);
+        Assert.DoesNotContain("ReferencedEntityNavigationPropertyName", fetchPath);
+        Assert.DoesNotContain("Entity1NavigationPropertyName", fetchPath);
+        Assert.DoesNotContain("Keys(", fetchPath);
+    }
+
+    [Fact]
     public async Task TableCatalogUsesRuntimePagingAndCanSkipLabels()
     {
         var paths = new ConcurrentQueue<string>();

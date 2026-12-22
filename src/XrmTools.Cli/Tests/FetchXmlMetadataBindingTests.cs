@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using XrmTools.Cli;
 using XrmTools.Cli.FetchXml;
 using XrmTools.Connections;
@@ -86,6 +87,42 @@ public sealed class FetchXmlMetadataBindingTests
         var relation = Assert.Single(metadata.Relations);
         Assert.Equal("accountref", relation.Entity1IntersectAttribute);
         Assert.Equal("tagref", relation.Entity2IntersectAttribute);
+    }
+
+    [Fact]
+    public async Task FetchXmlCatalogUsesTheRuntimeReaderWithoutRequestingDisplayLabels()
+    {
+        string? requestPath = null;
+        using var http = new HttpClient(new StubHttpHandler((request, _) =>
+        {
+            requestPath = Uri.UnescapeDataString(request.RequestUri!.PathAndQuery);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"value":[{"LogicalName":"account","TableType":"Standard","IsActivity":false,"EntitySetName":"accounts"}]}""")
+            });
+        }));
+        var connections = new BackendConnections(http, _ => new FakeAuthentication());
+
+        var tables = await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
+            connections, Fakes.Profile, TestContext.Current.CancellationToken, includeDisplayNames: false);
+
+        var table = Assert.Single(tables);
+        Assert.Equal("account", table.Name);
+        Assert.Equal("standardTable", table.Symbol);
+        Assert.Equal("accounts", table.EntitySetName);
+        Assert.Equal("", table.DisplayName);
+        Assert.Equal(DataverseWebApi.ApiRoot +
+            "EntityDefinitions?$select=LogicalName,TableType,IsActivity,EntitySetName,DataProviderId", requestPath);
+    }
+
+    [Fact]
+    public async Task FetchXmlProjectionPreservesEditorCompletionContents()
+    {
+        string explorer = await CaptureEditorContentsAsync(useFetchXmlProjection: false);
+        string fetchXml = await CaptureEditorContentsAsync(useFetchXmlProjection: true);
+
+        Assert.Equal(explorer, fetchXml);
     }
 
     [Theory]
@@ -288,10 +325,280 @@ public sealed class FetchXmlMetadataBindingTests
     private static ExplorerColumn Column(string name, string type) =>
         new(name, null, name, "", type, null, null, null, null);
 
+    private static async Task<string> CaptureEditorContentsAsync(bool useFetchXmlProjection)
+    {
+        using var http = new HttpClient(new MetadataProjectionHandler());
+        var connections = new BackendConnections(http, _ => new FakeAuthentication());
+        var token = TestContext.Current.CancellationToken;
+        var catalog = useFetchXmlProjection
+            ? await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
+                connections, Fakes.Profile, token, includeDisplayNames: false)
+            : await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
+                connections, Fakes.Profile, token, includeDisplayNames: false);
+        var labeledCatalog = useFetchXmlProjection
+            ? await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
+                connections, Fakes.Profile, token, includeDisplayNames: true)
+            : await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
+                connections, Fakes.Profile, token, includeDisplayNames: true);
+
+        var details = new Dictionary<string, ExplorerTableMetadata>(StringComparer.Ordinal);
+        foreach (string table in new[] { "account", "contact", "tag" })
+        {
+            details.Add(table, useFetchXmlProjection
+                ? await ExplorerTableMetadataReader.ReadFetchXmlAsync(connections, Fakes.Profile, table, token)
+                : await ExplorerTableMetadataReader.ReadAsync(connections, Fakes.Profile, table, token,
+                    includeAttributeTypeName: true));
+        }
+
+        var status = await DataverseChoiceOptions.LoadAsync(connections, Fakes.Profile,
+            new("account", "statuscode"), "StatusAttributeMetadata", token);
+        var multiSelect = await DataverseChoiceOptions.LoadAsync(connections, Fakes.Profile,
+            new("account", "segment"), "MultiSelectPicklistAttributeMetadata", token);
+        var choices = new Dictionary<string, DataverseChoiceOptions>(StringComparer.Ordinal)
+        {
+            ["StatusAttributeMetadata"] = status,
+            ["MultiSelectPicklistAttributeMetadata"] = multiSelect
+        };
+        var tableNames = catalog.ToDictionary(table => table.Name, StringComparer.Ordinal);
+        var binding = new FetchXmlMetadataBinding(tableNames, name => details.GetValueOrDefault(name),
+            getChoices: (_, type) => choices.GetValueOrDefault(type));
+
+        string Complete(string markedText)
+        {
+            var (document, position) = ReadDocument(markedText);
+            return JsonSerializer.Serialize(document.Complete(position, binding));
+        }
+
+        string? Hover(string markedText)
+        {
+            var (document, position) = ReadDocument(markedText);
+            return document.Hover(position, () => binding)?.Contents.Value;
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            Catalog = catalog,
+            LabeledCatalog = labeledCatalog,
+            Table = Complete("<fetch><entity name='a|ccount'/></fetch>"),
+            Column = Complete("<fetch><entity name='account'><attribute name='na|me'/></entity></fetch>"),
+            RelationshipName = Complete(
+                "<fetch><entity name='account'><link-entity name='con|tact' /></entity></fetch>"),
+            RelationshipColumn = Complete(
+                "<fetch><entity name='account'><link-entity name='contact' to='primarycontactid' from='|' /></entity></fetch>"),
+            TableHover = Hover("<fetch><en|tity name='account'/></fetch>"),
+            AccountContactRelationships = binding.RelationshipChoices("account", "contact"),
+            AccountTagRelationships = binding.RelationshipChoices("account", "tag"),
+            StatusChoices = Complete(
+                "<fetch><entity name='account'><filter><condition attribute='statuscode' operator='eq' value='A|'/></filter></entity></fetch>"),
+            MultiSelectChoices = Complete(
+                "<fetch><entity name='account'><filter><condition attribute='segment' operator='contain-values'><value>|</value></condition></filter></entity></fetch>")
+        });
+    }
+
     private static (FetchXmlEditorDocument Document, FetchXmlLanguageServer.Position Position) ReadDocument(string markedText)
     {
         var offset = markedText.IndexOf('|');
         var document = new FetchXmlEditorDocument(1, markedText.Remove(offset, 1));
         return (document, document.PositionAt(offset));
+    }
+
+    private sealed class MetadataProjectionHandler : HttpMessageHandler
+    {
+        private static readonly string ChoicesJson = JsonSerializer.Serialize(new
+        {
+            OptionSet = new
+            {
+                Options = new[]
+                {
+                    new { Value = 1, Label = new { UserLocalizedLabel = new { Label = "Active" } } },
+                    new { Value = 2, Label = new { UserLocalizedLabel = new { Label = "Inactive" } } }
+                }
+            },
+            GlobalOptionSet = (object?)null
+        });
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            string json;
+            if (path.Contains("EntityDefinitions?$select=", StringComparison.Ordinal))
+                json = CatalogJson(path.Contains(",DisplayName", StringComparison.Ordinal));
+            else if (path.Contains("EntityDefinitions(LogicalName=", StringComparison.Ordinal))
+            {
+                string table = path.Contains("LogicalName='contact'", StringComparison.Ordinal) ? "contact" :
+                    path.Contains("LogicalName='tag'", StringComparison.Ordinal) ? "tag" : "account";
+                json = TableJson(table, includeExplorerFields: path.Contains("Keys($select=", StringComparison.Ordinal));
+            }
+            else if (path.Contains("StatusAttributeMetadata", StringComparison.Ordinal) ||
+                path.Contains("MultiSelectPicklistAttributeMetadata", StringComparison.Ordinal))
+                json = ChoicesJson;
+            else
+                throw new InvalidOperationException($"Unexpected metadata request '{path}'.");
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+        }
+
+        private static string CatalogJson(bool includeDisplayNames)
+        {
+            var tables = new List<Dictionary<string, object?>>();
+            foreach (string table in new[] { "account", "contact", "tag" })
+            {
+                var item = new Dictionary<string, object?>
+                {
+                    ["LogicalName"] = table,
+                    ["TableType"] = "Standard",
+                    ["IsActivity"] = false,
+                    ["EntitySetName"] = table + "s",
+                    ["DataProviderId"] = null
+                };
+                if (includeDisplayNames)
+                    item["DisplayName"] = Label(char.ToUpperInvariant(table[0]) + table[1..]);
+                tables.Add(item);
+            }
+            return JsonSerializer.Serialize(new { value = tables });
+        }
+
+        private static string TableJson(string table, bool includeExplorerFields)
+        {
+            string[] names = table switch
+            {
+                "account" => ["accountid", "name", "createdon", "statuscode", "segment", "primarycontactid"],
+                "contact" => ["contactid", "fullname", "parentcustomerid"],
+                _ => ["tagid", "name"]
+            };
+            string primaryId = table + "id";
+            var attributes = names.Select(name => Attribute(name, includeExplorerFields)).ToArray();
+            var metadata = new Dictionary<string, object?>
+            {
+                ["DisplayName"] = Label(char.ToUpperInvariant(table[0]) + table[1..]),
+                ["TableType"] = "Standard",
+                ["Description"] = Label($"Synthetic {table} table."),
+                ["PrimaryIdAttribute"] = primaryId,
+                ["Attributes"] = attributes,
+                ["ManyToOneRelationships"] = table switch
+                {
+                    "account" => new object[]
+                    {
+                        Relationship("account_primary_contact", "contact", "contactid", "account", "primarycontactid",
+                            includeExplorerFields)
+                    },
+                    "contact" => new object[]
+                    {
+                        Relationship("contact_parent_account", "account", "accountid", "contact", "parentcustomerid",
+                            includeExplorerFields)
+                    },
+                    _ => Array.Empty<object>()
+                },
+                ["OneToManyRelationships"] = table == "account"
+                    ? new object[]
+                    {
+                        Relationship("contact_parent_account", "account", "accountid", "contact", "parentcustomerid",
+                            includeExplorerFields)
+                    }
+                    : Array.Empty<object>(),
+                ["ManyToManyRelationships"] = table == "account"
+                    ? new object[] { ManyToMany(includeExplorerFields) }
+                    : Array.Empty<object>()
+            };
+            if (includeExplorerFields)
+            {
+                metadata["EntitySetName"] = table + "s";
+                metadata["Keys"] = new[]
+                {
+                    new
+                    {
+                        LogicalName = "alternatekey",
+                        SchemaName = "AlternateKey",
+                        DisplayName = Label("Alternate Key"),
+                        EntityLogicalName = table,
+                        KeyAttributes = new[] { names[1] }
+                    }
+                };
+            }
+            return JsonSerializer.Serialize(metadata);
+        }
+
+        private static Dictionary<string, object?> Attribute(string name, bool includeExplorerFields)
+        {
+            string type = name switch
+            {
+                "accountid" or "contactid" or "tagid" => "Uniqueidentifier",
+                "createdon" => "DateTime",
+                "statuscode" => "Status",
+                "segment" => "MultiSelectPicklist",
+                "primarycontactid" or "parentcustomerid" => "Lookup",
+                _ => "String"
+            };
+            var attribute = new Dictionary<string, object?>
+            {
+                ["LogicalName"] = name,
+                ["AttributeType"] = type,
+                ["AttributeTypeName"] = new { Value = type + "Type" },
+                ["DisplayName"] = Label(name switch
+                {
+                    "accountid" => "Account ID",
+                    "contactid" => "Contact ID",
+                    "tagid" => "Tag ID",
+                    "createdon" => "Created On",
+                    "statuscode" => "Status",
+                    "segment" => "Segment",
+                    "primarycontactid" => "Primary Contact",
+                    "parentcustomerid" => "Parent Customer",
+                    "fullname" => "Full Name",
+                    _ => "Name"
+                }),
+                ["Description"] = Label($"Synthetic {name}."),
+                ["AttributeOf"] = null
+            };
+            if (includeExplorerFields)
+            {
+                attribute["SchemaName"] = name;
+                attribute["IsPrimaryId"] = name is "accountid" or "contactid" or "tagid";
+                attribute["IsPrimaryName"] = name is "name" or "fullname";
+                attribute["IsCustomAttribute"] = true;
+                attribute["ModifiedOn"] = DateTime.UnixEpoch;
+            }
+            return attribute;
+        }
+
+        private static Dictionary<string, object?> Relationship(string schemaName, string referencedEntity,
+            string referencedAttribute, string referencingEntity, string referencingAttribute, bool includeNavigation)
+        {
+            var relationship = new Dictionary<string, object?>
+            {
+                ["SchemaName"] = schemaName,
+                ["ReferencedEntity"] = referencedEntity,
+                ["ReferencedAttribute"] = referencedAttribute,
+                ["ReferencingEntity"] = referencingEntity,
+                ["ReferencingAttribute"] = referencingAttribute
+            };
+            if (includeNavigation)
+            {
+                relationship["ReferencedEntityNavigationPropertyName"] = referencingAttribute + "_navigation";
+                relationship["ReferencingEntityNavigationPropertyName"] = schemaName;
+            }
+            return relationship;
+        }
+
+        private static Dictionary<string, object?> ManyToMany(bool includeNavigation)
+        {
+            var relationship = new Dictionary<string, object?>
+            {
+                ["SchemaName"] = "account_tag",
+                ["Entity1LogicalName"] = "account",
+                ["Entity2LogicalName"] = "tag",
+                ["IntersectEntityName"] = "account_tag",
+                ["Entity1IntersectAttribute"] = "accountid",
+                ["Entity2IntersectAttribute"] = "tagid"
+            };
+            if (includeNavigation)
+            {
+                relationship["Entity1NavigationPropertyName"] = "account_tags";
+                relationship["Entity2NavigationPropertyName"] = "tag_accounts";
+            }
+            return relationship;
+        }
+
+        private static object Label(string value) => new { UserLocalizedLabel = new { Label = value } };
     }
 }
