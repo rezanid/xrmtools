@@ -278,14 +278,37 @@ internal sealed partial class DataverseMetadataSession(
         }
     }
 
-    private async Task<T> GetOrLoadAsync<TKey, T>(ConcurrentDictionary<TKey, Lazy<Task<T>>> cache, TKey key, Func<Task<T>> load)
+    private Task<T> GetOrLoadAsync<TKey, T>(ConcurrentDictionary<TKey, Lazy<Task<T>>> cache, TKey key, Func<Task<T>> load)
         where TKey : notnull
     {
-        lifetime.ThrowIfCancellationRequested();
-        var lazy = cache.GetOrAdd(key, _ => new(() => load(), LazyThreadSafetyMode.ExecutionAndPublication));
+        if (lifetime.IsCancellationRequested) return Task.FromCanceled<T>(lifetime);
+        if (!cache.TryGetValue(key, out var lazy))
+            lazy = cache.GetOrAdd(key, new Lazy<Task<T>>(load, LazyThreadSafetyMode.ExecutionAndPublication));
+
+        Task<T> task;
         try
         {
-            return await lazy.Value.ConfigureAwait(false);
+            task = lazy.Value;
+        }
+        catch (Exception exception)
+        {
+            ((ICollection<KeyValuePair<TKey, Lazy<Task<T>>>>)cache).Remove(new(key, lazy));
+            return Task.FromException<T>(exception);
+        }
+
+        return task.IsCompletedSuccessfully ? task : AwaitAndRemoveFailedAsync(cache, key, lazy, task);
+    }
+
+    private static async Task<T> AwaitAndRemoveFailedAsync<TKey, T>(
+        ConcurrentDictionary<TKey, Lazy<Task<T>>> cache,
+        TKey key,
+        Lazy<Task<T>> lazy,
+        Task<T> task)
+        where TKey : notnull
+    {
+        try
+        {
+            return await task.ConfigureAwait(false);
         }
         catch
         {

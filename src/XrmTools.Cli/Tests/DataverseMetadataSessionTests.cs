@@ -131,6 +131,21 @@ public sealed class DataverseMetadataSessionTests
     }
 
     [Fact]
+    public async Task PreCanceledOperationReturnsCanceledTaskWithoutSendingRequest()
+    {
+        var sender = new RequestSender((_, _, _) => throw new InvalidOperationException("No request expected."));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var session = new DataverseMetadataSession(Profile, sender, cancellation.Token);
+
+        var read = session.GetTableAsync("account",
+            DataverseTableProjection.Sql(["name"], includeRelationships: false));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        Assert.Equal(0, sender.RequestCount);
+    }
+
+    [Fact]
     public async Task SessionIsBoundToItsFirstIdentityAndSelectedEnvironment()
     {
         var hosts = new ConcurrentQueue<string>();
