@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace XrmTools.Cli;
+namespace XrmTools.Runtime.Metadata;
 
 internal sealed class DataverseAlternateKeys(Dictionary<string, string[][]> byEntitySet, HashSet<string>? incomplete = null)
 {

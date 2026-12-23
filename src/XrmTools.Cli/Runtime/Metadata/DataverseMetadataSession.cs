@@ -9,8 +9,44 @@ using XrmTools.Connections;
 using XrmTools.Environments;
 
 internal sealed partial class DataverseMetadataSession(
-    EnvironmentProfile profile, IDataverseRequestSender sender, CancellationToken lifetime) : IDataverseMetadataSession
+    EnvironmentProfile profile, IDataverseRequestSender sender, CancellationToken lifetime) :
+    IDataverseMetadataSession, IDataverseODataMetadataSession
 {
+    public async Task<DataverseODataSchema> GetODataSchemaAsync()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + "$metadata", UriKind.Relative));
+        request.Headers.Accept.ParseAdd("application/xml");
+        using var response = await SendAsync(request).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
+        return await DataverseODataSchema.ReadAsync(body, lifetime).ConfigureAwait(false);
+    }
+
+    public async Task<DataverseAlternateKeys> GetAlternateKeysAsync()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            new Uri(DataverseWebApi.ApiRoot + DataverseAlternateKeys.MetadataQuery, UriKind.Relative));
+        request.Headers.Accept.ParseAdd("application/json");
+        using var response = await SendAsync(request).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
+        return await DataverseAlternateKeys.ReadAsync(body, lifetime).ConfigureAwait(false);
+    }
+
+    public async Task<DataverseColumnDetails> GetColumnDetailsAsync(string table, string column)
+    {
+        ValidateLogicalName(table);
+        ValidateLogicalName(column);
+        string path = $"EntityDefinitions(LogicalName='{Escape(table)}')/Attributes(LogicalName='{Escape(column)}')" +
+            DataverseColumnDetails.Select;
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + path, UriKind.Relative));
+        request.Headers.Accept.ParseAdd("application/json");
+        using var response = await SendAsync(request).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
+        return await DataverseColumnDetails.ReadAsync(body, lifetime).ConfigureAwait(false);
+    }
+
     private const string TableFields = "LogicalName,DisplayName,TableType,Description,PrimaryIdAttribute,EntitySetName";
     private const string ExplorerColumnFields =
         "LogicalName,SchemaName,AttributeType,AttributeOf,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn";
@@ -88,6 +124,22 @@ internal sealed partial class DataverseMetadataSession(
             throw new ConnectionConfigurationException("Expected a Dataverse attribute metadata type.");
         return GetOrLoadAsync(GetCache(ref choices), new(table, $"choice:{column}\0{metadataType}"),
             () => ReadChoiceOptionsAsync(table, column, metadataType));
+    }
+
+    public async Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsForColumnAsync(string table, string column)
+    {
+        ValidateLogicalName(table);
+        ValidateLogicalName(column);
+        string path = $"EntityDefinitions(LogicalName='{Escape(table)}')/Attributes(LogicalName='{Escape(column)}')?$select=AttributeType";
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + path, UriKind.Relative));
+        request.Headers.Accept.ParseAdd("application/json");
+        using var response = await SendAsync(request).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(body, cancellationToken: lifetime).ConfigureAwait(false);
+        string? attributeType = StringProperty(document.RootElement, "AttributeType");
+        string? metadataType = DataverseChoiceMetadata.MetadataTypeForColumn(attributeType);
+        return metadataType is null ? [] : await GetChoiceOptionsAsync(table, column, metadataType).ConfigureAwait(false);
     }
 
     internal static async Task<DataverseChoiceOption[]> ReadChoiceOptionsAsync(Stream stream, CancellationToken token)

@@ -215,6 +215,133 @@ public sealed class DataverseMetadataSessionTests
     }
 
     [Fact]
+    public async Task ODataMetadataReadsUseRuntimeAndPreserveTheirTypedProjections()
+    {
+        const string csdl = """
+            <Schema Namespace="Microsoft.Dynamics.CRM" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+              <EntityType Name="account"><Key><PropertyRef Name="accountid" /></Key>
+                <Property Name="accountid" Type="Edm.Guid" />
+                <Property Name="name" Type="Edm.String" />
+              </EntityType>
+              <Function Name="GetBySize"><Parameter Name="Size" Type="Edm.Int32" /><ReturnType Type="Edm.Guid" /></Function>
+              <EntityContainer Name="Default">
+                <EntitySet Name="accounts" EntityType="Microsoft.Dynamics.CRM.account" />
+                <FunctionImport Name="GetBySize" Function="Microsoft.Dynamics.CRM.GetBySize" />
+              </EntityContainer>
+            </Schema>
+            """;
+        var requests = new ConcurrentQueue<(string Path, string? Accept)>();
+        var sender = new RequestSender((_, request, _) =>
+        {
+            string path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            requests.Enqueue((path, request.Headers.Accept.FirstOrDefault()?.MediaType));
+            string response = path switch
+            {
+                var value when value.EndsWith("$metadata", StringComparison.Ordinal) => csdl,
+                var value when value.Contains("Attributes(LogicalName='statuscode')?$select=AttributeType", StringComparison.Ordinal) =>
+                    """{"AttributeType":"Status"}""",
+                var value when value.Contains("StatusAttributeMetadata", StringComparison.Ordinal) =>
+                    """{"OptionSet":{"Options":[{"Value":1,"Label":{"UserLocalizedLabel":{"Label":"Active"}}}]}}""",
+                var value when value.Contains("Attributes(LogicalName='name')", StringComparison.Ordinal) =>
+                    """{"DisplayName":{"LocalizedLabels":[{"Label":"Name"}]},"Description":{"UserLocalizedLabel":{"Label":"Account name"}},"SchemaName":"Name","AttributeType":"String","RequiredLevel":{"Value":"ApplicationRequired"},"IsValidForCreate":true,"IsValidForUpdate":false}""",
+                _ => """{"value":[{"EntitySetName":"accounts","Keys":[{"EntityKeyIndexStatus":"Active","KeyAttributes":["accountnumber"]}]}]}"""
+            };
+            return Task.FromResult(path.EndsWith("$metadata", StringComparison.Ordinal)
+                ? XmlResponse(response) : JsonResponse(response));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var schema = await session.GetODataSchemaAsync();
+        var alternateKeys = await session.GetAlternateKeysAsync();
+        var details = await session.GetColumnDetailsAsync("account", "name");
+        var choices = await session.GetChoiceOptionsForColumnAsync("account", "statuscode");
+
+        Assert.Equal(["accounts"], schema.EntitySets);
+        Assert.True(schema.GetOperations("GetBySize", serviceRoot: true).Length > 0);
+        Assert.Equal(["accountnumber"], Assert.Single(alternateKeys.GetGroups("accounts")));
+        Assert.True(alternateKeys.TryGetCompleteGroups("accounts", out _));
+        Assert.Equal("Name", details.DisplayName);
+        Assert.Equal("Account name", details.Description);
+        Assert.Equal("ApplicationRequired", details.RequiredLevel);
+        Assert.Equal(["Active"], choices.Select(option => option.Label));
+        Assert.Equal(5, sender.RequestCount);
+
+        var observed = requests.ToArray();
+        Assert.Contains(observed, request => request.Path == "/api/data/v9.2/$metadata" && request.Accept == "application/xml");
+        Assert.Contains(observed, request => request.Path.Contains("Attributes(LogicalName='name')" + DataverseColumnDetails.Select,
+            StringComparison.Ordinal));
+        Assert.Contains(observed, request => request.Path.EndsWith("Attributes(LogicalName='statuscode')?$select=AttributeType",
+            StringComparison.Ordinal));
+        Assert.Contains(observed, request => request.Path.Contains("StatusAttributeMetadata?$select=LogicalName&$expand=OptionSet($select=Options),GlobalOptionSet($select=Options)",
+            StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ODataMetadataReadsRemainIdentityAndEnvironmentScoped()
+    {
+        var hosts = new ConcurrentQueue<string>();
+        var sender = new RequestSender((profile, _, _) =>
+        {
+            hosts.Enqueue(profile.OrganizationUrl.Host);
+            string setName = profile.Name == "Other" ? "otheraccounts" : "accounts";
+            return Task.FromResult(XmlResponse($"""
+                <Schema Namespace="Microsoft.Dynamics.CRM" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+                  <EntityType Name="account" />
+                  <EntityContainer Name="Default">
+                    <EntitySet Name="{setName}" EntityType="Microsoft.Dynamics.CRM.account" />
+                  </EntityContainer>
+                </Schema>
+                """));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        Assert.Equal(["accounts"], (await session.GetODataSchemaAsync()).EntitySets);
+
+        sender.Principal = "identity-b";
+        await Assert.ThrowsAsync<ConnectionException>(() => session.GetAlternateKeysAsync());
+
+        var otherProfile = new EnvironmentProfile("Other", new Uri("https://other.crm.dynamics.com/"));
+        var otherSession = new DataverseMetadataSession(otherProfile, sender, CancellationToken.None);
+        Assert.Equal(["otheraccounts"], (await otherSession.GetODataSchemaAsync()).EntitySets);
+        Assert.Equal(["metadata.crm.dynamics.com", "other.crm.dynamics.com"], hosts.ToArray());
+    }
+
+    [Fact]
+    public async Task ODataMetadataCancellationAndFailuresCanRecover()
+    {
+        const string csdl = """
+            <Schema Namespace="Microsoft.Dynamics.CRM" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+              <EntityContainer Name="Default"><EntitySet Name="accounts" EntityType="Microsoft.Dynamics.CRM.account" /></EntityContainer>
+              <EntityType Name="account" />
+            </Schema>
+            """;
+        int attempts = 0;
+        var sender = new RequestSender((_, _, _) =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1) throw new HttpRequestException("temporary");
+            return Task.FromResult(XmlResponse(csdl));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => session.GetODataSchemaAsync());
+        Assert.Equal(["accounts"], (await session.GetODataSchemaAsync()).EntitySets);
+        Assert.Equal(2, sender.RequestCount);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sender.Respond = async (_, _, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return XmlResponse(csdl);
+        };
+        using var cancellation = new CancellationTokenSource();
+        var canceledSession = new DataverseMetadataSession(Profile, sender, cancellation.Token);
+        var pending = canceledSession.GetODataSchemaAsync();
+        await started.Task;
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
+    [Fact]
     public async Task FailedAndCanceledReadsDoNotPoisonOtherOperations()
     {
         int attempts = 0;
@@ -293,6 +420,11 @@ public sealed class DataverseMetadataSessionTests
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+    };
+
+    private static HttpResponseMessage XmlResponse(string xml) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(xml, System.Text.Encoding.UTF8, "application/xml")
     };
 
     private sealed class RequestSender(

@@ -1,7 +1,7 @@
 using StreamJsonRpc;
 using XrmTools.OData;
 using XrmTools.Runtime;
-using static XrmTools.Cli.DataverseODataSchema;
+using static XrmTools.Runtime.Metadata.DataverseODataSchema;
 
 namespace XrmTools.Cli;
 

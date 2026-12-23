@@ -10,6 +10,7 @@
     <Description>Command-line tools for Microsoft Dataverse.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Using Include="XrmTools.Runtime.Metadata" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Connections/XrmTools.Connections.csproj" />
     <ProjectReference Include="../Runtime/XrmTools.Runtime.csproj" />

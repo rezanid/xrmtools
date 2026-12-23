@@ -1,7 +1,7 @@
 using System.Collections.Frozen;
 using System.Xml;
 
-namespace XrmTools.Cli;
+namespace XrmTools.Runtime.Metadata;
 
 internal sealed class DataverseODataSchema
 {

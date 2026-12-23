@@ -1,6 +1,7 @@
 using XrmTools.Connections;
 using XrmTools.Cli.FetchXml;
 using XrmTools.Cli.Sql;
+using XrmTools.Runtime.Metadata;
 using System.Net;
 
 namespace XrmTools.Cli;
@@ -113,28 +114,29 @@ internal sealed class CliComposition : IDisposable
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
         var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
         await ODataLanguageServer.RunAsync(input, output, context.CancellationToken,
-            (environment, token) => ReadMetadataAsync(environment, "$metadata", "application/xml", DataverseODataSchema.ReadAsync, token),
-            (environment, token) => ReadMetadataAsync(environment, DataverseAlternateKeys.MetadataQuery, "application/json", DataverseAlternateKeys.ReadAsync, token),
+            async (environment, token) => await (await CreateMetadataSessionAsync(environment, token))
+                .GetODataSchemaAsync(),
+            async (environment, token) => await (await CreateMetadataSessionAsync(environment, token))
+                .GetAlternateKeysAsync(),
             LoadChoiceOptionsAsync,
-            (environment, column, token) => ReadMetadataAsync(environment,
-                column.MetadataPath + DataverseColumnDetails.Select, "application/json", DataverseColumnDetails.ReadAsync, token),
+            async (environment, column, token) => await (await CreateMetadataSessionAsync(environment, token))
+                .GetColumnDetailsAsync(column.Table, column.Column),
             () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync), LoadDateBehaviorsAsync, LoadTablesAsync);
+
+        async Task<IDataverseODataMetadataSession> CreateMetadataSessionAsync(ODataEnvironment environment, CancellationToken token) =>
+            new DataverseMetadataSession(await FindProfileAsync(environment, token), connections.Value, token);
 
         async Task<DataverseTableSuggestion[]> LoadTablesAsync(ODataEnvironment environment, CancellationToken token)
         {
-            var profile = await profiles.Value.FindAsync(environment.Name, token);
-            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
-                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-            return await ExplorerTableMetadataReader.ListTableSuggestionsAsync(connections.Value, profile, token, includeDisplayNames: false);
+            var catalog = await (await CreateMetadataSessionAsync(environment, token)).GetTableCatalogAsync(includeDisplayNames: false);
+            return catalog.Select(table => new DataverseTableSuggestion(table.LogicalName, table.DisplayName, table.TableType,
+                table.IsActivity, table.EntitySetName, table.DataProviderId)).ToArray();
         }
 
         async Task<IReadOnlyDictionary<string, string?>> LoadDateBehaviorsAsync(ODataEnvironment environment, string table,
             CancellationToken token)
         {
-            var profile = await profiles.Value.FindAsync(environment.Name, token);
-            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
-                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-            return await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value, profile, table, token);
+            return await (await CreateMetadataSessionAsync(environment, token)).GetDateTimeBehaviorsAsync(table);
         }
 
         async Task<EnvironmentProfile> FindExecutionProfileAsync(DataverseEnvironment selected, CancellationToken token)
@@ -171,29 +173,17 @@ internal sealed class CliComposition : IDisposable
         async Task<DataverseChoiceOptions> LoadChoiceOptionsAsync(ODataEnvironment environment, DataverseChoiceColumn column,
             CancellationToken token)
         {
-            string path = column.MetadataPath;
-            string? type = await ReadMetadataAsync(environment, path + "?$select=AttributeType",
-                "application/json", DataverseChoiceOptions.ReadMetadataTypeAsync, token);
-            if (type is null) return DataverseChoiceOptions.Empty;
-            var profile = await profiles.Value.FindAsync(environment.Name, token);
-            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
-                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-            return await DataverseChoiceOptions.LoadAsync(connections.Value, profile, column, type, token);
+            var options = await (await CreateMetadataSessionAsync(environment, token))
+                .GetChoiceOptionsForColumnAsync(column.Table, column.Column);
+            return DataverseChoiceOptions.From(options);
         }
 
-        async Task<T> ReadMetadataAsync<T>(ODataEnvironment environment, string path, string mediaType,
-            Func<Stream, CancellationToken, Task<T>> read, CancellationToken token)
+        async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
         {
             var profile = await profiles.Value.FindAsync(environment.Name, token);
             if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
                 throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-
-            using var request = new HttpRequestMessage(HttpMethod.Get, DataverseWebApi.ApiRoot + path);
-            request.Headers.Accept.ParseAdd(mediaType);
-            using var response = await connections.Value.SendAsync(profile, request, token, null, null);
-            response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync(token);
-            return await read(stream, token);
+            return profile;
         }
     }
 
