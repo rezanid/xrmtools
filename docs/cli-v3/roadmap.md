@@ -32,24 +32,24 @@ Start with [Phase 1A](../../.github/prompts/cli-v3-sql-planning.prompt.md).
 
 The CLI project currently links SQL and OData sources from Core and execution and export files from the VSIX. Track ownership per feature. Move one consumer at a time behind a tested boundary before removing links. Avoid forcing the .NET Framework extension to load modern backend assemblies.
 
-## Public contract under review
+## Public CLI contract
 
-Current SQL uses `execute --env`, FetchXML uses `run --environment` and OData exposes only LSP. FetchXML has extra output, parameter file and row assertion options. Explorer metadata is available through private backend methods. Preserve current spellings during the first refactor.
+[Phase 2A](phase-2a.md) records the agreed target syntax, environment safeguards, output and discovery rules, acceptance scenarios and open decisions. It supersedes the earlier candidate examples. See the [baseline](contract-baseline.md) for historical behavior.
 
-Candidate examples for discussion only
+## Environment profile editing
 
-```shell
-xrmtools metadata table get contact -e dev -o json
-xrmtools sql execute Contacts.xsql -e dev --param city=Ghent
-xrmtools fetchxml execute Contacts.fetchxml -e dev --params-file values.json
-xrmtools odata execute Customer.odata --request GetCustomer -e test
-xrmtools trace list --correlation-id <guid> -e test
-xrmtools generate --project Plugins.csproj --check
-xrmtools plugin plan Plugins.csproj -e dev
-xrmtools mcp serve --stdio
-```
+- [ ] **Initial CLI release** — Implement `xrmtools env update <profile>` for partial updates. Preserve unspecified settings, remove incompatible settings when authentication changes and invalidate affected sessions when the target or identity changes. With `--test`, verify the proposed configuration before saving. A failed update must leave the saved profile intact.
+- [ ] **Future improvement** — Add `xrmtools env edit <profile>` as an interactive terminal editor after `env update` ships. Show the current configuration with credential references only, prompt for changes and let the user review or cancel before saving. Reuse the same validation, optional connectivity test, save and invalidation logic as `env update`. In non-interactive mode, direct callers to `env update` without changing the profile.
 
-Decide canonical verbs, aliases, defaults, parameter precedence, output envelopes, exit codes and deprecation policy before changing public behavior. Separate local solution paths from Dataverse solution names. Derive help and machine discovery from the same command definitions. Reserve stdout for results or protocol frames and stderr for diagnostics. Support bounded output, cancellation, stable error identifiers, secret redaction and unattended execution without sign-in prompts.
+## Environment profile portability
+
+- [ ] **Initial CLI release** — Support `xrmtools env export dev -o dev.json` and `xrmtools env export --all -o environments.json`. Export configuration and unresolved credential references only. Never include secret values, access tokens or authentication caches.
+- [ ] **Initial CLI release** — Support `xrmtools env import <file>` for a single profile or a collection. Reject profile name conflicts unless the caller explicitly supplies `--force` to replace matching profiles. Neither import nor export changes the current profile selection.
+
+## Profile removal and logout
+
+- [ ] **Initial CLI release** — Require confirmation for `xrmtools env remove <profile>` unless `--yes` or `-y` is supplied. If confirmation is unavailable, fail without changes. Remove only the named local profile and its cached authentication state. Preserve other profiles, externally managed credentials, certificates, environment variables and repository bindings. If the removed profile was globally selected, clear that selection without choosing a replacement.
+- [ ] **Initial CLI release** — Support `xrmtools env logout --all` to clear cached sign-in state across profiles while retaining their configuration. Omit `env remove --all`.
 
 ## Delivery sequence and acceptance criteria
 
@@ -57,7 +57,9 @@ Decide canonical verbs, aliases, defaults, parameter precedence, output envelope
 | --- | --- | --- |
 | 0 | Inventory commands, private methods and VS callers. Add characterization tests and measure startup. | Current behavior and proposed changes are recorded separately. |
 | 1 | Extract shared SQL planning, then migrate remaining services incrementally. | Equivalent plans on common fixtures, matched VSIX/backend integration, LSP smoke tests and before/after performance evidence. |
-| 2 | Expose tables, columns, keys, relationships, choices, messages and solutions. Add search, projection, snapshots and refresh. Complete query execution. | From a terminal, discover a schema, validate and stream queries, then run a chained OData document with a failing assertion and observe a failing exit code. |
+| 2A | Document the public CLI contract. | Agreed behavior and open questions are recorded separately. |
+| 2B | Implement command infrastructure and environment management. | Verify machine discovery, error contracts, profile portability, repository binding and write safeguards. |
+| 2 (remaining) | Expose tables, columns, keys, relationships, choices, messages and solutions. Add search, projection, snapshots and refresh. Complete query execution. | From a terminal, discover a schema, validate and stream queries, then run a chained OData document with a failing assertion and observe a failing exit code. |
 | 3 | Move trace filtering, correlation, detail, watch and temporary logging policies. | Find failed executions and demonstrate lease recovery after process interruption. Document what restores logging if no client restarts. |
 | 4 | Migrate generation and introduce offline build verification. | Equivalent outputs compile in classic and SDK projects. Stale artifacts fail verification. |
 | 5 | Migrate plugin assemblies, packages and Custom APIs together. | A second plan after successful application is empty. Detect remote drift, removals and partial failure. |
