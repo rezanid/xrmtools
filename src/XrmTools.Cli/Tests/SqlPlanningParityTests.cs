@@ -62,7 +62,8 @@ public sealed class SqlPlanningParityTests
             ["sql", "translate", path, "--env", Fakes.Profile.Name, "--to", "fetchxml", "--param", "name=Example"]);
         Assert.True(cliTranslate.Code == 0, cliTranslate.Error);
         Assert.Equal(expectedMetadataReads * 3, requests.Count);
-        Assert.Equal(plan.Translation.FetchXml, cliTranslate.Output.TrimEnd());
+        using var translated = JsonDocument.Parse(cliTranslate.Output);
+        Assert.Equal(plan.Translation.FetchXml, translated.RootElement.GetProperty("fetchXml").GetString());
     }
 
     [Theory]
@@ -83,11 +84,12 @@ public sealed class SqlPlanningParityTests
         var cli = await RunCliAsync(application, ["sql", "explain", path, "--env", Fakes.Profile.Name]);
         Assert.Equal(2, cli.Code);
         Assert.NotEmpty(cli.Error);
-        if (expectedMessage.Length != 0) Assert.Contains(expectedMessage, cli.Error);
+        using var error = JsonDocument.Parse(cli.Error);
+        var cliDiagnostic = error.RootElement.GetProperty("error").GetProperty("message").GetString();
+        if (expectedMessage.Length != 0) Assert.Contains(expectedMessage, cliDiagnostic);
         var reply = await backend.CallAsync(new() { Operation = "sql.plan", Environment = Fakes.Profile.Name, Sql = sql });
         Assert.Equal("error", reply.Kind);
         Assert.Equal("configuration", reply.Code);
-        var cliDiagnostic = cli.Error[(cli.Error.LastIndexOf(": ", StringComparison.Ordinal) + 2)..].Trim();
         var backendMessage = reply.Message ?? throw new InvalidOperationException("The backend omitted the diagnostic.");
         var backendDiagnostic = backendMessage[(backendMessage.LastIndexOf(": ", StringComparison.Ordinal) + 2)..].Trim();
         Assert.Equal(cliDiagnostic, backendDiagnostic);

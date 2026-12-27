@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using XrmTools.Connections;
 
 namespace XrmTools.Cli;
@@ -15,38 +13,40 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
         Choices: ["interactive", "federated", "certificate", "client-secret"]);
     private static readonly CliOption Credentials = new("--credentials", "<prefix>", "Environment variable prefix for app credentials.");
     private static readonly CliOutput[] IdentityOutputs = [CliOutput.Text, CliOutput.Identity];
+    private static readonly CliOutput[] ProfileListOutputs = [CliOutput.Table, new("json", """
+        {"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string","format":"uri"},"isCurrent":{"type":"boolean"}},"required":["name","url","isCurrent"],"additionalProperties":false}}
+        """)];
 
     public CliGroup Group => new("env", "Manage Dataverse connections.",
     [
         new("add", "Save an environment.", [Profile],
-            [Url, Auth, Credentials, new("--no-login", null, "Save without signing in.")], AddAsync, [CliOutput.Text]),
+            [Url, Auth, Credentials, new("--no-login", null, "Save without signing in.")], AddAsync, CliOutput.Status),
         new("test", "Test an unsaved environment and display its Dataverse identity.", [Profile],
-            [Url, Auth, Credentials], TestAsync, [CliOutput.Identity]),
-        new("rename", "Rename a saved environment.", [Profile, new("new-name", "New name for the profile.")], [], RenameAsync, [CliOutput.Text]),
-        new("use", "Select the current environment.", [Profile], [], UseAsync, [CliOutput.Text]),
-        new("remove", "Remove a saved environment.", [Profile], [], RemoveAsync, [CliOutput.Text]),
-        new("list", "List saved environments.", [], [], ListAsync, [CliOutput.Text]),
+            [Url, Auth, Credentials], TestAsync, IdentityOutputs),
+        new("rename", "Rename a saved environment.", [Profile, new("new-name", "New name for the profile.")], [], RenameAsync, CliOutput.Status),
+        new("use", "Select the current environment.", [Profile], [], UseAsync, CliOutput.Status),
+        new("remove", "Remove a saved environment.", [Profile], [], RemoveAsync, CliOutput.Status),
+        new("list", "List saved environments.", [], [], ListAsync, ProfileListOutputs),
         new("login", "Sign in with Microsoft Entra. Defaults to the system browser.", [],
             [CliOption.Environment, new("--method", "<method>", "Select the interactive sign-in method.",
-                Choices: ["browser", "device-code", "wam"])], LoginAsync, [CliOutput.Text]),
+                Choices: ["browser", "device-code", "wam"])], LoginAsync, CliOutput.Status),
         new("logout", "Clear this profile's local sign-in.", [],
-            [CliOption.Environment], LogoutAsync, [CliOutput.Text]),
+            [CliOption.Environment], LogoutAsync, CliOutput.Status),
         new("whoami", "Show the Dataverse user, business unit, and organization IDs.", [],
-            [CliOption.Environment, CliOption.Format(IdentityOutputs)], WhoAmIAsync, IdentityOutputs)
+            [CliOption.Environment], WhoAmIAsync, IdentityOutputs)
     ], Category: "Connections");
 
     private async Task AddAsync(CommandContext context)
     {
         var profile = CreateDraft(context);
         await profiles.Value.AddAsync(profile, context.CancellationToken);
-        await context.WriteLineAsync($"Added {profile.Name}\t{profile.OrganizationUrl}");
         if (profile.AppAuthentication is null && !context.Options.ContainsKey("--no-login"))
         {
             await SignInAsync(context, profile, InteractiveSignInMethod.Automatic);
-            await SelectAsync(context, profile);
+            await profiles.Value.SetCurrentAsync(profile, context.CancellationToken);
         }
+        await context.WriteStatusAsync($"Added {profile.Name} ({profile.OrganizationUrl}).", profile.Name);
     }
-
     private static EnvironmentProfile CreateDraft(CommandContext context)
     {
         var url = EnvironmentProfile.ParseOrganizationUrl(context.Options["--url"]);
@@ -60,23 +60,24 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
 
     private async Task TestAsync(CommandContext context)
     {
-        var result = await testProfile(CreateDraft(context),
+        var profile = CreateDraft(context);
+        var result = await testProfile(profile,
             message => context.Error.WriteLineAsync(message.AsMemory(), context.CancellationToken), context.CancellationToken);
-        await context.WriteLineAsync(JsonSerializer.Serialize(result, OutputJson.Default.WhoAmIResult));
+        await WriteIdentityAsync(context, result, profile.Name);
     }
 
     private async Task RenameAsync(CommandContext context)
     {
         var newName = context.Arguments[1];
         await profiles.Value.RenameAsync(context.Argument!, newName, context.CancellationToken);
-        await context.WriteLineAsync($"Renamed {context.Argument} to {newName}.");
+        await context.WriteStatusAsync($"Renamed {context.Argument} to {newName}.", newName);
     }
 
     private async Task RemoveAsync(CommandContext context)
     {
         var profile = await FindProfileAsync(context, context.Argument);
         await profiles.Value.RemoveAsync(profile, context.CancellationToken);
-        await context.WriteLineAsync($"Removed {profile.Name}.");
+        await context.WriteStatusAsync($"Removed {profile.Name}.", profile.Name);
     }
 
     private async Task UseAsync(CommandContext context)
@@ -88,18 +89,23 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
     private async Task SelectAsync(CommandContext context, EnvironmentProfile profile)
     {
         await profiles.Value.SetCurrentAsync(profile, context.CancellationToken);
-        await context.WriteLineAsync($"Current environment: {profile.Name}");
+        await context.WriteStatusAsync($"Current environment: {profile.Name}", profile.Name);
     }
 
     private async Task ListAsync(CommandContext context)
     {
         var entries = await profiles.Value.ListAsync(context.CancellationToken);
         var current = await profiles.Value.GetCurrentNameAsync(context.CancellationToken);
-        foreach (var profile in entries)
+        bool IsCurrent(EnvironmentProfile profile) => string.Equals(current, profile.Name, StringComparison.OrdinalIgnoreCase);
+        if (context.Format == "json")
         {
-            var marker = string.Equals(current, profile.Name, StringComparison.OrdinalIgnoreCase) ? "* " : "";
-            await context.WriteLineAsync($"{marker}{profile.Name}\t{profile.OrganizationUrl}");
+            var summaries = entries.Select(profile => new CliProfileSummary(profile.Name, profile.OrganizationUrl.AbsoluteUri, IsCurrent(profile))).ToArray();
+            await CliResults.WriteAsync(context, summaries, CliResultJson.Default.CliProfileSummaryArray,
+                static () => "", count: summaries.Length);
+            return;
         }
+        foreach (var profile in entries)
+            await context.WriteLineAsync($"{(IsCurrent(profile) ? "* " : "")}{profile.Name}\t{profile.OrganizationUrl}");
     }
 
     private async Task LoginAsync(CommandContext context)
@@ -116,13 +122,20 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
             _ => throw new InvalidOperationException("Unexpected sign-in method.")
         };
         await SignInAsync(context, profile, method);
+        await context.WriteStatusAsync($"Signed in to {profile.Name}.", profile.Name);
     }
 
     private async Task SignInAsync(CommandContext context, EnvironmentProfile profile, InteractiveSignInMethod method)
     {
-        await authentication(profile).SignInAsync(profile, method,
-            message => context.Error.WriteLineAsync(message.AsMemory(), context.CancellationToken), context.CancellationToken);
-        await context.WriteLineAsync($"Signed in to {profile.Name}.");
+        try
+        {
+            await authentication(profile).SignInAsync(profile, method,
+                message => context.Error.WriteLineAsync(message.AsMemory(), context.CancellationToken), context.CancellationToken);
+        }
+        catch (ConnectionException)
+        {
+            throw new AuthenticationFailureException("Entra sign-in failed.");
+        }
     }
 
     private async Task LogoutAsync(CommandContext context)
@@ -130,13 +143,11 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
         var profile = await FindProfileAsync(context);
         EnsureUserSignIn(profile);
         await authentication(profile).SignOutAsync(profile, context.CancellationToken);
-        await context.WriteLineAsync($"Signed out of {profile.Name}.");
+        await context.WriteStatusAsync($"Signed out of {profile.Name}.", profile.Name);
     }
 
     private async Task WhoAmIAsync(CommandContext context)
     {
-        var format = context.Options.GetValueOrDefault("--format", "text");
-
         var profile = await FindProfileAsync(context);
         var appAuthentication = profile.AppAuthentication;
         var connection = appAuthentication is null ? dataverse(profile) : appDataverse(appAuthentication);
@@ -147,16 +158,19 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
         }
         catch (SignInRequiredException)
         {
-            throw new ConnectionException(appAuthentication is null
-                ? $"Run 'xrmtools env login --env {profile.Name}' and retry."
-                : "Dataverse rejected the application token. Check the tenant and the application's Dataverse user and security roles.");
+            throw appAuthentication is null ? new CliFailure(3, "auth.sign_in_required", "Sign-in is required.",
+                [$"Run 'xrmtools env login --env \"{profile.Name}\"' and retry."]) :
+                new CliFailure(3, "auth.rejected_app", "Dataverse rejected the application token.",
+                    ["Check the tenant and the application's Dataverse user and security roles."]);
         }
 
-        var rendered = format == "json"
-            ? JsonSerializer.Serialize(result, OutputJson.Default.WhoAmIResult)
-            : $"User ID: {result.UserId:D}\nBusiness unit ID: {result.BusinessUnitId:D}\nOrganization ID: {result.OrganizationId:D}";
-        await context.WriteLineAsync(rendered);
+        await WriteIdentityAsync(context, result, profile.Name);
     }
+
+    private static Task WriteIdentityAsync(CommandContext context, WhoAmIResult result, string environment) =>
+        CliResults.WriteAsync(context, result, CliResultJson.Default.WhoAmIResult,
+            () => $"User ID: {result.UserId:D}\nBusiness unit ID: {result.BusinessUnitId:D}\nOrganization ID: {result.OrganizationId:D}",
+            environment);
 
     private static AppCredentialKind? ParseAppAuth(string? auth) => auth switch
     {
@@ -185,10 +199,6 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
             throw new ConnectionConfigurationException("No current environment. Run 'xrmtools env use <profile>' or specify --env.");
         var name = EnvironmentProfile.ValidateName(selected);
         return await profiles.FindAsync(name, context.CancellationToken)
-            ?? throw new ConnectionConfigurationException($"Environment '{name}' does not exist. Run 'xrmtools env list'.");
+            ?? throw new ProfileNotFoundException($"Environment '{name}' does not exist. Run 'xrmtools env list'.");
     }
 }
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(WhoAmIResult))]
-internal sealed partial class OutputJson : JsonSerializerContext;

@@ -10,6 +10,17 @@ namespace XrmTools.Cli.Tests;
 public sealed class FetchXmlRunCommandTests
 {
     [Fact]
+    public async Task WellFormedButInvalidQueryReturnsValidationErrorBeforeConnecting()
+    {
+        using var demo = new RunFixture();
+        await demo.WriteInputAsync("<fetch/>");
+        var result = await demo.RunAsync();
+        Assert.Equal(6, result.Code);
+        Assert.Empty(result.Stdout);
+        Assert.Contains("query.invalid_fetchxml", result.Stderr);
+    }
+
+    [Fact]
     public async Task RunsWithFlatParametersAndStreamsAllPagesToStdout()
     {
         using var demo = new RunFixture();
@@ -127,7 +138,7 @@ public sealed class FetchXmlRunCommandTests
 
         var options = new[] { "--format", "csv", "--output", demo.Output, "--expect-rows" };
         var failed = await demo.RunAsync([.. options, "0"]);
-        Assert.Equal(3, failed.Code);
+        Assert.Equal(9, failed.Code);
         Assert.Equal("original", await File.ReadAllTextAsync(demo.Output, demo.Token));
         Assert.Contains("Expected 0 FetchXML rows, but received 1.", failed.Stderr);
         var success = await demo.RunAsync([.. options, "1"]);
@@ -167,8 +178,8 @@ public sealed class FetchXmlRunCommandTests
         Assert.Equal("[]", success.Stdout.Trim());
         reject = true;
         var failed = await demo.RunAsync("--expect-rows", "0");
-        Assert.Equal(1, failed.Code);
-        Assert.Contains("HTTP 400", failed.Stderr);
+        Assert.Equal(7, failed.Code);
+        Assert.Contains("\"httpStatus\":400", failed.Stderr);
     }
 
     [Fact]

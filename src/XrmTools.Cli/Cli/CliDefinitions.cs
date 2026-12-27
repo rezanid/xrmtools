@@ -4,8 +4,30 @@ namespace XrmTools.Cli;
 
 internal sealed record CliGroup(string Name, string Description, CliCommand[] Commands, string? Category = null);
 
-internal sealed record CliCommand(string Name, string Description, CliArgument[] Arguments, CliOption[] Options,
-    Func<CommandContext, Task> Execute, CliOutput[]? Outputs = null, bool HasQuerySource = false);
+internal sealed record CliCommand
+{
+    public CliCommand(string Name, string Description, CliArgument[] Arguments, CliOption[] Options,
+        Func<CommandContext, Task> Execute, CliOutput[]? Outputs = null, bool HasQuerySource = false)
+    {
+        this.Name = Name;
+        this.Description = Description;
+        this.Arguments = Arguments;
+        this.Execute = Execute;
+        this.Outputs = Outputs;
+        this.HasQuerySource = HasQuerySource;
+        this.Options = Outputs is null ? Options : Outputs.Any(output => output.Format == "json")
+            ? [.. Options, CliOption.Format(Outputs), CliOption.Output, CliOption.IncludeMeta]
+            : [.. Options, CliOption.Format(Outputs), CliOption.Output];
+    }
+
+    public string Name { get; }
+    public string Description { get; }
+    public CliArgument[] Arguments { get; }
+    public CliOption[] Options { get; }
+    public Func<CommandContext, Task> Execute { get; }
+    public CliOutput[]? Outputs { get; }
+    public bool HasQuerySource { get; }
+}
 
 internal sealed record CliArgument(string Name, string Description, bool Required = true, string? Pattern = null)
 {
@@ -27,7 +49,8 @@ internal sealed record CliOption(string Name, string? ValueLabel, string Descrip
     public static readonly CliOption DiscoveryFormat = new("--format", "<format>", "Select JSON for --help.", "-f", Choices: ["json"]);
     public static readonly CliOption Environment = new("--env", "<profile>", "Select a saved environment for this invocation.", "-e");
     public static readonly CliOption Query = new("--query", "<text>", "Read inline query text instead of a file or stdin.", "-q");
-    public static readonly CliOption Output = new("--output", "<path>", "Write results to this file.", "-o");
+    public static readonly CliOption Output = new("--output", "<path>", "Write results to a file; infer the format from its extension unless specified.", "-o");
+    public static readonly CliOption IncludeMeta = new("--include-meta", null, "Wrap JSON results in data and execution metadata. Requires JSON.");
     public static readonly CliOption RepeatedParameter = new("--param", "<name=value>", "Supply a named query parameter.", "-p",
         Repeatable: true, Pattern: CliParser.QueryParameterPattern);
     public static readonly CliOption Stdio = new("--stdio", null, "Use the standard I/O transport.", Required: true);
@@ -58,6 +81,18 @@ internal sealed record CliOutput(string Format, string Schema)
     public static readonly CliOutput Text = new("text", """{"type":"string"}""");
     public static readonly CliOutput Xml = new("xml", """{"type":"string","contentMediaType":"application/xml"}""");
     public static readonly CliOutput Rows = new("json", """{"type":"array","items":{"type":"object"}}""");
+    public static readonly CliOutput Table = new("table", """{"type":"string"}""");
+    public static readonly CliOutput[] Tabular =
+    [
+        Table, Rows,
+        new("ndjson", """{"type":"string","contentMediaType":"application/x-ndjson","description":"One JSON object per line."}"""),
+        new("csv", """{"type":"string","contentMediaType":"text/csv"}"""),
+        new("markdown", """{"type":"string","contentMediaType":"text/markdown"}""")
+    ];
+    public static readonly CliOutput Message = new("json", """
+        {"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}
+        """);
+    public static readonly CliOutput[] Status = [Text, Message];
     public static readonly CliOutput Identity = new("json", """
         {"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"businessUnitId":{"type":"string","format":"uuid"},"organizationId":{"type":"string","format":"uuid"}},"required":["userId","businessUnitId","organizationId"],"additionalProperties":false}
         """);
@@ -67,8 +102,13 @@ internal sealed record CommandContext(string[] Arguments, IReadOnlyDictionary<st
     TextWriter Output, TextWriter Error, CancellationToken CancellationToken,
     IReadOnlyDictionary<string, List<string>>? RepeatedOptions = null)
 {
+    public string Format { get; init; } = "text";
+    public long StartedAt { get; init; }
+    public bool IncludeMeta => Options.ContainsKey(CliOption.IncludeMeta.Name);
     public string? Argument => Arguments.Length == 0 ? null : Arguments[0];
     public Task WriteLineAsync(string value) => Output.WriteLineAsync(value.AsMemory(), CancellationToken);
+    public Task WriteStatusAsync(string message, string? environment = null) =>
+        CliResults.WriteAsync(this, new CliMessage(message), CliResultJson.Default.CliMessage, () => message, environment);
     public IReadOnlyList<string> GetRepeatedValues(string name) =>
         RepeatedOptions?.GetValueOrDefault(name) is { } values ? values : [];
 

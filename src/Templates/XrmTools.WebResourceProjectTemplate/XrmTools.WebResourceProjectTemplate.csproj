@@ -51,11 +51,14 @@
     <WarningLevel>4</WarningLevel>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="EnvDTE" />
-    <Reference Include="Microsoft.VisualStudio.Interop" />
-    <Reference Include="Microsoft.VisualStudio.TemplateWizardInterface" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Bind to the minimum supported VS 17.x contracts (matching the VSIX restore graph) rather than the
+         build machine's IDE PublicAssemblies, which yield 18.0.0.0 references on VS 2026 and are absent in Build Tools. -->
+    <PackageReference Include="EnvDTE" Version="17.14.40260" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VisualStudio.TemplateWizardInterface" Version="17.10.40170" ExcludeAssets="runtime" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Properties\AssemblyInfo.cs" />

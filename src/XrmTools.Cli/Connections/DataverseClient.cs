@@ -29,10 +29,11 @@ public sealed class DataverseClient(HttpClient http, IEnvironmentAccessTokenProv
             if (response.StatusCode == HttpStatusCode.NotFound &&
                 await IsDisabledOrganizationAsync(response.Content, timeout.Token).ConfigureAwait(false))
             {
-                throw new ConnectionException("Dataverse reports that this environment is disabled (0x8004a104). Re-enable it in the Power Platform admin center or choose an active environment.");
+                throw new DataverseResponseException(response,
+                    "Dataverse reports that this environment is disabled (0x8004a104). Re-enable it in the Power Platform admin center or choose an active environment.", "0x8004a104");
             }
             if (!response.IsSuccessStatusCode)
-                throw new ConnectionException($"Dataverse WhoAmI failed (HTTP {(int)response.StatusCode}).");
+                throw new DataverseResponseException(response, $"Dataverse WhoAmI failed (HTTP {(int)response.StatusCode}).");
 
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             var result = await JsonSerializer.DeserializeAsync(stream, DataverseJson.Default.WhoAmIResult, timeout.Token)
@@ -47,11 +48,11 @@ public sealed class DataverseClient(HttpClient http, IEnvironmentAccessTokenProv
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ConnectionException("The Dataverse WhoAmI request timed out.");
+            throw new DataverseNetworkException("The Dataverse WhoAmI request timed out.");
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
-            throw new ConnectionException("The Dataverse WhoAmI request failed. Check the organization URL and connectivity.");
+            throw new DataverseNetworkException("The Dataverse WhoAmI request failed. Check the organization URL and connectivity.");
         }
     }
     private static async Task<bool> IsDisabledOrganizationAsync(HttpContent content, CancellationToken cancellationToken)

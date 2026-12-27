@@ -6,6 +6,36 @@ namespace XrmTools.Cli.Tests;
 public sealed class ProcessTests(ITestOutputHelper log)
 {
     [Fact]
+    public async Task ExecutableReportsClosedStdoutPipe()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "xrmtools.exe"))
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        foreach (var argument in new[] { "--help", "-f", "json" })
+            info.ArgumentList.Add(argument);
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Failed to start CLI.");
+        process.StandardOutput.Dispose();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.Equal(1, process.ExitCode);
+            Assert.Contains("output.broken_pipe", await process.StandardError.ReadToEndAsync(timeout.Token));
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
     public async Task ExecutableDiscoveryWorksWithAnUnusableProfileDirectory()
     {
         var help = await RunProcessAsync("relative-home", "--help", "-f", "json");
@@ -51,19 +81,21 @@ public sealed class ProcessTests(ITestOutputHelper log)
 
         var list = await RunProcessAsync(data.Path, "env", "list");
         Assert.Equal(0, list.Code);
-        Assert.Equal("dev\thttps://contoso.crm.dynamics.com/", list.Output.TrimEnd());
+        using var profiles = System.Text.Json.JsonDocument.Parse(list.Output);
+        Assert.Equal("dev", profiles.RootElement[0].GetProperty("name").GetString());
+        Assert.False(profiles.RootElement[0].GetProperty("isCurrent").GetBoolean());
         Assert.Empty(list.Error);
 
         var selected = await RunProcessAsync(data.Path, "env", "use", "DEV");
         Assert.Equal(0, selected.Code);
         Assert.Contains("Current environment: dev", selected.Output);
-        var markedList = await RunProcessAsync(data.Path, "env", "list");
+        var markedList = await RunProcessAsync(data.Path, "env", "list", "-f", "table");
         Assert.StartsWith("* dev", markedList.Output);
 
         var failure = await RunProcessAsync(data.Path, "env", "whoami", "--format", "json");
-        Assert.Equal(1, failure.Code);
+        Assert.Equal(3, failure.Code);
         Assert.Empty(failure.Output);
-        Assert.Contains("xrmtools env login --env dev", failure.Error);
+        Assert.Contains("auth.sign_in_required", failure.Error);
     }
 
     [Fact]
@@ -111,7 +143,7 @@ public sealed class ProcessTests(ITestOutputHelper log)
             var added = await RunProcessAsync(data.Path, settings, "env", "add", name,
                 "--url", "https://contoso.crm.dynamics.com", "--auth", auth, "--credentials", prefix);
             Assert.Equal(0, added.Code);
-            Assert.StartsWith($"Added {name}", added.Output);
+            Assert.Contains($"Added {name}", added.Output);
             Assert.Empty(added.Error);
 
             var storedProfiles = Path.Combine(data.Path, "profiles");
@@ -123,9 +155,10 @@ public sealed class ProcessTests(ITestOutputHelper log)
 
             // An existing profile must work without the original ID variables and request only its own credential.
             var missing = await RunProcessAsync(data.Path, "env", "whoami", "--env", name, "--format", "json");
-            Assert.Equal(2, missing.Code);
+            Assert.Equal(3, missing.Code);
             Assert.Empty(missing.Output);
-            Assert.Contains($"Set {credential}", missing.Error);
+            Assert.Contains("auth.credential_missing", missing.Error);
+            Assert.DoesNotContain(credential, missing.Error);
         }
 
         Assert.Equal(0, (await RunProcessAsync(data.Path, "env", "use", "qa")).Code);

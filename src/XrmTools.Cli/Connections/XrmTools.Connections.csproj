@@ -3,6 +3,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="xrmtools" />
+    <InternalsVisibleTo Include="XrmTools.Runtime" />
     <EmbeddedResource Include="SignInIcon.png" LogicalName="XrmTools.SignInIcon.png" />
     <EmbeddedResource Include="SignInComplete.html" LogicalName="XrmTools.SignInComplete.html" />
     <PackageReference Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.89.0" />

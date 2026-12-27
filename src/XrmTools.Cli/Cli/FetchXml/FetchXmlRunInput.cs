@@ -57,15 +57,15 @@ internal sealed record FetchXmlRunInput(string Xml, string EntityName)
         var root = declarations.Count == 0 ? sourceRoot : ReadXml(xml, "Resolved FetchXML");
         var entities = root.Elements("entity").Take(2).ToArray();
         if (root.Name != "fetch" || entities is not [{ } entity])
-            throw new ConnectionConfigurationException("FetchXML must contain a <fetch> root and exactly one <entity>.");
+            throw new CliFailure(6, "query.invalid_fetchxml", "FetchXML must contain a <fetch> root and exactly one <entity>.");
         var nameValue = (string?)entity.Attribute("name");
         if (nameValue is not { Length: > 0 } || !nameValue.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-            throw new ConnectionConfigurationException("The FetchXML entity must have a valid table logical name.");
+            throw new CliFailure(6, "query.invalid_fetchxml", "The FetchXML entity must have a valid table logical name.");
         foreach (var attribute in new[] { "top", "page", "count" })
         {
             if (root.Attribute(attribute) is { } value &&
                 (!int.TryParse(value.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) || number <= 0))
-                throw new ConnectionConfigurationException($"The FetchXML '{attribute}' attribute must be a positive integer.");
+                throw new CliFailure(6, "query.invalid_fetchxml", $"The FetchXML '{attribute}' attribute must be a positive integer.");
         }
         return new(xml, nameValue);
 

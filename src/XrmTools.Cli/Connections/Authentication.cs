@@ -119,7 +119,7 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
         }
         catch (MsalException)
         {
-            throw new ConnectionException(method switch
+            throw new AuthenticationFailureException(method switch
             {
                 InteractiveSignInMethod.Browser => "Entra browser sign-in failed. Check the desktop browser, localhost redirect URI, and consent.",
                 _ => "Entra sign-in failed. Check the app registration, consent, and device-code policy."
@@ -177,7 +177,7 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
         }
         catch (MsalException)
         {
-            throw new ConnectionException("Silent Entra token acquisition failed. Check connectivity or sign in again.");
+            throw new AuthenticationFailureException("Silent Entra token acquisition failed. Check connectivity or sign in again.");
         }
     }
 

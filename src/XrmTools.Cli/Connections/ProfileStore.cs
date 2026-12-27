@@ -29,7 +29,7 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         UpdateAsync(catalog =>
         {
             if (Find(catalog, profile.Name) is not null)
-                throw new ConnectionConfigurationException($"Environment '{profile.Name}' already exists.");
+                throw new ProfileConflictException($"Environment '{profile.Name}' already exists.");
             return catalog with { Profiles = [.. catalog.Profiles, profile] };
         }, cancellationToken);
 
@@ -58,9 +58,9 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         return UpdateAsync(catalog =>
         {
             var profile = Find(catalog, name)
-                ?? throw new ConnectionConfigurationException($"Environment '{name}' does not exist.");
+                ?? throw new ProfileNotFoundException($"Environment '{name}' does not exist.");
             if (!Names.Equals(name, newName) && Find(catalog, newName) is not null)
-                throw new ConnectionConfigurationException($"Environment '{newName}' already exists.");
+                throw new ProfileConflictException($"Environment '{newName}' already exists.");
             var replacement = new EnvironmentProfile(newName, profile.OrganizationUrl, profile.AppAuthentication, profile.UserAuthentication);
             return catalog with
             {
@@ -74,7 +74,7 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         UpdateAsync(catalog =>
         {
             if (catalog.Revision != expectedRevision)
-                throw new ConnectionConfigurationException("The environment catalog changed. Reload it before saving.");
+                throw new ProfileConflictException("The environment catalog changed. Reload it before saving.");
             return catalog with { Current = current, Profiles = profiles };
         }, cancellationToken);
 
@@ -264,7 +264,7 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
     private static void EnsureStored(ProfileCatalog catalog, EnvironmentProfile profile)
     {
         if (Find(catalog, profile.Name) != profile)
-            throw new ConnectionConfigurationException($"Environment '{profile.Name}' changed or was removed. Retry with a saved profile.");
+            throw new ProfileConflictException($"Environment '{profile.Name}' changed or was removed. Retry with a saved profile.");
     }
 
     private static void ValidateCatalog(ProfileCatalog catalog)

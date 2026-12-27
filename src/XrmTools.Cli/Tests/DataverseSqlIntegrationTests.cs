@@ -488,7 +488,8 @@ public sealed class DataverseSqlIntegrationTests
         {
             var result = await run("validate", []);
             Assert.Equal(2, result.Code);
-            Assert.Contains("column metadata for 'account'", result.Error);
+            using var error = JsonDocument.Parse(result.Error);
+            Assert.Contains("column metadata for 'account'", error.RootElement.GetProperty("error").GetProperty("message").GetString());
         });
 
     [Theory]
@@ -3228,7 +3229,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(1, result.Code);
+            Assert.Equal(7, result.Code);
             Assert.Contains("50,000-row aggregate input limit", result.Error);
             Assert.DoesNotContain("Internal query details", result.Error);
         });
@@ -3238,7 +3239,7 @@ public sealed class DataverseSqlIntegrationTests
         => WithCliAsync(Sample, _ => new HttpResponseMessage(HttpStatusCode.Unauthorized), async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(1, result.Code);
+            Assert.Equal(3, result.Code);
             Assert.Empty(result.Output);
             Assert.NotEmpty(result.Error);
         });
@@ -3817,7 +3818,8 @@ public sealed class DataverseSqlIntegrationTests
         {
             using var output = new StringWriter();
             using var error = new StringWriter();
-            var code = await cli.RunAsync(["sql", action, path, "--env", Fakes.Profile.Name, .. options], output, error, token);
+            string[] format = action == "translate" && !options.Contains("--format") ? ["--format", "xml"] : [];
+            var code = await cli.RunAsync(["sql", action, path, "--env", Fakes.Profile.Name, .. format, .. options], output, error, token);
             return (code, output.ToString(), error.ToString());
         });
     }

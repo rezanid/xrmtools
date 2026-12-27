@@ -20,6 +20,8 @@ internal sealed record FetchXmlQueryPage(JArray Rows, bool More, string? Cookie,
     internal int CountBeforeFiltering => UnfilteredCount ?? Rows.Count;
 }
 
+internal sealed class FetchXmlPagingException(string message) : InvalidOperationException(message);
+
 internal sealed class FetchXmlRun
 {
     internal const int DefaultPageSize = 500;
@@ -150,11 +152,11 @@ internal sealed class FetchXmlRun
             int remaining = cursor.Remaining - take;
             var next = DecodeCookie(response.Cookie);
             if (next is null && (cursor.Cookie is null || response.More) && rowsRead >= SimplePagingLimit)
-                throw new InvalidOperationException("Dataverse reached the 50,000-row simple paging limit without a paging cookie. Narrow the query or change its sort to support paging cookies.");
+                throw new FetchXmlPagingException("Dataverse reached the 50,000-row simple paging limit without a paging cookie. Narrow the query or change its sort to support paging cookies.");
             if (remaining == 0) return new(selected, false, null);
             if (!response.More) return new(selected, false, null);
             if (rawCount == 0 || next is not null && next == cursor.Cookie)
-                throw new InvalidOperationException("Dataverse did not advance to the next page.");
+                throw new FetchXmlPagingException("Dataverse did not advance to the next page.");
             cursor = new(checked(cursor.Page + 1), next, rowsRead, cursor.Skip - skip, remaining);
             if (selected.Count != 0) return new(selected, true, null, NextWindow: cursor);
         }

@@ -145,7 +145,7 @@ public sealed class AppTokenTests
         }));
         var provider = new MsalAppTokenProvider(http, ClientId, TenantId, AppCredentialKind.ClientSecret, Secret);
 
-        var error = await Assert.ThrowsAsync<ConnectionException>(() => new DataverseClient(http, provider)
+        var error = await Assert.ThrowsAnyAsync<ConnectionException>(() => new DataverseClient(http, provider)
             .WhoAmIAsync(Fakes.Profile, TestContext.Current.CancellationToken));
         Assert.Contains("app-only token acquisition failed", error.Message);
         Assert.DoesNotContain(Secret, error.ToString());

@@ -166,6 +166,13 @@ internal static class CliDiscovery
         foreach (var output in command.Outputs ?? [])
             json.WriteStringValue(output.Format);
         json.WriteEndArray();
+        if (command.Outputs is { Length: > 0 } outputs)
+        {
+            json.WriteStartObject("defaults");
+            json.WriteString("terminal", outputs[0].Format);
+            json.WriteString("redirected", CliResults.SelectFormat(outputs, null, null, redirected: true));
+            json.WriteEndObject();
+        }
         json.WriteEndObject();
     }
 
@@ -231,6 +238,11 @@ internal static class CliDiscovery
             WriteRequiredProperty(json, CliOption.Query.Name[2..]);
             json.WriteEndArray();
         }
+        if (command.Options.Contains(CliOption.IncludeMeta))
+        {
+            json.WritePropertyName("allOf");
+            json.WriteRawValue("""[{"if":{"required":["include-meta","format"]},"then":{"properties":{"format":{"const":"json"}}}}]""");
+        }
         json.WriteEndObject();
         json.WriteStartObject("output");
         json.WriteString("$schema", SchemaDraft);
@@ -240,6 +252,22 @@ internal static class CliDiscovery
             json.WritePropertyName(result.Format);
             json.WriteRawValue(result.Schema);
         }
+        var hasMeta = command.Options.Contains(CliOption.IncludeMeta);
+        if (hasMeta)
+        {
+            json.WriteStartObject("jsonEnvelope");
+            json.WriteString("type", "object");
+            json.WriteStartObject("properties");
+            json.WritePropertyName("data");
+            json.WriteRawValue("""{"$ref":"#/$defs/json"}""");
+            json.WritePropertyName("meta");
+            json.WriteRawValue(CliResults.MetaSchema);
+            json.WriteEndObject();
+            json.WritePropertyName("required");
+            json.WriteRawValue("""["data","meta"]""");
+            json.WriteBoolean("additionalProperties", false);
+            json.WriteEndObject();
+        }
         json.WriteEndObject();
         json.WriteStartArray("anyOf");
         foreach (var result in command.Outputs!)
@@ -248,6 +276,14 @@ internal static class CliDiscovery
             json.WriteString("$ref", $"#/$defs/{result.Format}");
             json.WriteEndObject();
         }
+        if (hasMeta)
+            json.WriteRawValue("""{"$ref":"#/$defs/jsonEnvelope"}""");
+        json.WriteEndArray();
+        json.WriteEndObject();
+        json.WriteStartObject("error");
+        json.WriteString("$schema", SchemaDraft);
+        json.WriteStartArray("allOf");
+        json.WriteRawValue(CliErrors.Schema);
         json.WriteEndArray();
         json.WriteEndObject();
         json.WriteEndObject();

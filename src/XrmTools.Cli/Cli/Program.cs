@@ -10,7 +10,9 @@ Console.CancelKeyPress += onCancel;
 try
 {
     using var composition = new CliComposition();
-    return await composition.CreateApplication().RunAsync(args, Console.Out, Console.Error, cancellation.Token);
+    var redirected = Console.IsOutputRedirected;
+    return await composition.CreateApplication().RunAsync(args, CliStandardOutput.Open(redirected),
+        Console.Error, cancellation.Token, redirected);
 }
 finally
 {

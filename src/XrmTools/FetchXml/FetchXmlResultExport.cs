@@ -73,7 +73,7 @@ internal sealed class FetchXmlResultExport(
         }
     }
 
-    private static async Task<long> VisitRowsAsync(FetchXmlRun run, Action<JObject> writeRow, IProgress<long>? progress,
+    internal static async Task<long> VisitRowsAsync(FetchXmlRun run, Action<JObject> writeRow, IProgress<long>? progress,
         CancellationToken token)
     {
         if (run.InitialWindow is { } window)
@@ -111,10 +111,10 @@ internal sealed class FetchXmlResultExport(
 
             var next = FetchXmlRun.DecodeCookie(result.Cookie);
             if (next is null && (cookie is null || result.More) && read >= FetchXmlRun.SimplePagingLimit)
-                throw new InvalidOperationException("Dataverse reached the 50,000-row simple paging limit without a paging cookie. Narrow the query or change its sort to support paging cookies.");
+                throw new FetchXmlPagingException("Dataverse reached the 50,000-row simple paging limit without a paging cookie. Narrow the query or change its sort to support paging cookies.");
             if (!result.More) return count;
             if (result.CountBeforeFiltering == 0 || next is not null && next == cookie)
-                throw new InvalidOperationException("Dataverse did not advance to the next page.");
+                throw new FetchXmlPagingException("Dataverse did not advance to the next page.");
             cookie = next;
         }
     }
@@ -204,7 +204,7 @@ internal sealed class FetchXmlResultExport(
         }
     }
 
-    private static void WriteCsvRow(TextWriter output, IEnumerable<string> values)
+    internal static void WriteCsvRow(TextWriter output, IEnumerable<string> values)
     {
         output.Write(string.Join(",", values.Select(value =>
             value.IndexOfAny(CsvSpecialCharacters) < 0 ? value : "\"" + value.Replace("\"", "\"\"") + "\"")));
@@ -230,7 +230,7 @@ internal sealed class FetchXmlResultExport(
         output.WriteLine();
     }
 
-    private static void WriteMarkdownRow(TextWriter output, IEnumerable<string> values)
+    internal static void WriteMarkdownRow(TextWriter output, IEnumerable<string> values)
     {
         output.Write("|");
         foreach (var value in values)

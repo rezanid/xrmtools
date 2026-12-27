@@ -149,7 +149,10 @@ public sealed class CommandTests
                 var output = schemas.RootElement.GetProperty("output");
                 Assert.Equal("https://json-schema.org/draft/2020-12/schema", output.GetProperty("$schema").GetString());
                 Assert.Equal(command.GetProperty("formats").EnumerateArray().Select(format => format.GetString()),
-                    output.GetProperty("$defs").EnumerateObject().Select(definition => definition.Name));
+                    output.GetProperty("$defs").EnumerateObject().Where(definition => definition.Name != "jsonEnvelope").Select(definition => definition.Name));
+                if (output.GetProperty("$defs").TryGetProperty("json", out _))
+                    Assert.Equal("#/$defs/json", output.GetProperty("$defs").GetProperty("jsonEnvelope")
+                        .GetProperty("properties").GetProperty("data").GetProperty("$ref").GetString());
                 foreach (var argument in command.GetProperty("arguments").EnumerateArray())
                 {
                     var argumentName = argument.GetProperty("name").GetString()!;
@@ -235,9 +238,9 @@ public sealed class CommandTests
         Assert.Equal(0, list.Code);
         Assert.Equal("dev\thttps://contoso.crm.dynamics.com/", list.Output.TrimEnd());
         Assert.Empty(list.Error);
-        Assert.Equal(2, duplicate.Code);
+        Assert.Equal(10, duplicate.Code);
         Assert.Contains("already exists", duplicate.Error);
-        Assert.Equal(2, missing.Code);
+        Assert.Equal(5, missing.Code);
         Assert.Contains("does not exist", missing.Error);
     }
 
@@ -293,9 +296,9 @@ public sealed class CommandTests
         var auth = new FakeAuthentication { Failure = new ConnectionException("Entra sign-in failed.") };
         var result = await RunAsync(Fakes.CreateApplication(store, () => auth, UnexpectedDataverse),
             "env login --env dev");
-        Assert.Equal(1, result.Code);
+        Assert.Equal(3, result.Code);
         Assert.Empty(result.Output);
-        Assert.Contains("Entra sign-in failed", result.Error);
+        Assert.Contains("Authentication failed", result.Error);
     }
 
     [Fact]
@@ -328,9 +331,10 @@ public sealed class CommandTests
         using var http = new HttpClient(new StubHttpHandler((_, _) => throw new InvalidOperationException("Unexpected HTTP call.")));
         var app = Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth));
         var result = await RunAsync(app, "env whoami --env dev --format json");
-        Assert.Equal(1, result.Code);
+        Assert.Equal(3, result.Code);
         Assert.Empty(result.Output);
-        Assert.Contains("xrmtools env login --env Dev", result.Error);
+        using var json = JsonDocument.Parse(result.Error);
+        Assert.Equal("auth.sign_in_required", json.RootElement.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal(0, auth.InteractiveCalls);
     }
 
@@ -358,7 +362,7 @@ public sealed class CommandTests
         var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
         var result = await RunAsync(app, "env add test --url https://test.crm.dynamics.com");
 
-        Assert.Equal(fail ? 1 : 0, result.Code);
+        Assert.Equal(fail ? 3 : 0, result.Code);
         Assert.Equal(1, auth.InteractiveCalls);
         Assert.NotNull(await store.FindAsync("test", token));
         Assert.Equal(fail ? "Dev" : "test", await store.GetCurrentNameAsync(token));
@@ -382,7 +386,7 @@ public sealed class CommandTests
         Assert.Equal(0, (await RunAsync(app, "env remove DEV")).Code);
         Assert.Empty((await RunAsync(app, "env list")).Output);
         Assert.Null(await store.GetCurrentNameAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(2, (await RunAsync(app, "env remove missing")).Code);
+        Assert.Equal(5, (await RunAsync(app, "env remove missing")).Code);
     }
 
     [Fact]
@@ -411,7 +415,7 @@ public sealed class CommandTests
         Assert.Null(await store.GetCurrentNameAsync(token));
         await store.SetCurrentAsync(Fakes.Profile, token);
         await store.RemoveAsync(Fakes.Profile, token);
-        await Assert.ThrowsAsync<ConnectionConfigurationException>(() => store.SetCurrentAsync(Fakes.Profile, token));
+        await Assert.ThrowsAnyAsync<ConnectionConfigurationException>(() => store.SetCurrentAsync(Fakes.Profile, token));
         Assert.Null(await store.GetCurrentNameAsync(token));
     }
 
@@ -473,7 +477,7 @@ public sealed class CommandTests
             _ => new DataverseClient(http, new FakeAuthentication()));
 
         var result = await RunAsync(app, "env whoami --env dev --format json");
-        Assert.Equal(1, result.Code);
+        Assert.Equal(3, result.Code);
         Assert.Empty(result.Output);
         Assert.Contains("Dataverse user", result.Error);
         Assert.DoesNotContain("env login", result.Error);
@@ -488,7 +492,7 @@ public sealed class CommandTests
     {
         using var output = new StringWriter();
         using var error = new StringWriter();
-        var code = await app.RunAsync(args, output, error, cancellationToken ?? TestContext.Current.CancellationToken);
+        var code = await app.RunAsync(args, output, error, cancellationToken ?? TestContext.Current.CancellationToken, redirected: false);
         return (code, output.ToString(), error.ToString());
     }
 

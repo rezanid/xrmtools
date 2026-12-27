@@ -16,6 +16,43 @@ internal static partial class CliParser
 
     internal enum Discovery { None, Help, JsonHelp, Schema, Version }
 
+    internal static bool WantsMachineErrors(string[] args, bool redirected, CliCommand? command)
+    {
+        string? requested = null;
+        string? destination = null;
+        var includeMeta = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var token = args[i];
+            if (token == "--")
+                break;
+            if (token == "--schema")
+                return true;
+            if (token == CliOption.IncludeMeta.Name)
+                includeMeta = true;
+            var name = OptionName(token);
+            var isFormat = CliOption.DiscoveryFormat.Matches(name);
+            var isDestination = CliOption.Output.Matches(name);
+            if (isFormat || isDestination)
+            {
+                var value = name.Length != token.Length ? token[(name.Length + 1)..] :
+                    i + 1 < args.Length && !LooksLikeOption(args[i + 1]) ? args[++i] : null;
+                if (isFormat)
+                    requested ??= value;
+                else
+                    destination ??= value;
+            }
+        }
+        if (requested is not null)
+            return requested is "json" or "ndjson";
+        if (destination is not null)
+            return Path.GetExtension(destination).Equals(".json", StringComparison.OrdinalIgnoreCase) ||
+                Path.GetExtension(destination).Equals(".ndjson", StringComparison.OrdinalIgnoreCase) ||
+                Path.GetExtension(destination).Equals(".jsonl", StringComparison.OrdinalIgnoreCase);
+        return (redirected || includeMeta) && (command?.Outputs is { } outputs
+            ? outputs.Any(output => output.Format == "json") : command is null);
+    }
+
     internal static Discovery ParseDiscovery(ReadOnlySpan<string> args, bool hasCommand)
     {
         if (args.IsEmpty)
@@ -93,7 +130,7 @@ internal static partial class CliParser
             }
 
             var option = ReadOption(command.Options, token, out var inline)
-                ?? throw new CliUsageException($"Unknown option '{OptionName(token).ToString()}'.");
+                ?? throw new CliUsageException("Unknown option.");
             var value = ReadValue(option, args, ref i, inline);
             if (option.Repeatable)
             {

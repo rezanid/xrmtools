@@ -52,7 +52,7 @@ public sealed class MsalAppTokenProvider(HttpClient http, Guid clientId, Guid? t
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            throw new ConnectionException("Entra app-only token acquisition failed. Check the tenant, app registration, credential, and connectivity.");
+            throw new AuthenticationFailureException("Entra app-only token acquisition failed. Check the tenant, app registration, credential, and connectivity.");
         }
     }
 

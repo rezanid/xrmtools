@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>xrmtools</AssemblyName>
     <Version>1.0.0</Version>
     <PackAsTool>true</PackAsTool>

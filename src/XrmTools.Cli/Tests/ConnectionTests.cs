@@ -39,7 +39,7 @@ public sealed class ConnectionTests
         var reopened = new FileEnvironmentProfileStore(Path.Combine(temp.Path, "first"));
         Assert.Equal(Fakes.Profile, await reopened.FindAsync("dEv", TestContext.Current.CancellationToken));
         Assert.Equal(Fakes.Profile, Assert.Single(await reopened.ListAsync(TestContext.Current.CancellationToken)));
-        await Assert.ThrowsAsync<ConnectionConfigurationException>(() =>
+        await Assert.ThrowsAnyAsync<ConnectionConfigurationException>(() =>
             reopened.AddAsync(new EnvironmentProfile("dev", new Uri("https://other.crm.dynamics.com")), TestContext.Current.CancellationToken));
         Assert.Equal(Fakes.Profile, await reopened.FindAsync("DEV", TestContext.Current.CancellationToken));
         Assert.Equal("other.crm.dynamics.com", Assert.Single(await other.ListAsync(TestContext.Current.CancellationToken)).OrganizationUrl.Host);
@@ -137,7 +137,7 @@ public sealed class ConnectionTests
         using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(
             new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") })));
         var client = new DataverseClient(http, new FakeAuthentication());
-        var error = await Assert.ThrowsAsync<ConnectionException>(() =>
+        var error = await Assert.ThrowsAnyAsync<ConnectionException>(() =>
             client.WhoAmIAsync(Fakes.Profile, TestContext.Current.CancellationToken));
         Assert.Contains(expectedMessage, error.Message);
         Assert.DoesNotContain("internal Dataverse detail", error.Message);
@@ -155,8 +155,9 @@ public sealed class ConnectionTests
     {
         using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(
             new HttpResponseMessage(status) { Content = new StringContent(body) })));
-        var error = await Assert.ThrowsAsync(errorType,
+        var error = await Assert.ThrowsAnyAsync<ConnectionException>(
             () => new DataverseClient(http, new FakeAuthentication()).WhoAmIAsync(Fakes.Profile, TestContext.Current.CancellationToken));
+        Assert.IsAssignableFrom(errorType, error);
         if (body.Length != 0)
             Assert.DoesNotContain(body, error.Message);
     }

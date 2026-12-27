@@ -199,7 +199,7 @@ internal sealed partial class DataverseMetadataSession(
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + query, UriKind.Relative));
         using var response = await SendAsync(request).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
-            throw new ConnectionException($"Dataverse could not load metadata for table '{logicalName}' (HTTP {(int)response.StatusCode}).");
+            throw new DataverseResponseException(response, $"Dataverse could not load metadata for table '{logicalName}' (HTTP {(int)response.StatusCode}).");
 
         await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
         TableMetadata metadata;
@@ -325,7 +325,7 @@ internal sealed partial class DataverseMetadataSession(
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(nextPath, UriKind.Relative));
             using var response = await SendAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new ConnectionException($"Dataverse could not load {description}" +
+                throw new DataverseResponseException(response, $"Dataverse could not load {description}" +
                     (table is null ? "" : $" for '{table}'") + $" (HTTP {(int)response.StatusCode}).");
 
             await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);

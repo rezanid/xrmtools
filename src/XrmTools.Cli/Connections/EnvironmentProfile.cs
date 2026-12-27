@@ -124,6 +124,8 @@ public sealed record AppSecretReference
 }
 
 public class ConnectionConfigurationException(string message) : Exception(message);
+internal sealed class ProfileNotFoundException(string message) : ConnectionConfigurationException(message);
+internal sealed class ProfileConflictException(string message) : ConnectionConfigurationException(message);
 public sealed class MissingAppCredentialException(AppSecretReference reference) : ConnectionConfigurationException(
     reference.Source == AppSecretSource.EnvironmentVariable
         ? $"Set {reference.Name} for this app-only authentication method."
@@ -132,6 +134,27 @@ public sealed class MissingAppCredentialException(AppSecretReference reference) 
     public AppSecretReference Reference { get; } = reference;
 }
 public class ConnectionException(string message) : Exception(message);
+internal class AuthenticationFailureException(string message) : ConnectionException(message);
+internal sealed class DataverseNetworkException(string message) : ConnectionException(message);
+internal sealed class DataverseResponseException(HttpResponseMessage response, string message, string? errorCode = null)
+    : ConnectionException(message)
+{
+    public System.Net.HttpStatusCode Status { get; } = response.StatusCode;
+    public string? ErrorCode { get; } = errorCode;
+    public Guid? CorrelationId { get; } = ReadCorrelationId(response);
+
+    private static Guid? ReadCorrelationId(HttpResponseMessage response)
+    {
+        foreach (var name in new[] { "x-ms-service-request-id", "REQ_ID", "x-ms-correlation-request-id" })
+        {
+            if (response.Headers.TryGetValues(name, out var values))
+                foreach (var value in values)
+                    if (Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty)
+                        return id;
+        }
+        return null;
+    }
+}
 public sealed class SignInCancelledException() : OperationCanceledException("Sign-in was cancelled.");
 public sealed class SignInRequiredException() : ConnectionException("Interactive sign-in is required.");
 public sealed class WamSignInException() : ConnectionException(

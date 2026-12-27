@@ -103,8 +103,9 @@ ORDER BY a.name, a.accountid
 ```sh
 xrmtools sql validate accounts.xsql --env dev
 xrmtools sql explain accounts.xsql --env dev --format json
-xrmtools sql translate accounts.xsql --to fetchxml --env dev
+xrmtools sql translate accounts.xsql --to fetchxml --env dev -f xml
 xrmtools sql run accounts.xsql --env dev
+xrmtools sql run accounts.xsql -e dev -o accounts.csv
 xrmtools sql validate -q "SELECT name FROM account"
 xrmtools sql lsp --stdio
 ```
@@ -117,14 +118,14 @@ See the [Writing Dataverse SQL Queries · XrmTools Wiki](https://github.com/reza
 
 To generate a plugin helper in Visual Studio, select a Dataverse environment and use the SQL results toolbar's **Enable SQL code generation** icon on an `.xsql` file in a C# project. It sets the file's **Custom Tool** to `XrmTools SQL Generator`; use the icon again to disable it and remove the generated file. An existing different Custom Tool is not replaced. You can also set and run the Custom Tool manually. For the opening example in `Accounts.xsql`, call `service.QueryAccounts()` from your plugin. The generated method uses the project's Dataverse SDK and accepts typed values at runtime for queries with parameters.
 
-Explain and translate read table metadata when needed and do not request business rows. `sql run` writes a JSON array with projected columns in query order. Missing values appear as `null`. If no profile is selected, validation checks syntax and reports that it could not check Dataverse metadata. SQL and FetchXML commands take exactly one query source: a file, `-` for stdin, or `--query` / `-q` for inline text.
+Explain and translate read table metadata when needed and do not request business rows. `sql run -f json` writes a JSON array with projected columns in query order. Missing values appear as `null`. Use `sql translate -f xml` for native FetchXML or `-f json` for the `fetchXml` property in an object. If no profile is selected, validation checks syntax and reports that it could not check Dataverse metadata. SQL and FetchXML commands take exactly one query source: a file, `-` for stdin, or `--query` / `-q` for inline text.
 
 | Command | Behavior |
 | --- | --- |
 | `xrmtools env add <name> --url <url> [--no-login] [--auth <mode> --credentials <prefix>]` | Save an HTTPS Dataverse environment. User profiles sign in and become current on success unless you use `--no-login`. App-only profiles may use an explicit secret reference. |
 | `xrmtools env test <name> --url <url> [--auth <mode> --credentials <prefix>]` | Test a draft profile and print its WhoAmI result as JSON. A user draft signs in with a temporary cache. App-only drafts accept the same secret references as `env add`. |
 | `xrmtools env rename <profile> <new-name>` | Rename a profile and update the current selection if it points to that profile. A user profile may need a new sign-in because its cache is keyed by name. |
-| `xrmtools env list` | List saved names and URLs. An asterisk marks the current environment. |
+| `xrmtools env list` | List saved names and URLs. The terminal table marks the current environment with `*`; JSON exposes `isCurrent`. |
 | `xrmtools env use <name>` | Select a saved profile for subsequent commands. |
 | `xrmtools env remove <name>` | Delete a local profile and clear the selection if it was current. Cached credentials remain in place. |
 | `xrmtools env login [--env <name>] [--method <method>]` | Sign in to the specified or current user profile. Methods are `browser`, `device-code`, and `wam`. Omit the option to use the system browser. |
@@ -145,7 +146,7 @@ Run `xrmtools --help` for grouped resources or add `--help` / `-h` to a resource
 
 ```text
 xrmtools fetchxml run <file> [--env <name>] [--param <name=value>]...
-    [--params-file <file.json>] [--format <json|csv|markdown>]
+    [--params-file <file.json>] [--format <table|json|ndjson|csv|markdown>]
     [--output <path>] [--expect-rows <count>]
 ```
 
@@ -179,15 +180,26 @@ and optionally check the exact number of returned rows.
 xrmtools fetchxml run invalid-records.fetch --env ci --expect-rows 0
 ```
 
-The command never prompts. Exit codes are `0` for success, `1` for an execution error, `2` for
-invalid input or configuration, `3` for a row-count mismatch, and `130` for cancellation.
+The command never prompts. A row-count mismatch exits `9`.
 `--expect-rows` counts the returned rows, including any query limit. A query with `top="1"`
 can check existence but cannot prove uniqueness.
 
-JSON is the default output. Results go to stdout and errors go to stderr. An execution error
-after streaming starts can leave partial stdout, so check the exit code before consuming it.
-With `--output`, the destination is replaced only after the query and any row-count
-assertion succeed.
+## Output and errors
+
+Commands default to human-readable output on a terminal and JSON when stdout is redirected.
+Use `--format` / `-f` to override the default. `--output` / `-o` writes to a file instead
+of stdout and infers the format from a supported extension (`.json`, `.ndjson`, `.jsonl`,
+`.csv`, `.md`, `.markdown`, `.xml`, `.fetchxml`, `.txt`). Specify `--format` when no supported
+format can be inferred. For JSON, `--include-meta` wraps the normal result in `data` and
+appends execution metadata in `meta`.
+
+Errors and sign-in instructions go to stderr. JSON and NDJSON modes write a structured error
+as the final stderr line. Always check the exit code: a streaming failure can leave partial
+stdout, and JSON may be incomplete. A file destination is replaced only after successful
+execution and any assertions. Exit codes are `0` success, `1` unexpected or local I/O failure,
+`2` invalid arguments or syntax, `3` authentication failure, `4` access denied, `5` not found,
+`6` validation failure, `7` remote failure, `8` network failure or timeout, `9` assertion failure,
+`10` conflict, and `130` cancellation.
 
 ## OData language server
 

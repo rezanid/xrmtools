@@ -10,3 +10,6 @@
 **/nuget.config
 /.vs
 /BenchmarkDotNet.Artifacts
+
+# Local build and verification outputs (tools/Verify-XrmTools.ps1, CI staging)
+/artifacts/

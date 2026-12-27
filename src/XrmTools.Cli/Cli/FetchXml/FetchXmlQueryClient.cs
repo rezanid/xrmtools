@@ -121,7 +121,8 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
                 var error = await JObject.LoadAsync(errorReader, token);
                 if (error["error"] is JObject detail && detail["code"] is JValue { Value: string code } &&
                     (code.Equals("0x8004E023", StringComparison.OrdinalIgnoreCase) || code == "8004E023"))
-                    throw new ConnectionException("Dataverse reached the 50,000-row aggregate input limit. Narrow the query with WHERE.");
+                    throw new DataverseResponseException(response,
+                        "Dataverse reached the 50,000-row aggregate input limit. Narrow the query with WHERE.", "0x8004E023");
             }
             catch (Exception exception) when (exception is JsonException or IOException) { }
         }
@@ -146,7 +147,7 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
         }
         catch (IOException)
         {
-            throw new ConnectionException($"The connection closed while reading Dataverse {description}.");
+            throw new DataverseNetworkException($"The connection closed while reading Dataverse {description}.");
         }
     }
 
@@ -155,6 +156,6 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new SignInRequiredException();
         if (!response.IsSuccessStatusCode)
-            throw new ConnectionException($"Dataverse could not retrieve {description} (HTTP {(int)response.StatusCode}).");
+            throw new DataverseResponseException(response, $"Dataverse could not retrieve {description} (HTTP {(int)response.StatusCode}).");
     }
 }
