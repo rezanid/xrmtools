@@ -91,7 +91,7 @@ internal static class SqlExplorerDrop
             request.Offset <= SqlTextPosition.NameEnd(request.Text, query.Alias ?? query.Table) ? query : null;
     }
 
-    internal static SqlDropChoice[] PlanRelationships(SqlDropRequest request, SqlSelect query, ExplorerTableMetadata metadata)
+    internal static SqlDropChoice[] PlanRelationships(SqlDropRequest request, SqlSelect query, DataverseTableMetadata metadata)
     {
         var parent = query.Table.Text;
         var linked = request.Table;
@@ -103,11 +103,11 @@ internal static class SqlExplorerDrop
             .OrderBy(choice => choice.Label, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    internal static IEnumerable<SqlRelationship> Relationships(string parent, ExplorerTableMetadata metadata)
+    internal static IEnumerable<SqlRelationship> Relationships(string parent, DataverseTableMetadata metadata)
     {
         foreach (var relation in metadata.Relations)
         {
-            if (relation.Kind == ExplorerRelationKind.ManyToMany || !IsIdentifier(relation.ReferencedEntity) ||
+            if (relation.Kind == DataverseRelationshipKind.ManyToMany || !IsIdentifier(relation.ReferencedEntity) ||
                 !IsIdentifier(relation.ReferencingEntity) || !IsIdentifier(relation.ReferencedAttribute) ||
                 !IsIdentifier(relation.ReferencingAttribute)) continue;
             if (Matches(relation.ReferencedEntity, parent))

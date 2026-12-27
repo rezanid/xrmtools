@@ -45,8 +45,16 @@ internal sealed class DataverseChoiceOptions
     internal static async Task<DataverseChoiceOptions> LoadAsync(BackendConnections connections, EnvironmentProfile profile,
         DataverseChoiceColumn column, string metadataType, CancellationToken token)
     {
-        var session = new DataverseMetadataSession(profile, connections, token);
-        return From(await session.GetChoiceOptionsAsync(column.Table, column.Column, metadataType));
+        var kind = metadataType switch
+        {
+            "PicklistAttributeMetadata" => DataverseChoiceKind.Picklist,
+            "StateAttributeMetadata" => DataverseChoiceKind.State,
+            "StatusAttributeMetadata" => DataverseChoiceKind.Status,
+            "MultiSelectPicklistAttributeMetadata" => DataverseChoiceKind.MultiSelectPicklist,
+            _ => throw new ConnectionConfigurationException("Expected a Dataverse choice metadata type.")
+        };
+        var session = connections.OpenMetadataSession(profile, token);
+        return From(await session.GetChoiceOptionsAsync(column.Table, column.Column, kind));
     }
 
     public static async Task<DataverseChoiceOptions> ReadAsync(Stream stream, CancellationToken token)

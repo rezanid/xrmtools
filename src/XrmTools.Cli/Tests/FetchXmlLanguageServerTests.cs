@@ -68,7 +68,7 @@ public sealed class FetchXmlLanguageServerTests
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var token = timeout.Token;
         var tableRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var table = new TaskCompletionSource<ExplorerTableMetadata>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var table = new TaskCompletionSource<DataverseTableMetadata>(TaskCreationOptions.RunContinuationsAsynchronously);
         var (clientStream, serverStream) = FullDuplexStream.CreatePair();
         using var clientTransport = clientStream;
         using var serverTransport = serverStream;

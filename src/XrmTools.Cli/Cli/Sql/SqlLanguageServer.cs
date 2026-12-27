@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using XrmTools.Connections;
 using XrmTools.Environments;
+using XrmTools.Runtime.Metadata;
 using XrmTools.Runtime.Sql;
 using XrmTools.Sql;
 using static XrmTools.Cli.FetchXml.FetchXmlLanguageServer;
@@ -17,12 +18,21 @@ using Range = XrmTools.Cli.FetchXml.FetchXmlLanguageServer.Range;
 
 internal sealed class SqlLanguageServer(JsonRpc rpc,
     ODataMetadataCache<ODataEnvironment, DataverseTableSuggestion[]> tables,
-    ODataMetadataCache<(ODataEnvironment Environment, string Table), ExplorerTableMetadata> details,
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), DataverseTableMetadata> details,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string Type), DataverseChoiceOptions>? choices,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, int?>>? stringLengths,
     Func<string, AuthenticationRevision>? revisions = null)
 {
+    internal static readonly DataverseTableProjection MetadataProjection = new(
+        DataverseTableFields.DisplayName | DataverseTableFields.TableType | DataverseTableFields.Description |
+        DataverseTableFields.PrimaryIdAttribute,
+        DataverseAttributeFields.LogicalName | DataverseAttributeFields.AttributeType | DataverseAttributeFields.AttributeTypeName |
+        DataverseAttributeFields.AttributeOf | DataverseAttributeFields.DisplayName | DataverseAttributeFields.Description |
+        DataverseAttributeFields.IsValidForRead,
+        manyToOneFields: DataverseRelationshipFields.SchemaName | DataverseRelationshipFields.Endpoints,
+        oneToManyFields: DataverseRelationshipFields.SchemaName | DataverseRelationshipFields.Endpoints);
+
     private static readonly (string Name, string Signature, string Operator)[] PredicateFunctions =
     [
         ("IS_TODAY", "IS_TODAY(date column)", "today"),
@@ -48,7 +58,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     private readonly Dictionary<string, Document> documents = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConditionalWeakTable<DataverseTableSuggestion[], SqlCompletionLabel[]> sortedTables = new();
-    private readonly ConditionalWeakTable<ExplorerTableMetadata, SqlCompletionLabel[]> sortedColumns = new();
+    private readonly ConditionalWeakTable<DataverseTableMetadata, SqlCompletionLabel[]> sortedColumns = new();
     private readonly EditorEnvironment selectedEnvironment = new(revisions);
     private bool identityRefresh;
     private ODataEnvironment? environment
@@ -71,7 +81,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
 
     internal static async Task RunAsync(Stream input, Stream output,
         Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>> loadTables,
-        Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>> loadDetails, CancellationToken token,
+        Func<ODataEnvironment, string, CancellationToken, Task<DataverseTableMetadata>> loadDetails, CancellationToken token,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null,
@@ -382,7 +392,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                 ? [.. aliasLabels!, .. columns.Where(column => !order.Aliases.Contains(column.Label, StringComparer.OrdinalIgnoreCase))]
                 : predicateStart == slot.Start ? [.. columns, .. PredicateNames] : columns;
 
-        async Task<ExplorerTableMetadata?> GetDetailsAsync(string table)
+        async Task<DataverseTableMetadata?> GetDetailsAsync(string table)
         {
             var key = (selected, table);
             var metadata = details.GetOrLoad(key);
@@ -503,7 +513,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         await Publish(uri, document.Version, []);
         if (document.Analysis.Query is not { } query || environment is not { } selected) return;
         var revision = environmentRevision;
-        var metadata = new ExplorerTableMetadata[query.Joins.Length + 1 + query.Existences.Count];
+        var metadata = new DataverseTableMetadata[query.Joins.Length + 1 + query.Existences.Count];
         List<Task>? pending = null;
         for (int i = 0; i <= query.Joins.Length; i++)
         {

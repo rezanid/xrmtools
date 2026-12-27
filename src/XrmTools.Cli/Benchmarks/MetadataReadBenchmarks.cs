@@ -22,6 +22,8 @@ public class MetadataReadBenchmarks
     private byte[] narrowSqlMetadata = null!;
     private int metadataRequests;
     private long metadataBytes;
+    private string revisionDirectory = null!;
+    private AuthenticationRevisionStore revisions = null!;
 
     [Params(10, 100, 500)]
     public int AttributeCount { get; set; }
@@ -92,8 +94,13 @@ public class MetadataReadBenchmarks
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) });
         });
         http = new HttpClient(handler);
-        connections = new BackendConnections(http, _ => new BackendAuthentication());
+        revisionDirectory = Path.Combine(Path.GetTempPath(), "xrmtools-bench-" + Guid.NewGuid().ToString("N"));
+        revisions = new AuthenticationRevisionStore(revisionDirectory);
+        connections = new BackendConnections(http, _ => new BackendAuthentication(), revisions);
         var columns = await ReadMetadataAsync();
+        if (metadataRequests != 1 || columns != (SqlPlanningProjection ? 1 : AttributeCount) ||
+            metadataBytes != (SqlPlanningProjection ? narrowSqlMetadata.Length : explorerMetadata.Length))
+            throw new InvalidOperationException("The projected metadata fixture must retain its payload and single-request shape.");
         Console.WriteLine($"Metadata read warm-up ({(SqlPlanningProjection ? "SQL" : "Explorer")}): " +
             $"requests={metadataRequests}, responseBytes={metadataBytes}, columns={columns}.");
         metadataRequests = 0;
@@ -103,15 +110,20 @@ public class MetadataReadBenchmarks
     [Benchmark]
     public async Task<int> ReadMetadataAsync()
     {
-        var session = new DataverseMetadataSession(Profile, connections, CancellationToken.None);
+        var session = connections.OpenMetadataSession(Profile, CancellationToken.None);
         var table = await session.GetTableAsync("account", SqlPlanningProjection
-            ? DataverseTableProjection.Sql(["column0001"], includeRelationships: false)
-            : DataverseTableProjection.Explorer(includeAttributeTypeName: false));
+            ? DataverseTableProjection.SelectedColumns(["column0001"])
+            : DataverseTableProjection.Full());
         return table.Columns.Length;
     }
 
     [GlobalCleanup]
-    public void CleanUp() => http.Dispose();
+    public void CleanUp()
+    {
+        http.Dispose();
+        revisions.Dispose();
+        Directory.Delete(revisionDirectory, recursive: true);
+    }
 
     private sealed class TailLatency : ManualConfig
     {

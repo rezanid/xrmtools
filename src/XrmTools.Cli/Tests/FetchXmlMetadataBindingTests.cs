@@ -287,11 +287,11 @@ public sealed class FetchXmlMetadataBindingTests
             {
                 Relations =
                 [
-                    new(ExplorerRelationKind.OneToMany, "account_parent_contact", "account", "accountid", "contact", "parentcustomerid", null),
-                    new(ExplorerRelationKind.ManyToOne, "account_primary_contact", "contact", "contactid", "account", "primarycontactid", null),
-                    new(ExplorerRelationKind.ManyToMany, "account_contact_junction", "account", null, "contact", null, "junction",
+                    new(DataverseRelationshipKind.OneToMany, "account_parent_contact", "account", "accountid", "contact", "parentcustomerid", null),
+                    new(DataverseRelationshipKind.ManyToOne, "account_primary_contact", "contact", "contactid", "account", "primarycontactid", null),
+                    new(DataverseRelationshipKind.ManyToMany, "account_contact_junction", "account", null, "contact", null, "junction",
                         Entity1IntersectAttribute: "accountref", Entity2IntersectAttribute: "contactref"),
-                    new(ExplorerRelationKind.ManyToOne, "account_parent", "account", "accountid", "account", "parentaccountid", null),
+                    new(DataverseRelationshipKind.ManyToOne, "account_parent", "account", "accountid", "account", "parentaccountid", null),
                 ]
             } : Metadata(name));
         var links = binding.RelationshipChoices("account", "contact")!.Select(choice => choice.Link).ToArray();
@@ -311,18 +311,18 @@ public sealed class FetchXmlMetadataBindingTests
         ["contact"] = new("contact")
     };
 
-    internal static ExplorerTableMetadata? Metadata(string name) => name switch
+    internal static DataverseTableMetadata? Metadata(string name) => name switch
     {
         "account" => new([Column("name", "StringType"), Column("createdon", "DateTimeType"),
             Column("primarycontactid", "LookupType"), Column("segment", "MultiSelectPicklistType"), Column("statuscode", "StatusType")],
-            [new(ExplorerRelationKind.ManyToOne, "account_primary_contact", "contact", "contactid", "account",
+            [new(DataverseRelationshipKind.ManyToOne, "account_primary_contact", "contact", "contactid", "account",
                 "primarycontactid", null)], [], DisplayName: "Account", TableType: "Standard", PrimaryIdAttribute: "accountid"),
         "contact" => new([Column("contactid", "UniqueidentifierType"), Column("fullname", "StringType")], [], [],
             DisplayName: "Contact", TableType: "Standard", PrimaryIdAttribute: "contactid"),
         _ => null
     };
 
-    private static ExplorerColumn Column(string name, string type) =>
+    private static DataverseColumnMetadata Column(string name, string type) =>
         new(name, null, name, "", type, null, null, null, null);
 
     private static async Task<string> CaptureEditorContentsAsync(bool useFetchXmlProjection)
@@ -341,7 +341,7 @@ public sealed class FetchXmlMetadataBindingTests
             : await ExplorerTableMetadataReader.ListTableSuggestionsAsync(
                 connections, Fakes.Profile, token, includeDisplayNames: true);
 
-        var details = new Dictionary<string, ExplorerTableMetadata>(StringComparer.Ordinal);
+        var details = new Dictionary<string, DataverseTableMetadata>(StringComparer.Ordinal);
         foreach (string table in new[] { "account", "contact", "tag" })
         {
             details.Add(table, useFetchXmlProjection

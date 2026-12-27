@@ -189,7 +189,7 @@ public sealed partial class ODataLanguageServerTests
                   "IsValidForUpdate": false
                 }
                 """u8.ToArray());
-            return await DataverseColumnDetails.ReadAsync(metadata, cancellationToken);
+            return await DataverseColumnDetailsReader.ReadAsync(metadata, cancellationToken);
         }, loadTables: (environment, _) => Task.FromResult<DataverseTableSuggestion[]>(
             [new("account", Type: "Standard", EntitySetName: environment.Name == "dev" ? "accounts" : "accounts_test")]));
         const string uri = "file:///test.odata";

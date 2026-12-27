@@ -128,7 +128,7 @@ internal static class SqlQueryService
     internal static SqlSelect ParseAndValidate(string source) => SqlPlanningService.ParseAndValidate(source);
 
     internal static async Task<SqlPreparedQuery> PrepareAsync(string source, SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata, CancellationToken token,
         IReadOnlyDictionary<string, string>? parameters = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
@@ -146,7 +146,7 @@ internal static class SqlQueryService
     }
 
     internal static async Task<SqlPreparedQuery> PrepareValidatedAsync(string source, SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata, CancellationToken token,
         IReadOnlyDictionary<string, string>? parameters = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
@@ -161,7 +161,7 @@ internal static class SqlQueryService
         ToPrepared(await SqlPlanningService.PrepareAsync(source, query, metadataSession, token, parameters));
 
     internal static Task<SqlCodeGenerationPlan> PrepareCodeAsync(string source, SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
@@ -177,7 +177,7 @@ internal static class SqlQueryService
     }
 
     internal static Task<SqlCodeGenerationPlan> PrepareCodeValidatedAsync(string source, SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null) =>
         SqlPlanningService.PrepareCodeAsync(source, query, loadMetadata, token, loadDateBehaviors, loadStringLengths);
@@ -186,7 +186,7 @@ internal static class SqlQueryService
         IDataverseMetadataSession metadataSession, CancellationToken token) =>
         SqlPlanningService.PrepareCodeAsync(source, query, metadataSession, token);
 
-    internal static Task ValidateAsync(SqlSelect query, ExplorerTableMetadata[] metadata,
+    internal static Task ValidateAsync(SqlSelect query, DataverseTableMetadata[] metadata,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors,
         CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
@@ -200,7 +200,7 @@ internal static class SqlQueryService
         return SqlPlanningService.ValidateAsync(query, metadataSession, token);
     }
 
-    internal static Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
+    internal static Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata,
         CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
@@ -208,7 +208,7 @@ internal static class SqlQueryService
         return ValidateValidatedAsync(query, loadMetadata, token, loadDateBehaviors, loadStringLengths);
     }
 
-    internal static Task ValidateValidatedAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
+    internal static Task ValidateValidatedAsync(SqlSelect query, Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata,
         CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null) =>
         SqlPlanningService.ValidateAsync(query, loadMetadata, token, loadDateBehaviors, loadStringLengths);

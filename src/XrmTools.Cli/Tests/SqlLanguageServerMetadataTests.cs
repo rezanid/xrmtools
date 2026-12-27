@@ -68,9 +68,9 @@ public sealed class SqlLanguageServerMetadataTests
             detailLoads.AddOrUpdate(environment.Name, 1, static (_, count) => count + 1);
             return Task.FromResult(table switch
             {
-                "account" => new ExplorerTableMetadata([new("name", null, "Name A", "", "String", null, null, null, null)],
+                "account" => new DataverseTableMetadata([new("name", null, "Name A", "", "String", null, null, null, null)],
                     [], [], "Account A", "Standard"),
-                "contact" => new ExplorerTableMetadata([new("fullname", null, "Full Name B", "", "String", null, null, null, null)],
+                "contact" => new DataverseTableMetadata([new("fullname", null, "Full Name B", "", "String", null, null, null, null)],
                     [], [], "Contact B", "Standard"),
                 _ => throw new InvalidOperationException($"Unexpected table '{table}'.")
             });
@@ -148,7 +148,7 @@ public sealed class SqlLanguageServerMetadataTests
 
         public static async Task<LspHarness> StartAsync(
             Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>> loadTables,
-            Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>> loadDetails,
+            Func<ODataEnvironment, string, CancellationToken, Task<DataverseTableMetadata>> loadDetails,
             CancellationToken token, Func<string, AuthenticationRevision>? revisions = null)
         {
             var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);

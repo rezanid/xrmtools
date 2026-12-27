@@ -11,7 +11,7 @@ namespace XrmTools.Cli.FetchXml;
 
 internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, SynchronizationContext dispatcher,
     ODataMetadataCache<ODataEnvironment, Dictionary<string, DataverseTableSuggestion>>? tables,
-    ODataMetadataCache<(ODataEnvironment Environment, string Table), ExplorerTableMetadata>? tableDetails,
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), DataverseTableMetadata>? tableDetails,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string MetadataType), DataverseChoiceOptions>? choices,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
     Func<string, AuthenticationRevision>? revisions = null)
@@ -35,7 +35,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
 
     internal static async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>>? loadTables = null,
-        Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>>? loadTable = null,
+        Func<ODataEnvironment, string, CancellationToken, Task<DataverseTableMetadata>>? loadTable = null,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, AuthenticationRevision>? revisions = null)

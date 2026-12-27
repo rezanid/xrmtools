@@ -2,14 +2,24 @@ using Microsoft.Language.Xml;
 using XrmTools.Environments;
 using XrmTools.FetchXml;
 using XrmTools.Runtime;
+using XrmTools.Runtime.Metadata;
 
 namespace XrmTools.Cli.FetchXml;
 
 internal sealed class FetchXmlMetadataBinding(
-    IReadOnlyDictionary<string, DataverseTableSuggestion>? tableNames, Func<string, ExplorerTableMetadata?> getTable, Action? requestCatalog = null,
+    IReadOnlyDictionary<string, DataverseTableSuggestion>? tableNames, Func<string, DataverseTableMetadata?> getTable, Action? requestCatalog = null,
     Func<DataverseChoiceColumn, string, DataverseChoiceOptions?>? getChoices = null,
     Func<string, string, string?>? getDateBehavior = null)
 {
+    internal static readonly DataverseTableProjection MetadataProjection = new(
+        DataverseTableFields.DisplayName | DataverseTableFields.TableType | DataverseTableFields.Description |
+        DataverseTableFields.PrimaryIdAttribute,
+        DataverseAttributeFields.LogicalName | DataverseAttributeFields.AttributeType | DataverseAttributeFields.AttributeTypeName |
+        DataverseAttributeFields.DisplayName | DataverseAttributeFields.Description,
+        manyToOneFields: DataverseRelationshipFields.SchemaName | DataverseRelationshipFields.Endpoints,
+        oneToManyFields: DataverseRelationshipFields.SchemaName | DataverseRelationshipFields.Endpoints,
+        manyToManyFields: DataverseManyToManyFields.SchemaName | DataverseManyToManyFields.Endpoints);
+
     internal readonly record struct Suggestion(string Name, string? Detail = null, bool Preferred = false, string? Symbol = null,
         string? Label = null, string? LinkAttributes = null);
 
@@ -42,10 +52,10 @@ internal sealed class FetchXmlMetadataBinding(
 
         return result.OrderBy(choice => choice.Label, StringComparer.OrdinalIgnoreCase).ToArray();
 
-        void Add(ExplorerRelation relation, string? from, string? to, string? parentIntersect, string? linkedIntersect)
+        void Add(DataverseRelationshipMetadata relation, string? from, string? to, string? parentIntersect, string? linkedIntersect)
         {
             FetchXmlRelationshipLink? link;
-            if (relation.Kind == ExplorerRelationKind.ManyToMany)
+            if (relation.Kind == DataverseRelationshipKind.ManyToMany)
             {
                 var child = MakeLink(linked, GetTable(linked)?.PrimaryIdAttribute, linkedIntersect);
                 link = child is null ? null : MakeLink(relation.IntersectEntityName, parentIntersect, table.PrimaryIdAttribute, child);
@@ -168,7 +178,7 @@ internal sealed class FetchXmlMetadataBinding(
         var choices = new Dictionary<string, List<(string From, string To, string? Schema)>>(StringComparer.Ordinal);
         foreach (var relation in GetTable(parent)?.Relations ?? [])
         {
-            if (relation.Kind == ExplorerRelationKind.ManyToMany) continue;
+            if (relation.Kind == DataverseRelationshipKind.ManyToMany) continue;
             if (relation.ReferencedEntity == parent)
                 Add(relation.ReferencingEntity, relation.ReferencingAttribute, relation.ReferencedAttribute, relation.SchemaName);
             if (relation.ReferencingEntity == parent)
@@ -288,10 +298,10 @@ internal sealed class FetchXmlMetadataBinding(
             .Select(column => new Suggestion(column.LogicalName!, column.DisplayName,
                 preferred?.Contains(column.LogicalName!) == true, DataverseEditorMetadata.ColumnSymbol(column.ColumnType))) ?? [];
 
-    private ExplorerColumn? FindColumn(string? table, string? name) =>
+    private DataverseColumnMetadata? FindColumn(string? table, string? name) =>
         name is null ? null : GetTable(table)?.Columns.FirstOrDefault(column => column.LogicalName == name);
 
-    private ExplorerTableMetadata? GetTable(string? name) =>
+    private DataverseTableMetadata? GetTable(string? name) =>
         name is not null && tableNames?.ContainsKey(name) != false ? getTable(name) : null;
 
     private HashSet<string> RelatedTables(string? parent)

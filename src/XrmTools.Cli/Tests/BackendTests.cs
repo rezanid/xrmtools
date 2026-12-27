@@ -944,7 +944,7 @@ public sealed class BackendTests
             Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name,
             OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri, Table = "account"
         }, null, download));
-        var metadata = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.ExplorerTableMetadata)!;
+        var metadata = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.DataverseTableMetadata)!;
 
         Assert.Equal(1, requests);
         Assert.Collection(metadata.Columns, column =>
@@ -969,7 +969,7 @@ public sealed class BackendTests
         Assert.Equal("ownerid", metadata.Relations[1].ReferencingAttribute);
         Assert.Equal("user_accounts", metadata.Relations[1].ReferencedNavigationProperty);
         Assert.Equal("owninguser", metadata.Relations[1].ReferencingNavigationProperty);
-        Assert.Equal(ExplorerRelationKind.ManyToMany, metadata.Relations[3].Kind);
+        Assert.Equal(DataverseRelationshipKind.ManyToMany, metadata.Relations[3].Kind);
         Assert.Equal("account_tag", metadata.Relations[3].IntersectEntityName);
         Assert.Equal("account_tags", metadata.Relations[3].ReferencedNavigationProperty);
         Assert.Equal("tag_accounts", metadata.Relations[3].ReferencingNavigationProperty);

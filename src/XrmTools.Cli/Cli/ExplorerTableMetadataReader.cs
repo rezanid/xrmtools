@@ -86,17 +86,17 @@ internal static class ExplorerTableMetadataReader
     internal static async Task<DataverseTableSuggestion[]> ListTableSuggestionsFromRuntimeAsync(
         BackendConnections connections, EnvironmentProfile profile, CancellationToken token, bool includeDisplayNames = true)
     {
-        var session = new DataverseMetadataSession(profile, connections, token);
+        var session = connections.OpenMetadataSession(profile, token);
         var tables = await session.GetTableCatalogAsync(includeDisplayNames);
         return tables.Select(table => new DataverseTableSuggestion(table.LogicalName, table.DisplayName, table.TableType,
             table.IsActivity, table.EntitySetName, table.DataProviderId)).ToArray();
     }
 
-    internal static async Task<ExplorerTableMetadata> ReadFetchXmlAsync(BackendConnections connections,
+    internal static async Task<DataverseTableMetadata> ReadFetchXmlAsync(BackendConnections connections,
         EnvironmentProfile profile, string table, CancellationToken token)
     {
-        var session = new DataverseMetadataSession(profile, connections, token);
-        return await session.GetTableAsync(table, DataverseTableProjection.FetchXml());
+        var session = connections.OpenMetadataSession(profile, token);
+        return await session.GetTableAsync(table, FetchXml.FetchXmlMetadataBinding.MetadataProjection);
     }
 
     public static async Task<ExplorerSolution[]> ListSolutionsAsync(BackendConnections connections, EnvironmentProfile profile,
@@ -142,26 +142,26 @@ internal static class ExplorerTableMetadataReader
         return results;
     }
 
-    public static async Task<ExplorerTableMetadata> ReadAsync(BackendConnections connections, EnvironmentProfile profile,
+    public static async Task<DataverseTableMetadata> ReadAsync(BackendConnections connections, EnvironmentProfile profile,
         string table, CancellationToken token, bool includeAttributeTypeName = false, bool sqlEditor = false)
     {
-        var session = new DataverseMetadataSession(profile, connections, token);
-        var projection = sqlEditor ? DataverseTableProjection.SqlEditor() :
-            DataverseTableProjection.Explorer(includeAttributeTypeName);
+        var session = connections.OpenMetadataSession(profile, token);
+        var projection = sqlEditor ? Sql.SqlLanguageServer.MetadataProjection :
+            DataverseTableProjection.Full(includeAttributeTypeName);
         return await session.GetTableAsync(table, projection);
     }
 
     internal static async Task<IReadOnlyDictionary<string, string?>> ReadDateBehaviorsAsync(
         BackendConnections connections, EnvironmentProfile profile, string table, CancellationToken token)
     {
-        var session = new DataverseMetadataSession(profile, connections, token);
+        var session = connections.OpenMetadataSession(profile, token);
         return await session.GetDateTimeBehaviorsAsync(table);
     }
 
     internal static async Task<IReadOnlyDictionary<string, int?>> ReadStringLengthsAsync(
         BackendConnections connections, EnvironmentProfile profile, string table, CancellationToken token)
     {
-        var session = new DataverseMetadataSession(profile, connections, token);
+        var session = connections.OpenMetadataSession(profile, token);
         return await session.GetStringMaxLengthsAsync(table);
     }
 

@@ -9,9 +9,12 @@ using XrmTools.Connections;
 using XrmTools.Environments;
 
 internal sealed partial class DataverseMetadataSession(
-    EnvironmentProfile profile, IDataverseRequestSender sender, CancellationToken lifetime) :
-    IDataverseMetadataSession, IDataverseODataMetadataSession
+    EnvironmentProfile profile, IDataverseRequestSender sender, CancellationToken lifetime,
+    AuthenticationRevision? revision = null) :
+    IDataverseMetadataSession
 {
+    private readonly long expectedRevision = CaptureRevision(revision);
+
     public async Task<DataverseODataSchema> GetODataSchemaAsync()
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + "$metadata", UriKind.Relative));
@@ -35,41 +38,36 @@ internal sealed partial class DataverseMetadataSession(
 
     public async Task<DataverseColumnDetails> GetColumnDetailsAsync(string table, string column)
     {
+        CheckRevision();
         ValidateLogicalName(table);
         ValidateLogicalName(column);
         string path = $"EntityDefinitions(LogicalName='{Escape(table)}')/Attributes(LogicalName='{Escape(column)}')" +
-            DataverseColumnDetails.Select;
+            DataverseColumnDetailsReader.Select;
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + path, UriKind.Relative));
         request.Headers.Accept.ParseAdd("application/json");
         using var response = await SendAsync(request).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
-        return await DataverseColumnDetails.ReadAsync(body, lifetime).ConfigureAwait(false);
+        var result = await DataverseColumnDetailsReader.ReadAsync(body, lifetime).ConfigureAwait(false);
+        CheckRevision();
+        return result;
     }
 
-    private const string TableFields = "LogicalName,DisplayName,TableType,Description,PrimaryIdAttribute,EntitySetName";
-    private const string ExplorerColumnFields =
-        "LogicalName,SchemaName,AttributeType,AttributeOf,DisplayName,Description,IsPrimaryId,IsPrimaryName,IsCustomAttribute,ModifiedOn";
-    private const string SqlColumnFields = "LogicalName,AttributeType,AttributeTypeName,AttributeOf,IsValidForRead";
-    private const string SqlEditorTableFields = "DisplayName,TableType,Description,PrimaryIdAttribute";
-    private const string SqlEditorColumnFields =
-        "LogicalName,AttributeType,AttributeTypeName,AttributeOf,DisplayName,Description,IsValidForRead";
-    private const string FetchXmlTableFields = "DisplayName,TableType,Description,PrimaryIdAttribute";
-    private const string FetchXmlColumnFields = "LogicalName,AttributeType,AttributeTypeName,DisplayName,Description";
-    private const string ExplorerRelationshipFields =
-        "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute,ReferencedEntityNavigationPropertyName,ReferencingEntityNavigationPropertyName";
-    private const string FetchXmlRelationshipFields =
-        "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
-    private const string FetchXmlManyToManyFields =
-        "SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1IntersectAttribute,Entity2IntersectAttribute";
-    private const string SqlRelationshipFields = "ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
-    private const string SqlEditorRelationshipFields =
-        "SchemaName,ReferencedEntity,ReferencedAttribute,ReferencingEntity,ReferencingAttribute";
-    private const string ExplorerManyToManyFields =
-        "SchemaName,Entity1LogicalName,Entity2LogicalName,IntersectEntityName,Entity1NavigationPropertyName,Entity2NavigationPropertyName,Entity1IntersectAttribute,Entity2IntersectAttribute";
-    private const string ExplorerKeyFields = "LogicalName,SchemaName,EntityLogicalName,KeyAttributes";
+    private static readonly string[] TableFieldNames =
+        ["LogicalName", "DisplayName", "TableType", "Description", "PrimaryIdAttribute", "EntitySetName"];
+    private static readonly string[] AttributeFieldNames =
+        ["LogicalName", "SchemaName", "AttributeType", "AttributeTypeName", "AttributeOf", "DisplayName",
+            "Description", "IsPrimaryId", "IsPrimaryName", "IsCustomAttribute", "ModifiedOn", "IsValidForRead"];
+    private static readonly string[] RelationshipFieldNames =
+        ["SchemaName", "ReferencedEntity", "ReferencedAttribute", "ReferencingEntity", "ReferencingAttribute",
+            "ReferencedEntityNavigationPropertyName", "ReferencingEntityNavigationPropertyName"];
+    private static readonly string[] ManyToManyFieldNames =
+        ["SchemaName", "Entity1LogicalName", "Entity2LogicalName", "IntersectEntityName",
+            "Entity1NavigationPropertyName", "Entity2NavigationPropertyName", "Entity1IntersectAttribute", "Entity2IntersectAttribute"];
+    private static readonly string[] KeyFieldNames =
+        ["LogicalName", "SchemaName", "EntityLogicalName", "KeyAttributes", "DisplayName"];
 
-    private ConcurrentDictionary<MetadataKey, Lazy<Task<ExplorerTableMetadata>>>? tables;
+    private ConcurrentDictionary<TableMetadataKey, Lazy<Task<DataverseTableMetadata>>>? tables;
     private ConcurrentDictionary<MetadataKey, Lazy<Task<IReadOnlyDictionary<string, string?>>>>? dateBehaviors;
     private ConcurrentDictionary<MetadataKey, Lazy<Task<IReadOnlyDictionary<string, int?>>>>? stringLengths;
     private ConcurrentDictionary<MetadataKey, Lazy<Task<IReadOnlyList<DataverseChoiceOption>>>>? choices;
@@ -79,26 +77,33 @@ internal sealed partial class DataverseMetadataSession(
 
     public async Task<DataverseTableCatalogItem[]> GetTableCatalogAsync(bool includeDisplayNames = true)
     {
+        CheckRevision();
         const string fields = "LogicalName,TableType,IsActivity,EntitySetName,DataProviderId";
         string select = includeDisplayNames ? fields + ",DisplayName" : fields;
         var tables = await ReadPagesAsync(DataverseWebApi.ApiRoot + "EntityDefinitions?$select=" + select,
             "table names", DataverseMetadataJson.Default.PageOfTableCatalog).ConfigureAwait(false);
-        return tables.Where(table => !string.IsNullOrWhiteSpace(table.LogicalName))
+        var result = tables.Where(table => !string.IsNullOrWhiteSpace(table.LogicalName))
             .Select(table => new DataverseTableCatalogItem(table.LogicalName!, LabelText(table.DisplayName),
                 table.TableType, table.IsActivity == true, table.EntitySetName, table.DataProviderId))
             .ToArray();
+        CheckRevision();
+        return result;
     }
 
-    public Task<ExplorerTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection)
+    public Task<DataverseTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection)
     {
+        if (lifetime.IsCancellationRequested) return Task.FromCanceled<DataverseTableMetadata>(lifetime);
+        CheckRevision();
         ValidateLogicalName(logicalName);
         ArgumentNullException.ThrowIfNull(projection);
-        return GetOrLoadAsync(GetCache(ref tables), new(logicalName, projection.CacheKey), () => ReadTableAsync(logicalName, projection));
+        return GetOrLoadAsync(GetTableCache(), new(logicalName, projection), () => ReadTableAsync(logicalName, projection));
     }
 
     public Task<IReadOnlyDictionary<string, string?>> GetDateTimeBehaviorsAsync(
         string logicalName, IReadOnlyCollection<string>? attributeNames = null)
     {
+        if (lifetime.IsCancellationRequested) return Task.FromCanceled<IReadOnlyDictionary<string, string?>>(lifetime);
+        CheckRevision();
         ValidateLogicalName(logicalName);
         var names = DataverseTableProjection.Normalize(attributeNames);
         if (names is { Length: 0 }) return Task.FromResult<IReadOnlyDictionary<string, string?>>(EmptyDateBehaviors);
@@ -109,6 +114,8 @@ internal sealed partial class DataverseMetadataSession(
     public Task<IReadOnlyDictionary<string, int?>> GetStringMaxLengthsAsync(
         string logicalName, IReadOnlyCollection<string>? attributeNames = null)
     {
+        if (lifetime.IsCancellationRequested) return Task.FromCanceled<IReadOnlyDictionary<string, int?>>(lifetime);
+        CheckRevision();
         ValidateLogicalName(logicalName);
         var names = DataverseTableProjection.Normalize(attributeNames);
         if (names is { Length: 0 }) return Task.FromResult<IReadOnlyDictionary<string, int?>>(EmptyStringLengths);
@@ -116,8 +123,20 @@ internal sealed partial class DataverseMetadataSession(
             () => ReadStringMaxLengthsAsync(logicalName, names));
     }
 
-    public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsAsync(string table, string column, string metadataType)
+    public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsAsync(string table, string column, DataverseChoiceKind kind) =>
+        GetChoiceOptionsCoreAsync(table, column, kind switch
+        {
+            DataverseChoiceKind.Picklist => "PicklistAttributeMetadata",
+            DataverseChoiceKind.State => "StateAttributeMetadata",
+            DataverseChoiceKind.Status => "StatusAttributeMetadata",
+            DataverseChoiceKind.MultiSelectPicklist => "MultiSelectPicklistAttributeMetadata",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        });
+
+    internal Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsCoreAsync(string table, string column, string metadataType)
     {
+        if (lifetime.IsCancellationRequested) return Task.FromCanceled<IReadOnlyList<DataverseChoiceOption>>(lifetime);
+        CheckRevision();
         ValidateLogicalName(table);
         ValidateLogicalName(column);
         if (metadataType.Length == 0 || !metadataType.All(character => char.IsAsciiLetterOrDigit(character) || character == '_'))
@@ -128,6 +147,7 @@ internal sealed partial class DataverseMetadataSession(
 
     public async Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsForColumnAsync(string table, string column)
     {
+        CheckRevision();
         ValidateLogicalName(table);
         ValidateLogicalName(column);
         string path = $"EntityDefinitions(LogicalName='{Escape(table)}')/Attributes(LogicalName='{Escape(column)}')?$select=AttributeType";
@@ -139,7 +159,9 @@ internal sealed partial class DataverseMetadataSession(
         using var document = await JsonDocument.ParseAsync(body, cancellationToken: lifetime).ConfigureAwait(false);
         string? attributeType = StringProperty(document.RootElement, "AttributeType");
         string? metadataType = DataverseChoiceMetadata.MetadataTypeForColumn(attributeType);
-        return metadataType is null ? [] : await GetChoiceOptionsAsync(table, column, metadataType).ConfigureAwait(false);
+        var result = metadataType is null ? [] : await GetChoiceOptionsCoreAsync(table, column, metadataType).ConfigureAwait(false);
+        CheckRevision();
+        return result;
     }
 
     internal static async Task<DataverseChoiceOption[]> ReadChoiceOptionsAsync(Stream stream, CancellationToken token)
@@ -171,47 +193,9 @@ internal sealed partial class DataverseMetadataSession(
         }
     }
 
-    private async Task<ExplorerTableMetadata> ReadTableAsync(string logicalName, DataverseTableProjection projection)
+    private async Task<DataverseTableMetadata> ReadTableAsync(string logicalName, DataverseTableProjection projection)
     {
-        var expansions = new List<string>(4);
-        if (projection.AttributeNames is null || projection.AttributeNames.Length != 0)
-        {
-            var fields = projection.IsSql ? SqlColumnFields : projection.IsSqlEditor ? SqlEditorColumnFields :
-                projection.IsFetchXml ? FetchXmlColumnFields : ExplorerColumnFields +
-                (projection.IncludeAttributeTypeName ? ",AttributeTypeName,IsValidForRead" : "");
-            var attributes = new StringBuilder("Attributes($select=").Append(fields);
-            if (projection.AttributeNames is { } names)
-                attributes.Append(";$filter=").Append(BuildAttributeFilter(names));
-            expansions.Add(attributes.Append(')').ToString());
-        }
-
-        if (projection.IncludeRelationships)
-        {
-            if (projection.IsSql || projection.IsSqlEditor)
-            {
-                var fields = projection.IsSqlEditor ? SqlEditorRelationshipFields : SqlRelationshipFields;
-                expansions.Add($"ManyToOneRelationships($select={fields})");
-                expansions.Add($"OneToManyRelationships($select={fields})");
-            }
-            else if (projection.IsFetchXml)
-            {
-                expansions.Add($"ManyToOneRelationships($select={FetchXmlRelationshipFields})");
-                expansions.Add($"OneToManyRelationships($select={FetchXmlRelationshipFields})");
-                expansions.Add($"ManyToManyRelationships($select={FetchXmlManyToManyFields})");
-            }
-            else
-            {
-                expansions.Add($"ManyToOneRelationships($select={ExplorerRelationshipFields})");
-                expansions.Add($"OneToManyRelationships($select={ExplorerRelationshipFields})");
-                expansions.Add($"ManyToManyRelationships($select={ExplorerManyToManyFields})");
-                expansions.Add($"Keys($select={ExplorerKeyFields})");
-            }
-        }
-
-        string select = projection.IsSql ? "PrimaryIdAttribute,EntitySetName" :
-            projection.IsSqlEditor ? SqlEditorTableFields : projection.IsFetchXml ? FetchXmlTableFields : TableFields;
-        string query = $"EntityDefinitions(LogicalName='{logicalName}')?$select={select}";
-        if (expansions.Count != 0) query += "&$expand=" + string.Join(',', expansions);
+        string query = $"EntityDefinitions(LogicalName='{logicalName}')" + projection.Query;
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + query, UriKind.Relative));
         using var response = await SendAsync(request).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
@@ -230,39 +214,75 @@ internal sealed partial class DataverseMetadataSession(
         }
         lifetime.ThrowIfCancellationRequested();
 
-        var columns = (metadata.Attributes ?? []).Select(column =>
+        var columns = (projection.AttributeFields == DataverseAttributeFields.None ? [] : metadata.Attributes ?? []).Select(column =>
         {
-            string name = column.LogicalName ?? "Column";
-            return new ExplorerColumn(column.LogicalName, column.SchemaName, DisplayName(column.DisplayName, name),
-                LabelText(column.Description), column.AttributeTypeName?.Value ?? column.AttributeType ?? "Unknown",
-                column.IsPrimaryId, column.IsPrimaryName, column.IsCustomAttribute, column.ModifiedOn, column.AttributeOf,
-                column.IsValidForRead);
+            bool Has(DataverseAttributeFields field) => (projection.AttributeFields & field) != 0;
+            string? name = Has(DataverseAttributeFields.LogicalName) ? column.LogicalName : null;
+            string? type = Has(DataverseAttributeFields.AttributeType) ? column.AttributeType : null;
+            string? typeName = Has(DataverseAttributeFields.AttributeTypeName) ? column.AttributeTypeName?.Value : null;
+            var label = Has(DataverseAttributeFields.DisplayName) ? column.DisplayName : null;
+            var description = Has(DataverseAttributeFields.Description) ? column.Description : null;
+            return new DataverseColumnMetadata(name, Has(DataverseAttributeFields.SchemaName) ? column.SchemaName : null,
+                DisplayName(label, name ?? "Column"), LabelText(description), typeName ?? type ?? "Unknown",
+                Has(DataverseAttributeFields.IsPrimaryId) ? column.IsPrimaryId : null,
+                Has(DataverseAttributeFields.IsPrimaryName) ? column.IsPrimaryName : null,
+                Has(DataverseAttributeFields.IsCustomAttribute) ? column.IsCustomAttribute : null,
+                Has(DataverseAttributeFields.ModifiedOn) ? column.ModifiedOn : null,
+                Has(DataverseAttributeFields.AttributeOf) ? column.AttributeOf : null,
+                Has(DataverseAttributeFields.IsValidForRead) ? column.IsValidForRead : null,
+                type, typeName, LabelValue(label), LabelValue(description));
         }).OrderBy(column => column.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
 
-        var relations = (metadata.ManyToOneRelationships ?? [])
-            .Select(relation => ToRelation(relation, ExplorerRelationKind.ManyToOne))
-            .Concat((metadata.OneToManyRelationships ?? []).Select(relation => ToRelation(relation, ExplorerRelationKind.OneToMany)));
-        ExplorerRelation[] relationArray;
-        if (projection.IsSql || projection.IsSqlEditor)
-            relationArray = projection.IncludeRelationships
-                ? relations.ToArray()
-                : [];
-        else
-            relationArray = relations
-                .Concat((metadata.ManyToManyRelationships ?? []).Select(relation => new ExplorerRelation(
-                    ExplorerRelationKind.ManyToMany, relation.SchemaName, relation.Entity1LogicalName, null,
-                    relation.Entity2LogicalName, null, relation.IntersectEntityName, relation.Entity1NavigationPropertyName,
-                    relation.Entity2NavigationPropertyName, relation.Entity1IntersectAttribute, relation.Entity2IntersectAttribute)))
-                .OrderBy(relation => relation.Kind)
-                .ThenBy(relation => relation.SchemaName ?? "", StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-        var keys = projection.IsSql || projection.IsSqlEditor || projection.IsFetchXml ? [] : (metadata.Keys ?? [])
+        var relationArray = ReadRelations(metadata, projection);
+        var keys = projection.KeyFields == DataverseKeyFields.None ? [] : (metadata.Keys ?? [])
             .OrderBy(key => key.LogicalName ?? "", StringComparer.OrdinalIgnoreCase)
-            .Select(key => new ExplorerKey(key.LogicalName, key.SchemaName,
-                key.DisplayName?.UserLocalizedLabel?.Label ?? key.LogicalName ?? "Key", key.KeyAttributes)).ToArray();
-        return new(columns, relationArray, keys, DisplayName(metadata.DisplayName, logicalName), metadata.TableType,
-            LabelText(metadata.Description), metadata.PrimaryIdAttribute, metadata.EntitySetName);
+            .Select(key =>
+            {
+                bool Has(DataverseKeyFields field) => (projection.KeyFields & field) != 0;
+                string? name = Has(DataverseKeyFields.LogicalName) ? key.LogicalName : null;
+                var label = Has(DataverseKeyFields.DisplayName) ? key.DisplayName : null;
+                return new DataverseKeyMetadata(name, Has(DataverseKeyFields.SchemaName) ? key.SchemaName : null,
+                    DisplayName(label, name ?? "Key"), Has(DataverseKeyFields.KeyAttributes) ? key.KeyAttributes : null,
+                    Has(DataverseKeyFields.EntityLogicalName) ? key.EntityLogicalName : null, LabelValue(label));
+            }).ToArray();
+        bool HasTable(DataverseTableFields field) => (projection.TableFields & field) != 0;
+        var tableLabel = HasTable(DataverseTableFields.DisplayName) ? metadata.DisplayName : null;
+        var tableDescription = HasTable(DataverseTableFields.Description) ? metadata.Description : null;
+        return new(columns, relationArray, keys, DisplayName(tableLabel, logicalName),
+            HasTable(DataverseTableFields.TableType) ? metadata.TableType : null,
+            LabelText(tableDescription), HasTable(DataverseTableFields.PrimaryIdAttribute) ? metadata.PrimaryIdAttribute : null,
+            HasTable(DataverseTableFields.EntitySetName) ? metadata.EntitySetName : null,
+            HasTable(DataverseTableFields.LogicalName) ? metadata.LogicalName : null, LabelValue(tableLabel), LabelValue(tableDescription));
+    }
+
+    private static DataverseRelationshipMetadata[] ReadRelations(TableMetadata metadata, DataverseTableProjection projection)
+    {
+        var manyToOne = projection.ManyToOneFields == DataverseRelationshipFields.None ? [] : metadata.ManyToOneRelationships ?? [];
+        var oneToMany = projection.OneToManyFields == DataverseRelationshipFields.None ? [] : metadata.OneToManyRelationships ?? [];
+        var manyToMany = projection.ManyToManyFields == DataverseManyToManyFields.None ? [] : metadata.ManyToManyRelationships ?? [];
+        int count = manyToOne.Length + oneToMany.Length + manyToMany.Length;
+        if (count == 0) return [];
+        var result = new DataverseRelationshipMetadata[count];
+        int index = 0;
+        foreach (var relation in manyToOne)
+            result[index++] = ToRelation(relation, DataverseRelationshipKind.ManyToOne, projection.ManyToOneFields);
+        foreach (var relation in oneToMany)
+            result[index++] = ToRelation(relation, DataverseRelationshipKind.OneToMany, projection.OneToManyFields);
+        foreach (var relation in manyToMany)
+        {
+            bool Has(DataverseManyToManyFields field) => (projection.ManyToManyFields & field) != 0;
+            result[index++] = new(DataverseRelationshipKind.ManyToMany,
+                Has(DataverseManyToManyFields.SchemaName) ? relation.SchemaName : null,
+                Has(DataverseManyToManyFields.Entity1LogicalName) ? relation.Entity1LogicalName : null, null,
+                Has(DataverseManyToManyFields.Entity2LogicalName) ? relation.Entity2LogicalName : null, null,
+                Has(DataverseManyToManyFields.IntersectEntityName) ? relation.IntersectEntityName : null,
+                Has(DataverseManyToManyFields.Entity1NavigationPropertyName) ? relation.Entity1NavigationPropertyName : null,
+                Has(DataverseManyToManyFields.Entity2NavigationPropertyName) ? relation.Entity2NavigationPropertyName : null,
+                Has(DataverseManyToManyFields.Entity1IntersectAttribute) ? relation.Entity1IntersectAttribute : null,
+                Has(DataverseManyToManyFields.Entity2IntersectAttribute) ? relation.Entity2IntersectAttribute : null);
+        }
+        return count == 1 ? result : result.OrderBy(relation => relation.Kind)
+            .ThenBy(relation => relation.SchemaName ?? "", StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private async Task<IReadOnlyDictionary<string, string?>> ReadDateTimeBehaviorsAsync(string table, string[]? names)
@@ -346,8 +366,20 @@ internal sealed partial class DataverseMetadataSession(
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
     {
+        CheckRevision();
         var expectedPrincipal = await GetPrincipalAsync().ConfigureAwait(false);
-        return await sender.SendAsync(profile, request, lifetime, expectedPrincipal, readyToSend: null).ConfigureAwait(false);
+        CheckRevision();
+        var response = await sender.SendAsync(profile, request, lifetime, expectedPrincipal,
+            revision is null ? null : CheckBeforeSendAsync).ConfigureAwait(false);
+        try { CheckRevision(); }
+        catch { response.Dispose(); throw; }
+        return response;
+    }
+
+    private Task CheckBeforeSendAsync()
+    {
+        CheckRevision();
+        return Task.CompletedTask;
     }
 
     private async Task<string?> GetPrincipalAsync()
@@ -359,6 +391,9 @@ internal sealed partial class DataverseMetadataSession(
             if (principalResolved == 0)
             {
                 var lease = await sender.GetTokenLeaseAsync(profile, lifetime).ConfigureAwait(false);
+                CheckRevision();
+                if (revision is not null && string.IsNullOrEmpty(lease.Principal))
+                    throw new ConnectionException("The authenticated identity could not be determined.");
                 principal = lease.Principal;
                 Volatile.Write(ref principalResolved, 1);
             }
@@ -388,10 +423,15 @@ internal sealed partial class DataverseMetadataSession(
             return Task.FromException<T>(exception);
         }
 
-        return task.IsCompletedSuccessfully ? task : AwaitAndRemoveFailedAsync(cache, key, lazy, task);
+        if (task.IsCompletedSuccessfully)
+        {
+            CheckRevision();
+            return task;
+        }
+        return AwaitAndRemoveFailedAsync(cache, key, lazy, task);
     }
 
-    private static async Task<T> AwaitAndRemoveFailedAsync<TKey, T>(
+    private async Task<T> AwaitAndRemoveFailedAsync<TKey, T>(
         ConcurrentDictionary<TKey, Lazy<Task<T>>> cache,
         TKey key,
         Lazy<Task<T>> lazy,
@@ -400,13 +440,32 @@ internal sealed partial class DataverseMetadataSession(
     {
         try
         {
-            return await task.ConfigureAwait(false);
+            var result = await task.ConfigureAwait(false);
+            CheckRevision();
+            return result;
         }
         catch
         {
             ((ICollection<KeyValuePair<TKey, Lazy<Task<T>>>>)cache).Remove(new(key, lazy));
             throw;
         }
+    }
+
+    private static long CaptureRevision(AuthenticationRevision? revision)
+    {
+        long value = revision?.Value ?? 0;
+        if (revision is not null && !AuthenticationRevision.IsStable(value) && revision.TryRecover())
+            value = revision.Value;
+        if (!AuthenticationRevision.IsStable(value))
+            throw new ConnectionException("The environment authentication changed. Retry the request.");
+        return value;
+    }
+
+    private void CheckRevision()
+    {
+        lifetime.ThrowIfCancellationRequested();
+        if (revision is not null && revision.Value != expectedRevision)
+            throw new ConnectionException("The environment authentication changed. Retry the request.");
     }
 
     private static ConcurrentDictionary<MetadataKey, Lazy<Task<T>>> GetCache<T>(
@@ -418,7 +477,61 @@ internal sealed partial class DataverseMetadataSession(
         return Interlocked.CompareExchange(ref cache, created, null) ?? created;
     }
 
-    private static string BuildAttributeFilter(string[] names)
+    private ConcurrentDictionary<TableMetadataKey, Lazy<Task<DataverseTableMetadata>>> GetTableCache()
+    {
+        var existing = Volatile.Read(ref tables);
+        if (existing is not null) return existing;
+        var created = new ConcurrentDictionary<TableMetadataKey, Lazy<Task<DataverseTableMetadata>>>(TableMetadataKeyComparer.Instance);
+        return Interlocked.CompareExchange(ref tables, created, null) ?? created;
+    }
+
+    internal static string BuildTableQuery(DataverseTableProjection projection)
+    {
+        var query = new StringBuilder(256).Append("?$select=");
+        if (projection.TableFields == DataverseTableFields.None)
+            query.Append("MetadataId"); // An explicit minimal selection avoids Dataverse's default full metadata response.
+        else
+            AppendFields(query, (int)projection.TableFields, TableFieldNames);
+        bool expanded = false;
+        AppendExpansion("Attributes", (int)projection.AttributeFields, AttributeFieldNames, projection.AttributeNames);
+        AppendExpansion("ManyToOneRelationships", (int)projection.ManyToOneFields, RelationshipFieldNames);
+        AppendExpansion("OneToManyRelationships", (int)projection.OneToManyFields, RelationshipFieldNames);
+        AppendExpansion("ManyToManyRelationships", (int)projection.ManyToManyFields, ManyToManyFieldNames);
+        AppendExpansion("Keys", (int)projection.KeyFields, KeyFieldNames);
+        return query.ToString();
+
+        void AppendExpansion(string name, int fields, string[] fieldNames, IReadOnlyList<string>? attributes = null)
+        {
+            if (fields == 0) return;
+            query.Append(expanded ? "," : "&$expand=").Append(name).Append("($select=");
+            expanded = true;
+            AppendFields(query, fields, fieldNames);
+            if (attributes is not null)
+            {
+                query.Append(";$filter=");
+                for (int index = 0; index < attributes.Count; index++)
+                {
+                    if (index != 0) query.Append(" or ");
+                    query.Append("LogicalName eq '").Append(attributes[index]).Append('\'');
+                }
+            }
+            query.Append(')');
+        }
+    }
+
+    private static void AppendFields(StringBuilder query, int fields, string[] names)
+    {
+        bool first = true;
+        for (int index = 0; index < names.Length; index++)
+        {
+            if ((fields & (1 << index)) == 0) continue;
+            if (!first) query.Append(',');
+            query.Append(names[index]);
+            first = false;
+        }
+    }
+
+    private static string BuildAttributeFilter(IReadOnlyList<string> names)
     {
         var filter = new StringBuilder();
         foreach (var name in names)
@@ -438,19 +551,32 @@ internal sealed partial class DataverseMetadataSession(
     private static string LabelText(Label? label) => label?.UserLocalizedLabel?.Label ??
         label?.LocalizedLabels?.FirstOrDefault(localized => !string.IsNullOrWhiteSpace(localized.Label))?.Label ?? "";
 
+    private static string? LabelValue(Label? label) => label?.UserLocalizedLabel?.Label ??
+        label?.LocalizedLabels?.FirstOrDefault(localized => !string.IsNullOrWhiteSpace(localized.Label))?.Label ??
+        label?.LocalizedLabels?.FirstOrDefault()?.Label;
+
     private static string DisplayName(Label? label, string fallback)
     {
         var display = LabelText(label);
         return string.IsNullOrWhiteSpace(display) ? fallback : display;
     }
 
-    private static ExplorerRelation ToRelation(Relationship relation, ExplorerRelationKind kind) =>
-        new(kind, relation.SchemaName, relation.ReferencedEntity, relation.ReferencedAttribute,
-            relation.ReferencingEntity, relation.ReferencingAttribute, null,
-            relation.ReferencedEntityNavigationPropertyName, relation.ReferencingEntityNavigationPropertyName);
+    private static DataverseRelationshipMetadata ToRelation(Relationship relation, DataverseRelationshipKind kind,
+        DataverseRelationshipFields fields)
+    {
+        bool Has(DataverseRelationshipFields field) => (fields & field) != 0;
+        return new(kind, Has(DataverseRelationshipFields.SchemaName) ? relation.SchemaName : null,
+            Has(DataverseRelationshipFields.ReferencedEntity) ? relation.ReferencedEntity : null,
+            Has(DataverseRelationshipFields.ReferencedAttribute) ? relation.ReferencedAttribute : null,
+            Has(DataverseRelationshipFields.ReferencingEntity) ? relation.ReferencingEntity : null,
+            Has(DataverseRelationshipFields.ReferencingAttribute) ? relation.ReferencingAttribute : null, null,
+            Has(DataverseRelationshipFields.ReferencedEntityNavigationPropertyName) ? relation.ReferencedEntityNavigationPropertyName : null,
+            Has(DataverseRelationshipFields.ReferencingEntityNavigationPropertyName) ? relation.ReferencingEntityNavigationPropertyName : null);
+    }
 
     private static void ValidateLogicalName(string logicalName)
     {
+        ArgumentNullException.ThrowIfNull(logicalName);
         if (logicalName.Length == 0 || logicalName.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '_'))
             throw new ConnectionConfigurationException("Expected a Dataverse logical name.");
     }
@@ -467,6 +593,15 @@ internal sealed partial class DataverseMetadataSession(
         new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
 
     private readonly record struct MetadataKey(string Table, string Projection);
+    private readonly record struct TableMetadataKey(string Table, DataverseTableProjection Projection);
+    private sealed class TableMetadataKeyComparer : IEqualityComparer<TableMetadataKey>
+    {
+        public static TableMetadataKeyComparer Instance { get; } = new();
+        public bool Equals(TableMetadataKey left, TableMetadataKey right) =>
+            StringComparer.OrdinalIgnoreCase.Equals(left.Table, right.Table) && left.Projection.Equals(right.Projection);
+        public int GetHashCode(TableMetadataKey key) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(key.Table), key.Projection.GetHashCode());
+    }
     private sealed class MetadataKeyComparer : IEqualityComparer<MetadataKey>
     {
         public static MetadataKeyComparer Instance { get; } = new();
@@ -480,7 +615,7 @@ internal sealed partial class DataverseMetadataSession(
 
     private sealed record TableMetadata(Column[]? Attributes, Relationship[]? ManyToOneRelationships,
         Relationship[]? OneToManyRelationships, ManyToManyRelationship[]? ManyToManyRelationships, Key[]? Keys,
-        Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute, string? EntitySetName);
+        Label? DisplayName, string? TableType, Label? Description, string? PrimaryIdAttribute, string? EntitySetName, string? LogicalName);
     private sealed record TableCatalogEntry(string? LogicalName, Label? DisplayName, string? TableType,
         bool? IsActivity, string? EntitySetName, Guid? DataProviderId);
     private sealed record Page<T>(T[]? Value, [property: JsonPropertyName("@odata.nextLink")] string? NextLink);
@@ -498,7 +633,7 @@ internal sealed partial class DataverseMetadataSession(
     private sealed record ManyToManyRelationship(string? SchemaName, string? Entity1LogicalName, string? Entity2LogicalName,
         string? IntersectEntityName, string? Entity1NavigationPropertyName, string? Entity2NavigationPropertyName,
         string? Entity1IntersectAttribute, string? Entity2IntersectAttribute);
-    private sealed record Key(string? LogicalName, string? SchemaName, Label? DisplayName, string[]? KeyAttributes);
+    private sealed record Key(string? LogicalName, string? SchemaName, Label? DisplayName, string[]? KeyAttributes, string? EntityLogicalName);
 
     [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
     [JsonSerializable(typeof(TableMetadata))]

@@ -78,7 +78,7 @@ public class FetchXmlLanguageMetadataBenchmarks
                     connections, Profile(environment), token, includeDisplayNames: false)
                 : (environment, token) => ExplorerTableMetadataReader.ListTableSuggestionsAsync(
                     connections, Profile(environment), token, includeDisplayNames: false);
-        Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>> loadTable =
+        Func<ODataEnvironment, string, CancellationToken, Task<DataverseTableMetadata>> loadTable =
             ProjectionMode == "FetchXml"
                 ? (environment, table, token) => ExplorerTableMetadataReader.ReadFetchXmlAsync(
                     connections, Profile(environment), table, token)

@@ -238,7 +238,7 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 {
                     var query = SqlQueryService.ParseAndValidate(sql);
                     var sqlProfile = await FindAsync(request, token);
-                    var metadataSession = new DataverseMetadataSession(sqlProfile, connections, token);
+                    var metadataSession = connections.OpenMetadataSession(sqlProfile, token);
                     if (request.SqlCodeGeneration)
                         return result with { SqlCodePlan = await SqlQueryService.PrepareCodeValidatedAsync(sql, query, metadataSession, token) };
                     var plan = await SqlQueryService.PrepareValidatedAsync(sql, query, metadataSession, token, request.SqlParameters);
@@ -255,7 +255,7 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                             if (!labels.TryGetValue(key, out var options))
                             {
                                 var metadataOptions = await metadataSession.GetChoiceOptionsAsync(
-                                    key.Table, key.Column, "MultiSelectPicklistAttributeMetadata");
+                                    key.Table, key.Column, DataverseChoiceKind.MultiSelectPicklist);
                                 options = new(metadataOptions.Count, StringComparer.Ordinal);
                                 foreach (var option in metadataOptions)
                                     options.TryAdd(option.Value.ToString(CultureInfo.InvariantCulture), option.Label);
@@ -318,7 +318,7 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 return result;
             case "explorer.tableMetadata":
                 var metadataProfile = await FindAsync(request, token);
-                await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableMetadata,
+                await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.DataverseTableMetadata,
                     ct => ExplorerTableMetadataReader.ReadAsync(connections, metadataProfile, Required(request.Table), ct), emit, token);
                 return result;
             case "explorer.tableChildren":

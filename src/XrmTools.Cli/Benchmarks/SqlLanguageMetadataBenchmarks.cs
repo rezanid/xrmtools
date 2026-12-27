@@ -20,7 +20,7 @@ public class SqlLanguageMetadataBenchmarks
     private const string TableCompletionText = "SELECT name FROM ";
     private const string ValidQuery = "SELECT name FROM account WHERE name = 'value'";
     private static readonly byte[] Catalog = CreateCatalog();
-    private static readonly byte[] ExplorerTableMetadata = CreateTableMetadata(sqlEditor: false);
+    private static readonly byte[] DataverseTableMetadata = CreateTableMetadata(sqlEditor: false);
     private static readonly byte[] SqlTableMetadata = CreateTableMetadata(sqlEditor: true);
     private static readonly byte[] DateMetadata =
         """{"value":[{"LogicalName":"createdon","DateTimeBehavior":{"Value":"UserLocal"}}]}"""u8.ToArray();
@@ -96,7 +96,7 @@ public class SqlLanguageMetadataBenchmarks
         await ChangeAsync(ValidQuery);
         _ = await CompleteColumnsAsync();
         Console.WriteLine($"SQL LSP synthetic metadata bytes: catalog={Catalog.Length}, " +
-            $"Explorer={ExplorerTableMetadata.Length}, SQL projection={SqlTableMetadata.Length}");
+            $"Explorer={DataverseTableMetadata.Length}, SQL projection={SqlTableMetadata.Length}");
         handler.Reset();
     }
 
@@ -362,7 +362,7 @@ public class SqlLanguageMetadataBenchmarks
                 : path.Contains("StringAttributeMetadata", StringComparison.Ordinal)
                     ? StringMetadata
                     : path.Contains("EntityDefinitions(LogicalName=", StringComparison.Ordinal)
-                        ? path.Contains("ManyToManyRelationships", StringComparison.Ordinal) ? ExplorerTableMetadata : SqlTableMetadata
+                        ? path.Contains("ManyToManyRelationships", StringComparison.Ordinal) ? DataverseTableMetadata : SqlTableMetadata
                         : Catalog;
             Interlocked.Add(ref responseBytes, content.Length);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

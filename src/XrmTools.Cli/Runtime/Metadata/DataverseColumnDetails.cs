@@ -2,8 +2,10 @@ namespace XrmTools.Runtime.Metadata;
 
 using System.Text.Json;
 
-internal sealed record DataverseColumnDetails(string? DisplayName, string? Description, string? SchemaName = null,
-    string? AttributeType = null, string? RequiredLevel = null, bool? ValidForCreate = null, bool? ValidForUpdate = null)
+public sealed record DataverseColumnDetails(string? DisplayName, string? Description, string? SchemaName = null,
+    string? AttributeType = null, string? RequiredLevel = null, bool? ValidForCreate = null, bool? ValidForUpdate = null);
+
+internal static class DataverseColumnDetailsReader
 {
     public const string Select = "?$select=DisplayName,Description,SchemaName,AttributeType,RequiredLevel,IsValidForCreate,IsValidForUpdate";
 

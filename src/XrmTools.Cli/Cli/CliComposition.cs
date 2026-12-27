@@ -125,17 +125,20 @@ internal sealed class CliComposition : IDisposable
             async (environment, token) => await (await CreateMetadataSessionAsync(environment, token))
                 .GetAlternateKeysAsync(),
             LoadChoiceOptionsAsync,
-            async (environment, column, token) => await (await CreateMetadataSessionAsync(environment, token))
+            async (environment, column, token) => await (await CreatePublicMetadataSessionAsync(environment, token))
                 .GetColumnDetailsAsync(column.Table, column.Column),
             () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync), LoadDateBehaviorsAsync, LoadTablesAsync,
             name => revisions.Value.ForProfile(name));
 
-        async Task<IDataverseODataMetadataSession> CreateMetadataSessionAsync(ODataEnvironment environment, CancellationToken token) =>
+        async Task<DataverseMetadataSession> CreateMetadataSessionAsync(ODataEnvironment environment, CancellationToken token) =>
             new DataverseMetadataSession(await FindProfileAsync(environment, token), connections.Value, token);
+
+        async Task<IDataverseMetadataSession> CreatePublicMetadataSessionAsync(ODataEnvironment environment, CancellationToken token) =>
+            connections.Value.OpenMetadataSession(await FindProfileAsync(environment, token), token);
 
         async Task<DataverseTableSuggestion[]> LoadTablesAsync(ODataEnvironment environment, CancellationToken token)
         {
-            var catalog = await (await CreateMetadataSessionAsync(environment, token)).GetTableCatalogAsync(includeDisplayNames: false);
+            var catalog = await (await CreatePublicMetadataSessionAsync(environment, token)).GetTableCatalogAsync(includeDisplayNames: false);
             return catalog.Select(table => new DataverseTableSuggestion(table.LogicalName, table.DisplayName, table.TableType,
                 table.IsActivity, table.EntitySetName, table.DataProviderId)).ToArray();
         }
@@ -143,7 +146,7 @@ internal sealed class CliComposition : IDisposable
         async Task<IReadOnlyDictionary<string, string?>> LoadDateBehaviorsAsync(ODataEnvironment environment, string table,
             CancellationToken token)
         {
-            return await (await CreateMetadataSessionAsync(environment, token)).GetDateTimeBehaviorsAsync(table);
+            return await (await CreatePublicMetadataSessionAsync(environment, token)).GetDateTimeBehaviorsAsync(table);
         }
 
         async Task<EnvironmentProfile> FindExecutionProfileAsync(DataverseEnvironment selected, CancellationToken token)
@@ -180,7 +183,7 @@ internal sealed class CliComposition : IDisposable
         async Task<DataverseChoiceOptions> LoadChoiceOptionsAsync(ODataEnvironment environment, DataverseChoiceColumn column,
             CancellationToken token)
         {
-            var options = await (await CreateMetadataSessionAsync(environment, token))
+            var options = await (await CreatePublicMetadataSessionAsync(environment, token))
                 .GetChoiceOptionsForColumnAsync(column.Table, column.Column);
             return DataverseChoiceOptions.From(options);
         }

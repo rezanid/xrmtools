@@ -264,9 +264,9 @@ internal sealed class ExplorerDataService(
         {
             string kind = relation.Kind switch
             {
-                ExplorerRelationKind.ManyToOne => "Many-To-One",
-                ExplorerRelationKind.OneToMany => "One-To-Many",
-                ExplorerRelationKind.ManyToMany => "Many-To-Many",
+                DataverseRelationshipKind.ManyToOne => "Many-To-One",
+                DataverseRelationshipKind.OneToMany => "One-To-Many",
+                DataverseRelationshipKind.ManyToMany => "Many-To-Many",
                 _ => throw new InvalidOperationException("The backend returned an unknown relationship type.")
             };
             relationshipsGroup.Children.Add(CreateRelationshipNode(kind, relation, table, relationshipsGroup));
@@ -473,19 +473,19 @@ internal sealed class ExplorerDataService(
 
     private static TableRelationshipNode CreateRelationshipNode(
         string relationType,
-        ExplorerRelation relation,
+        DataverseRelationshipMetadata relation,
         TableNode table,
         ExplorerNodeBase parent)
     {
         var safeSchemaName = string.IsNullOrWhiteSpace(relation.SchemaName) ? "Relationship" : relation.SchemaName;
-        bool fromReferencingSide = relation.Kind == ExplorerRelationKind.ManyToOne ||
-            (relation.Kind == ExplorerRelationKind.ManyToMany &&
+        bool fromReferencingSide = relation.Kind == DataverseRelationshipKind.ManyToOne ||
+            (relation.Kind == DataverseRelationshipKind.ManyToMany &&
                 !string.Equals(table.LogicalName, relation.ReferencedEntity, StringComparison.OrdinalIgnoreCase));
         string? navigation = fromReferencingSide ? relation.ReferencingNavigationProperty : relation.ReferencedNavigationProperty;
         string? partnerTable = fromReferencingSide ? relation.ReferencedEntity : relation.ReferencingEntity;
         string? partnerNavigation = fromReferencingSide ? relation.ReferencedNavigationProperty : relation.ReferencingNavigationProperty;
         // A self-referencing 1:N relationship appears twice in Explorer, once for each direction.
-        if (relation.Kind != ExplorerRelationKind.ManyToMany &&
+        if (relation.Kind != DataverseRelationshipKind.ManyToMany &&
             string.Equals(table.LogicalName, partnerTable, StringComparison.OrdinalIgnoreCase))
             partnerNavigation = null;
 

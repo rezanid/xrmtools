@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using XrmTools.Connections;
+using XrmTools.Runtime.Metadata;
 
 namespace XrmTools.Cli;
 
@@ -11,6 +12,11 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
     : IDataverseRequestSender
 {
     private readonly ConcurrentDictionary<EnvironmentProfile, Session> sessions = new();
+
+    internal IDataverseMetadataSession OpenMetadataSession(EnvironmentProfile profile, CancellationToken lifetime) =>
+        revisions is null
+            ? new DataverseMetadataSession(profile, this, lifetime)
+            : DataverseMetadata.OpenSession(new DataverseEnvironmentConnection(profile, this, revisions), lifetime);
 
     public async Task<string> GetAccessTokenAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
         (await GetTokenLeaseAsync(profile, cancellationToken)).Value;

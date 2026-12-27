@@ -47,7 +47,7 @@ try
     var transport = new CliWebApiTransport(backend);
     var environment = new DataverseEnvironment(Profile, new Uri(Organization));
     var readMetadata = (ReadExplorerMetadata)typeof(CliWebApiTransport)
-        .GetMethod("ReadExplorerAsync", privateInstance)!.MakeGenericMethod(typeof(ExplorerTableMetadata))
+        .GetMethod("ReadExplorerAsync", privateInstance)!.MakeGenericMethod(typeof(DataverseTableMetadata))
         .CreateDelegate(typeof(ReadExplorerMetadata), transport);
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
     var token = timeout.Token;
@@ -94,7 +94,7 @@ try
     async Task<ExplorerTableChildren> RelaysAsync()
     {
         var metadata = readMetadata("explorer.tableMetadata", environment, Table,
-            ExplorerMetadataJson.Default.ExplorerTableMetadata, token, null);
+            ExplorerMetadataJson.Default.DataverseTableMetadata, token, null);
         var forms = ReadSummaryAsync(Forms, SummaryJson.Default.SummaryExplorerForm);
         var views = ReadSummaryAsync(Views, SummaryJson.Default.SummaryExplorerView);
         await Task.WhenAll(metadata, forms, views);
@@ -152,8 +152,8 @@ finally
     }
 }
 
-internal delegate Task<ExplorerTableMetadata> ReadExplorerMetadata(string operation, DataverseEnvironment environment,
-    string table, JsonTypeInfo<ExplorerTableMetadata> type, CancellationToken token, Guid? solutionId);
+internal delegate Task<DataverseTableMetadata> ReadExplorerMetadata(string operation, DataverseEnvironment environment,
+    string table, JsonTypeInfo<DataverseTableMetadata> type, CancellationToken token, Guid? solutionId);
 
 internal readonly record struct Allocation(long Framework, long Cli)
 {

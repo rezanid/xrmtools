@@ -21,9 +21,9 @@ public class FetchXmlEditorBenchmarks
         var columns = Enumerable.Range(0, 100).Select(index =>
         {
             var name = $"column{index:D3}";
-            return new ExplorerColumn(name, null, name, "", "StringType", null, null, null, null);
+            return new DataverseColumnMetadata(name, null, name, "", "StringType", null, null, null, null);
         }).ToArray();
-        var account = new ExplorerTableMetadata(columns, [], []);
+        var account = new DataverseTableMetadata(columns, [], []);
         var names = Enumerable.Range(0, 1000).Select(index => $"table{index:D4}")
             .ToDictionary(name => name, name => new DataverseTableSuggestion(name, name, "Standard"), StringComparer.Ordinal);
         names.Add("account", new("account", "Account", "Standard"));

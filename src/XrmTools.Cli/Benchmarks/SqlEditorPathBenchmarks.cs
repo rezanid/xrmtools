@@ -50,7 +50,7 @@ public class SqlEditorPathBenchmarks
         var catalog = Enumerable.Range(0, 2000).Select(index => new DataverseTableSuggestion($"custom_table{index:D4}", $"Custom Table {index:D4}", "Standard")).Append(new("account", "Account", "Standard")).ToArray();
         languageServer = SqlLanguageServer.RunAsync(serverStream, serverStream,
             (_, _) => Task.FromResult(catalog),
-            (_, _, _) => Task.FromResult(new ExplorerTableMetadata([], [], [], EntitySetName: "accounts")), lifetime.Token);
+            (_, _, _) => Task.FromResult(new DataverseTableMetadata([], [], [], EntitySetName: "accounts")), lifetime.Token);
         formatter = new SystemTextJsonFormatter();
         client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();

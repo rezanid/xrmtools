@@ -11,7 +11,7 @@ internal static class SqlDateFilters
     internal static bool IsComparison(string operation) => operation is "eq" or "ne" or "lt" or "le" or "gt" or "ge";
 
     internal static async Task<Dictionary<string, IReadOnlyDictionary<string, string?>>?> LoadBehaviorsAsync(
-        SqlSelect query, Dictionary<string, ExplorerColumn>[] columns,
+        SqlSelect query, Dictionary<string, DataverseColumnMetadata>[] columns,
         IDataverseMetadataSession metadata, CancellationToken token)
     {
         Dictionary<string, HashSet<string>>? tables = null;
@@ -42,7 +42,7 @@ internal static class SqlDateFilters
         for (int i = 0; i < names.Length; i++) results.Add(names[i].Key, values[i]);
         return results;
 
-        void Add(string table, Dictionary<string, ExplorerColumn> tableColumns, SqlPredicate predicate)
+        void Add(string table, Dictionary<string, DataverseColumnMetadata> tableColumns, SqlPredicate predicate)
         {
             if (!tableColumns.TryGetValue(predicate.Column.Name.Text, out var column) ||
                 column.ColumnType is not ("DateTime" or "DateTimeType")) return;

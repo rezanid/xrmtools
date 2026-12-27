@@ -40,10 +40,10 @@ internal static class DataverseEditorMetadata
         return string.IsNullOrWhiteSpace(type) ? displayName : $"{displayName} · {type}";
     }
 
-    internal static string DescribeTable(string name, ExplorerTableMetadata table) =>
+    internal static string DescribeTable(string name, DataverseTableMetadata table) =>
         Describe(name, name, table.DisplayName, table.TableType, table.Description);
 
-    internal static string DescribeColumn(string table, string name, ExplorerColumn column, string? dateBehavior = null) =>
+    internal static string DescribeColumn(string table, string name, DataverseColumnMetadata column, string? dateBehavior = null) =>
         Describe(name, $"{table}.{name}", column.DisplayName, NormalizeType(column.ColumnType), column.Description, dateBehavior);
 
     internal static string? DateBehaviorLine(string? behavior) => DataverseDateTime.BehaviorLabel(behavior) is { } label

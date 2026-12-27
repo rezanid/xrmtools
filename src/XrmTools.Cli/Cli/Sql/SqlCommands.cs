@@ -49,7 +49,7 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
             }
             profile = await EnvironmentCommands.FindProfileAsync(profiles.Value, context, explicitProfile);
             var selected = profile;
-            var metadataSession = new DataverseMetadataSession(selected, connections.Value, token);
+            var metadataSession = connections.Value.OpenMetadataSession(selected, token);
             if (action == "validate" && parameters is null)
             {
                 await SqlQueryService.ValidateValidatedAsync(query, metadataSession, token);

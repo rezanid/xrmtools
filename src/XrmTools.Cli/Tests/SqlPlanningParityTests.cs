@@ -137,10 +137,10 @@ public sealed class SqlPlanningParityTests
             SimpleQuery, query, LoadAsync, canceled));
         Assert.Equal(0, loads);
 
-        Task<ExplorerTableMetadata> LoadAsync(string _, CancellationToken token)
+        Task<DataverseTableMetadata> LoadAsync(string _, CancellationToken token)
         {
             loads++;
-            return Task.FromResult(new ExplorerTableMetadata([], [], []));
+            return Task.FromResult(new DataverseTableMetadata([], [], []));
         }
     }
 

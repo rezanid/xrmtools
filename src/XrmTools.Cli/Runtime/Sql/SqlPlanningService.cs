@@ -24,7 +24,7 @@ internal static class SqlPlanningService
     }
 
     internal static async Task<SqlPlan> PrepareAsync(string source, SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata, CancellationToken token,
         IReadOnlyDictionary<string, string>? parameters = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
@@ -62,15 +62,15 @@ internal static class SqlPlanningService
                 term.Column.Name.Text + (term.Descending ? " DESC" : " ASC")).ToArray());
     }
 
-    private static (SqlSelect Query, ExplorerTableMetadata Root) PlanRead(
-        SqlSelect query, ExplorerTableMetadata[] metadata)
+    private static (SqlSelect Query, DataverseTableMetadata Root) PlanRead(
+        SqlSelect query, DataverseTableMetadata[] metadata)
     {
         return !query.Distinct && query.Joins.Length == 1 && ReverseJoinForPaging(query, metadata[0], metadata[1]) is { } reversed
             ? (PlanOrder(reversed, [metadata[1], metadata[0]]), metadata[1])
             : (PlanOrder(query, metadata), metadata[0]);
     }
 
-    private static SqlSelect? ReverseJoinForPaging(SqlSelect query, ExplorerTableMetadata root, ExplorerTableMetadata linked)
+    private static SqlSelect? ReverseJoinForPaging(SqlSelect query, DataverseTableMetadata root, DataverseTableMetadata linked)
     {
         var join = query.Joins[0];
         if (join.IsLeft || query.Limit.HasValue || query.Predicates.Any(predicate => predicate.ColumnOperand is not null || predicate.IsHierarchy) ||
@@ -94,7 +94,7 @@ internal static class SqlPlanningService
     }
 
     internal static async Task<SqlCodeGenerationPlan> PrepareCodeAsync(string source, SqlSelect query,
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata, CancellationToken token,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
         => await PrepareCodeAsync(source, query,
@@ -148,7 +148,7 @@ internal static class SqlPlanningService
         }
     }
 
-    internal static async Task ValidateAsync(SqlSelect query, ExplorerTableMetadata[] metadata,
+    internal static async Task ValidateAsync(SqlSelect query, DataverseTableMetadata[] metadata,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors, CancellationToken token,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
         => await ValidateAsync(query, new DelegateMetadataSession(CreatePreloadedLoader(query, metadata),
@@ -162,7 +162,7 @@ internal static class SqlPlanningService
         PlanRead(bound, metadata);
     }
 
-    private static SqlSelect ExpandWildcards(SqlSelect query, ExplorerTableMetadata[] metadata, out SqlWildcardExpansion[]? expansions)
+    private static SqlSelect ExpandWildcards(SqlSelect query, DataverseTableMetadata[] metadata, out SqlWildcardExpansion[]? expansions)
     {
         expansions = null;
         if (!query.Columns.Any(column => column.IsWildcard)) return query;
@@ -193,7 +193,7 @@ internal static class SqlPlanningService
         return query with { Columns = projections };
     }
 
-    private static SqlWildcardExpansion ExpandWildcardSource(ExplorerTableMetadata table, SqlSource source, int offset, bool joined)
+    private static SqlWildcardExpansion ExpandWildcardSource(DataverseTableMetadata table, SqlSource source, int offset, bool joined)
     {
         if (table.Columns.Length == 0)
             throw new DataverseSqlException($"Wildcard expansion requires column metadata for '{source.Table.Text}'.", offset);
@@ -223,7 +223,7 @@ internal static class SqlPlanningService
         return new(selected.ToArray(), excluded.ToArray(), joined ? source.Qualifier.Text : null);
     }
 
-    private static SqlSelect PlanOrder(SqlSelect query, ExplorerTableMetadata[] metadata)
+    private static SqlSelect PlanOrder(SqlSelect query, DataverseTableMetadata[] metadata)
     {
         if (query.Distinct)
         {
@@ -283,7 +283,7 @@ internal static class SqlPlanningService
         }
         return query with { Sort = sort };
 
-        void AppendPrimaryKey(ExplorerTableMetadata table, SqlName qualifier)
+        void AppendPrimaryKey(DataverseTableMetadata table, SqlName qualifier)
         {
             var id = table.PrimaryIdAttribute;
             if (!IsLogicalName(id))
@@ -294,7 +294,7 @@ internal static class SqlPlanningService
         }
     }
 
-    internal static Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
+    internal static Task ValidateAsync(SqlSelect query, Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata,
         CancellationToken token, Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
     {
@@ -302,9 +302,9 @@ internal static class SqlPlanningService
         return ValidateAsync(query, session, token);
     }
 
-    private static async Task<ExplorerTableMetadata[]> LoadMetadataAsync(SqlSelect query, IDataverseMetadataSession metadataSession)
+    private static async Task<DataverseTableMetadata[]> LoadMetadataAsync(SqlSelect query, IDataverseMetadataSession metadataSession)
     {
-        var tasks = new Task<ExplorerTableMetadata>[query.Joins.Length + 1 + query.Existences.Count];
+        var tasks = new Task<DataverseTableMetadata>[query.Joins.Length + 1 + query.Existences.Count];
         var requirements = BuildMetadataRequirements(query);
         for (int i = 0; i < tasks.Length; i++)
         {
@@ -315,7 +315,7 @@ internal static class SqlPlanningService
             var read = required.Read;
             if (read is null)
             {
-                var projection = DataverseTableProjection.Sql(
+                var projection = DataverseTableProjection.SelectedColumns(
                     required.AllAttributes ? null : required.AttributeNames, required.IncludeRelationships);
                 required.Read = read = metadataSession.GetTableAsync(table, projection);
             }
@@ -382,10 +382,10 @@ internal static class SqlPlanningService
         }
     }
 
-    private static Func<string, CancellationToken, Task<ExplorerTableMetadata>> CreatePreloadedLoader(
-        SqlSelect query, ExplorerTableMetadata[] metadata)
+    private static Func<string, CancellationToken, Task<DataverseTableMetadata>> CreatePreloadedLoader(
+        SqlSelect query, DataverseTableMetadata[] metadata)
     {
-        var tables = new Dictionary<string, ExplorerTableMetadata>(StringComparer.OrdinalIgnoreCase);
+        var tables = new Dictionary<string, DataverseTableMetadata>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < query.Joins.Length + 1; i++)
             tables.TryAdd(query.SourceAt(i).Table.Text, metadata[i]);
         for (int i = 0; i < query.Existences.Count; i++)
@@ -400,7 +400,7 @@ internal static class SqlPlanningService
         public List<string> AttributeNames { get; } = [];
         public bool AllAttributes { get; set; }
         public bool IncludeRelationships { get; set; }
-        public Task<ExplorerTableMetadata>? Read { get; set; }
+        public Task<DataverseTableMetadata>? Read { get; set; }
     }
 
     private static Dictionary<string, string>? CheckParameters(SqlSelect query, IReadOnlyDictionary<string, string>? supplied)
@@ -433,7 +433,7 @@ internal static class SqlPlanningService
 
     private static async ValueTask<(SqlPlanColumn[] Columns, Dictionary<string, string>? Parameters, SqlSelect Bound,
         SqlHavingPlan? Having)> BindColumnsAsync(
-        SqlSelect query, ExplorerTableMetadata[] metadata,
+        SqlSelect query, DataverseTableMetadata[] metadata,
         IReadOnlyDictionary<string, string>? values,
         IDataverseMetadataSession metadataSession, CancellationToken token)
     {
@@ -794,7 +794,7 @@ internal static class SqlPlanningService
             return new(value, isString, operand.Offset);
         }
 
-        ExplorerColumn FindColumn(SqlColumn name)
+        DataverseColumnMetadata FindColumn(SqlColumn name)
         {
             int source = query.SourceIndex(name.Qualifier);
             if (columns[source].TryGetValue(name.Name.Text, out var column)) return column;
@@ -823,28 +823,28 @@ internal static class SqlPlanningService
         }
     }
 
-    private static Dictionary<string, ExplorerColumn> IndexColumns(ExplorerTableMetadata metadata)
+    private static Dictionary<string, DataverseColumnMetadata> IndexColumns(DataverseTableMetadata metadata)
     {
-        var columns = new Dictionary<string, ExplorerColumn>(metadata.Columns.Length, StringComparer.OrdinalIgnoreCase);
+        var columns = new Dictionary<string, DataverseColumnMetadata>(metadata.Columns.Length, StringComparer.OrdinalIgnoreCase);
         foreach (var column in metadata.Columns)
             if (column.LogicalName is { } name && column.AttributeOf is null)
                 columns.TryAdd(name, column);
         return columns;
     }
 
-    private static bool HasLookup(ExplorerTableMetadata root, ExplorerTableMetadata linked,
+    private static bool HasLookup(DataverseTableMetadata root, DataverseTableMetadata linked,
         string referencingEntity, string referencingColumn, string referencedEntity, string referencedColumn)
     {
         return root.Relations.Any(Matches) || linked.Relations.Any(Matches);
 
-        bool Matches(ExplorerRelation relation) => relation.Kind != ExplorerRelationKind.ManyToMany &&
+        bool Matches(DataverseRelationshipMetadata relation) => relation.Kind != DataverseRelationshipKind.ManyToMany &&
             string.Equals(relation.ReferencingEntity, referencingEntity, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(relation.ReferencingAttribute, referencingColumn, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(relation.ReferencedEntity, referencedEntity, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(relation.ReferencedAttribute, referencedColumn, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string GetType(ExplorerColumn column) => column.ColumnType.EndsWith("Type", StringComparison.Ordinal)
+    private static string GetType(DataverseColumnMetadata column) => column.ColumnType.EndsWith("Type", StringComparison.Ordinal)
         ? column.ColumnType[..^4] : column.ColumnType;
 
     internal static bool IsLookup(string type) => type is "Lookup" or "Customer" or "Owner";
@@ -869,7 +869,7 @@ internal static class SqlPlanningService
         name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
     private sealed class DelegateMetadataSession(
-        Func<string, CancellationToken, Task<ExplorerTableMetadata>> loadMetadata,
+        Func<string, CancellationToken, Task<DataverseTableMetadata>> loadMetadata,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths,
         CancellationToken token) : IDataverseMetadataSession
@@ -882,7 +882,7 @@ internal static class SqlPlanningService
         public Task<DataverseTableCatalogItem[]> GetTableCatalogAsync(bool includeDisplayNames = true) =>
             throw new NotSupportedException("Table catalog access is unavailable for delegate-backed SQL metadata.");
 
-        public Task<ExplorerTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection) =>
+        public Task<DataverseTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection) =>
             loadMetadata(logicalName, token);
 
         public Task<IReadOnlyDictionary<string, string?>> GetDateTimeBehaviorsAsync(
@@ -896,7 +896,13 @@ internal static class SqlPlanningService
             Task.FromResult(EmptyStringLengths);
 
         public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsAsync(
-            string table, string column, string metadataType) =>
+            string table, string column, DataverseChoiceKind kind) =>
             Task.FromResult<IReadOnlyList<DataverseChoiceOption>>([]);
+
+        public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsForColumnAsync(string table, string column) =>
+            throw new NotSupportedException("Choice metadata is unavailable for delegate-backed SQL metadata.");
+
+        public Task<DataverseColumnDetails> GetColumnDetailsAsync(string table, string column) =>
+            throw new NotSupportedException("Column details are unavailable for delegate-backed SQL metadata.");
     }
 }

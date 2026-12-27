@@ -3,9 +3,15 @@ using System.Net.Http.Headers;
 namespace XrmTools.Connections;
 
 /// <summary>Authenticated, streaming HTTP requests to an explicitly selected Dataverse organization.</summary>
-public sealed class DataverseWebApi(HttpClient http, IEnvironmentAccessTokenProvider authentication)
+public sealed class DataverseWebApi(HttpClient http, IEnvironmentAccessTokenProvider authentication) : IDataverseRequestSender
 {
     public const string ApiRoot = "/api/data/v9.2/";
+
+    public Task<string> GetAccessTokenAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
+        authentication.GetAccessTokenAsync(profile, cancellationToken);
+
+    public Task<AccessTokenLease> GetTokenLeaseAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
+        authentication.GetTokenLeaseAsync(profile, cancellationToken);
 
     public async Task<HttpResponseMessage> SendAsync(EnvironmentProfile profile, HttpRequestMessage request,
         CancellationToken cancellationToken, string? expectedPrincipal = null, Func<Task>? readyToSend = null)

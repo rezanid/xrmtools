@@ -46,7 +46,7 @@ internal sealed record SqlJoinCompletion(SqlSelect Query, int End, TextEdit[]? Q
     }
 
     internal CompletionItem[] Complete(string text, int caret, int start, SqlCompletionLabel[] tables,
-        SqlSource[] parents, ExplorerTableMetadata?[] metadata, CancellationToken token)
+        SqlSource[] parents, DataverseTableMetadata?[] metadata, CancellationToken token)
     {
         var related = new Dictionary<string, List<(string Parent, SqlRelationship Relationship)>>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < parents.Length; i++)

@@ -75,7 +75,7 @@ public sealed class DataverseSqlIntegrationTests
     {
         const string prefix = "SELECT c.contactid, c.fullname AS contact_name FROM contact AS c ORDER BY ";
         const string suffix = " DESC OFFSET 1 ROWS FETCH NEXT 1 ROW ONLY";
-        Task<ExplorerTableMetadata> Load(string _, CancellationToken __) => Task.FromResult(new ExplorerTableMetadata(
+        Task<DataverseTableMetadata> Load(string _, CancellationToken __) => Task.FromResult(new DataverseTableMetadata(
             [new("contactid", null, "Contact", "", "Uniqueidentifier", null, null, null, null),
              new("fullname", null, "Full name", "", "String", null, null, null, null)],
             [], [], PrimaryIdAttribute: "contactid", EntitySetName: "contacts"));
@@ -139,7 +139,7 @@ public sealed class DataverseSqlIntegrationTests
             (_, _, _) =>
             {
                 Interlocked.Increment(ref loads);
-                return Task.FromResult(new ExplorerTableMetadata(
+                return Task.FromResult(new DataverseTableMetadata(
                     [new("fullname", null, "Full name", "", "String", null, null, null, null)], [], []));
             }, token);
         using var formatter = new SystemTextJsonFormatter();
@@ -676,7 +676,7 @@ public sealed class DataverseSqlIntegrationTests
     {
         const string sql = "SELECT parentcustomerid FROM contact WHERE parentcustomerid IN (@id, '00000000-0000-0000-0000-000000000002') OR contactid = @id";
         var plan = await SqlQueryService.PrepareCodeAsync(sql, DataverseSqlCompiler.Parse(sql),
-            (_, _) => Task.FromResult(new ExplorerTableMetadata(
+            (_, _) => Task.FromResult(new DataverseTableMetadata(
                 [new("contactid", null, "Contact", "", "Uniqueidentifier", null, null, null, null),
                  new("parentcustomerid", null, "Customer", "", "Customer", null, null, null, null)],
                 [], [], PrimaryIdAttribute: "contactid", EntitySetName: "contacts")),
@@ -702,7 +702,7 @@ public sealed class DataverseSqlIntegrationTests
             (_, _, _) =>
             {
                 Interlocked.Increment(ref loads);
-                return Task.FromResult(new ExplorerTableMetadata(
+                return Task.FromResult(new DataverseTableMetadata(
                     [new("parentcustomerid", null, "Customer", "", "Customer", null, null, null, null)], [], []));
             }, token);
         using var formatter = new SystemTextJsonFormatter();
@@ -1022,7 +1022,7 @@ public sealed class DataverseSqlIntegrationTests
     public async Task MultiChoicePluginPlanPreservesRepeatedParameters()
     {
         const string sql = "SELECT fullname FROM contact WHERE CONTAINS_CHOICES(new_interests, @interest, 2) OR NOT_CONTAINS_CHOICES(new_interests, @interest)";
-        var metadata = new ExplorerTableMetadata([
+        var metadata = new DataverseTableMetadata([
             new("fullname", null, "Name", "", "String", null, null, null, null),
             new("new_interests", null, "Interests", "", "MultiSelectPicklistType", null, null, null, null)
         ], [], [], PrimaryIdAttribute: "contactid", EntitySetName: "contacts");
@@ -1042,7 +1042,7 @@ public sealed class DataverseSqlIntegrationTests
               WHERE t.regardingobjectid = c.contactid
                 AND NOT_CONTAINS_CHOICES(t.new_interests, @interest, 2))
             """;
-        async Task<ExplorerTableMetadata> Load(string table, CancellationToken token)
+        async Task<DataverseTableMetadata> Load(string table, CancellationToken token)
         {
             var metadata = await LoadExistenceMetadata(table, token);
             return table == "task" ? metadata with { Columns = [.. metadata.Columns,
@@ -1075,7 +1075,7 @@ public sealed class DataverseSqlIntegrationTests
             (_, _, _) =>
             {
                 Interlocked.Increment(ref detailLoads);
-                return Task.FromResult(new ExplorerTableMetadata([
+                return Task.FromResult(new DataverseTableMetadata([
                     new("fullname", null, "Name", "", "String", null, null, null, null),
                     new("new_interests", null, "Interests", "", "MultiSelectPicklistType", null, null, null, null),
                     new("statecode", null, "State", "", "StateType", null, null, null, null)
@@ -1198,7 +1198,7 @@ public sealed class DataverseSqlIntegrationTests
     public async Task HierarchyPluginPlanBindsGuidAndHourCountInFetchOrder()
     {
         const string sql = "SELECT name FROM account WHERE IS_DESCENDANT_OF(accountid, @root) AND IN_NEXT_HOURS(createdon, @hours)";
-        var metadata = new ExplorerTableMetadata([
+        var metadata = new DataverseTableMetadata([
             new("name", null, "Name", "", "String", null, null, null, null),
             new("accountid", null, "Account", "", "Uniqueidentifier", null, null, null, null),
             new("createdon", null, "Created On", "", "DateTime", null, null, null, null)
@@ -1380,7 +1380,7 @@ public sealed class DataverseSqlIntegrationTests
               WHERE t.regardingobjectid = c.contactid
                 AND (IS_CURRENT_USER(t.createdby) OR IS_CURRENT_USER_OR_TEAM(t.ownerid)))
             """;
-        async Task<ExplorerTableMetadata> Load(string table, CancellationToken token)
+        async Task<DataverseTableMetadata> Load(string table, CancellationToken token)
         {
             var metadata = await LoadExistenceMetadata(table, token);
             return table == "task" ? metadata with { Columns = [.. metadata.Columns,
@@ -1608,7 +1608,7 @@ public sealed class DataverseSqlIntegrationTests
     {
         var query = DataverseSqlCompiler.Parse(ContactComparisonSql);
         var plan = await SqlQueryService.PrepareCodeAsync(ContactComparisonSql, query,
-            (_, _) => Task.FromResult(new ExplorerTableMetadata(
+            (_, _) => Task.FromResult(new DataverseTableMetadata(
                 [new("contactid", null, "Contact", "", "Uniqueidentifier", null, null, null, null),
                  new("fullname", null, "Name", "", "String", null, null, null, null),
                  new("createdon", null, "Created", "", "DateTime", null, null, null, null),
@@ -1798,7 +1798,7 @@ public sealed class DataverseSqlIntegrationTests
         using var serverTransport = serverStream;
         int loads = 0;
         var server = SqlLanguageServer.RunAsync(serverStream, serverStream, (_, _) => Task.FromResult(Array.Empty<DataverseTableSuggestion>()),
-            (_, _, _) => Task.FromResult(new ExplorerTableMetadata(
+            (_, _, _) => Task.FromResult(new DataverseTableMetadata(
                 [new("createdon", null, "Created On", "", "DateTime", null, null, null, null)], [], [])), token,
             loadDateBehaviors: (_, table, _) =>
             {
@@ -1856,7 +1856,7 @@ public sealed class DataverseSqlIntegrationTests
         using var serverTransport = serverStream;
         int loads = 0;
         var server = SqlLanguageServer.RunAsync(serverStream, serverStream, (_, _) => Task.FromResult(Array.Empty<DataverseTableSuggestion>()),
-            (_, _, _) => Task.FromResult(new ExplorerTableMetadata([new("name", null, "Name", "", "String", null, null, null, null)], [], [])),
+            (_, _, _) => Task.FromResult(new DataverseTableMetadata([new("name", null, "Name", "", "String", null, null, null, null)], [], [])),
             token, loadStringLengths: (_, table, _) =>
             {
                 Assert.Equal("account", table);
@@ -2099,7 +2099,7 @@ public sealed class DataverseSqlIntegrationTests
     {
         const string sql = "SELECT fullname FROM contact WHERE NOT (statecode = @state OR fullname LIKE @pattern)";
         var plan = await SqlQueryService.PrepareCodeAsync(sql, DataverseSqlCompiler.Parse(sql),
-            (_, _) => Task.FromResult(new ExplorerTableMetadata(
+            (_, _) => Task.FromResult(new DataverseTableMetadata(
                 [new("contactid", null, "Contact", "", "Uniqueidentifier", null, null, null, null),
                  new("fullname", null, "Name", "", "String", null, null, null, null),
                  new("statecode", null, "State", "", "State", null, null, null, null)],
@@ -2173,7 +2173,7 @@ public sealed class DataverseSqlIntegrationTests
             {
                 Assert.Equal("contact", table);
                 Interlocked.Increment(ref detailLoads);
-                return Task.FromResult(new ExplorerTableMetadata(columns, [new(ExplorerRelationKind.OneToMany,
+                return Task.FromResult(new DataverseTableMetadata(columns, [new(DataverseRelationshipKind.OneToMany,
                     "contact_children", "contact", "contactid", "ca204", "parentid", null)], [], EntitySetName: "contacts"));
             }, token);
         using var formatter = new SystemTextJsonFormatter();
@@ -2258,7 +2258,7 @@ public sealed class DataverseSqlIntegrationTests
             return items.EnumerateArray().Select(item => item.GetProperty("label").GetString()!).ToArray();
         }
 
-        static ExplorerColumn Column(string name) => new(name, null, name, "", "String", null, null, null, null);
+        static DataverseColumnMetadata Column(string name) => new(name, null, name, "", "String", null, null, null, null);
     }
 
     [Theory]
@@ -2276,7 +2276,7 @@ public sealed class DataverseSqlIntegrationTests
         int loads = 0;
         var server = SqlLanguageServer.RunAsync(serverStream, serverStream,
             (_, _) => Task.FromResult(new[] { new DataverseTableSuggestion("account") }),
-            (_, _, _) => Task.FromResult(new ExplorerTableMetadata([
+            (_, _, _) => Task.FromResult(new DataverseTableMetadata([
                 new("name", null, "Account Name", "The primary name.", "String", null, null, null, null),
                 new(logicalName, null, "Choice", "Choice values.", attributeType + "Type", null, null, null, null)
             ], [], [], EntitySetName: "accounts")), token, async (_, column, type, ct) =>
@@ -2334,10 +2334,10 @@ public sealed class DataverseSqlIntegrationTests
         var request = new SqlDropRequest(text, text.Length - 1, "contact", null, "fullname", null, null, null, "\n");
         var query = SqlExplorerDrop.FindRelationshipTarget(request);
         Assert.NotNull(query);
-        var metadata = new ExplorerTableMetadata([], [
-            new(ExplorerRelationKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null),
-            new(ExplorerRelationKind.ManyToOne, "account_primary_contact", "contact", "contactid", "account", "primarycontactid", null),
-            new(ExplorerRelationKind.ManyToMany, "account_contact", "account", null, "contact", null, "account_contact")], []);
+        var metadata = new DataverseTableMetadata([], [
+            new(DataverseRelationshipKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null),
+            new(DataverseRelationshipKind.ManyToOne, "account_primary_contact", "contact", "contactid", "account", "primarycontactid", null),
+            new(DataverseRelationshipKind.ManyToMany, "account_contact", "account", null, "contact", null, "account_contact")], []);
         var choices = SqlExplorerDrop.PlanRelationships(request, query, metadata);
         Assert.Collection(choices,
             choice => Assert.Contains("[contact].[parentcustomerid] = [account].[accountid]", choice.Edit.Text),
@@ -2357,14 +2357,14 @@ public sealed class DataverseSqlIntegrationTests
         Assert.Equal(text.IndexOf("LEFT", StringComparison.Ordinal), target.Value.JoinOffset);
         var completion = SqlJoinCompletion.Find(text, caret, target.Value.JoinOffset!.Value);
         Assert.NotNull(completion);
-        ExplorerRelation[] relations = [new(ExplorerRelationKind.OneToMany, "account_contacts", "account", "accountid",
+        DataverseRelationshipMetadata[] relations = [new(DataverseRelationshipKind.OneToMany, "account_contacts", "account", "accountid",
             "contact", "parentcustomerid", null)];
         if (ambiguous)
-            relations = [.. relations, new(ExplorerRelationKind.ManyToOne, "account_primary_contact", "contact", "contactid",
+            relations = [.. relations, new(DataverseRelationshipKind.ManyToOne, "account_primary_contact", "contact", "contactid",
                 "account", "primarycontactid", null)];
         var items = completion.Complete(text, caret, target.Value.Start, [new("aardvark", 7, null, new("table")),
             new("contact", 7, null, new("table"))], [completion.Query.SourceAt(0)],
-            [new ExplorerTableMetadata([], relations, [])], TestContext.Current.CancellationToken);
+            [new DataverseTableMetadata([], relations, [])], TestContext.Current.CancellationToken);
 
         Assert.Equal(expected + 1, items.Length);
         Assert.Equal("aardvark", items[^1].Label);
@@ -3521,7 +3521,7 @@ public sealed class DataverseSqlIntegrationTests
     {
         const string source = "SELECT c.fullname FROM contact AS c WHERE EXISTS " +
             "(SELECT 1 FROM task AS t WHERE t.regardingobjectid = c.contactid)";
-        async Task<ExplorerTableMetadata> LoadWithoutRelations(string table, CancellationToken token)
+        async Task<DataverseTableMetadata> LoadWithoutRelations(string table, CancellationToken token)
         {
             var metadata = await LoadExistenceMetadata(table, token);
             return metadata with { Relations = [] };
@@ -3531,19 +3531,19 @@ public sealed class DataverseSqlIntegrationTests
         Assert.Contains("direct Dataverse lookup", error.Message);
     }
 
-    private static Task<ExplorerTableMetadata> LoadExistenceMetadata(string table, CancellationToken token)
+    private static Task<DataverseTableMetadata> LoadExistenceMetadata(string table, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         return Task.FromResult(table switch
         {
-            "contact" => new ExplorerTableMetadata(
+            "contact" => new DataverseTableMetadata(
                 [new("fullname", null, "Full name", "", "String", null, null, null, null)], [], [],
                 PrimaryIdAttribute: "contactid", EntitySetName: "contacts"),
-            "task" => new ExplorerTableMetadata(
+            "task" => new DataverseTableMetadata(
                 [new("subject", null, "Subject", "", "String", null, null, null, null),
                  new("statecode", null, "State", "", "State", null, null, null, null),
                  new("scheduledstart", null, "Start", "", "DateTime", null, null, null, null)],
-                [new(ExplorerRelationKind.ManyToOne, null, "contact", "contactid", "task", "regardingobjectid", null)], [],
+                [new(DataverseRelationshipKind.ManyToOne, null, "contact", "contactid", "task", "regardingobjectid", null)], [],
                 PrimaryIdAttribute: "activityid", EntitySetName: "tasks"),
             _ => throw new InvalidOperationException($"Unexpected table '{table}'.")
         });
@@ -3612,7 +3612,7 @@ public sealed class DataverseSqlIntegrationTests
             {
                 Interlocked.Increment(ref loads);
                 Assert.Equal("account", table);
-                return Task.FromResult(new ExplorerTableMetadata(
+                return Task.FromResult(new DataverseTableMetadata(
                     [new("accountid", null, "ID", "", "Uniqueidentifier", null, null, null, null),
                      new("ownerid", null, "Owner", "", "OwnerType", null, null, null, null),
                      new("createdby", null, "Created by", "", "Lookup", null, null, null, null),
@@ -3664,7 +3664,7 @@ public sealed class DataverseSqlIntegrationTests
             (_, table, _) =>
             {
                 Assert.Equal("account", table);
-                return Task.FromResult(new ExplorerTableMetadata(
+                return Task.FromResult(new DataverseTableMetadata(
                     [new("revenue", null, "Revenue", "", "MoneyType", null, null, null, null),
                      new("createdon", null, "Created On", "", "DateTimeType", null, null, null, null),
                      new("name", null, "Name", "", "String", null, null, null, null)], [], []));
@@ -3755,8 +3755,8 @@ public sealed class DataverseSqlIntegrationTests
             {
                 Assert.Equal("account", table);
                 Interlocked.Increment(ref loads);
-                ExplorerColumn name = new("name", null, "Name", "", "String", null, null, null, null);
-                return Task.FromResult(new ExplorerTableMetadata([name], [], [], "Account", "Standard", EntitySetName: "accounts"));
+                DataverseColumnMetadata name = new("name", null, "Name", "", "String", null, null, null, null);
+                return Task.FromResult(new DataverseTableMetadata([name], [], [], "Account", "Standard", EntitySetName: "accounts"));
             }, token);
         using var formatter = new SystemTextJsonFormatter();
         using var client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));

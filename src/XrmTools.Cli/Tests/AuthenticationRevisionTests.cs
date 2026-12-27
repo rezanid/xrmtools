@@ -12,6 +12,10 @@ public sealed class AuthenticationRevisionTests
         using var revisions = new AuthenticationRevisionStore(directory.Path);
         var revision = revisions.ForProfile("Dev");
         var initial = revision.Value;
+        using var http = new HttpClient();
+        var connection = new DataverseEnvironmentConnection(
+            new EnvironmentProfile("Dev", new Uri("https://example.crm.dynamics.com/")),
+            new DataverseWebApi(http, new RollingAuthentication()), revisions);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         var info = new ProcessStartInfo(Environment.ProcessPath!)
@@ -38,8 +42,18 @@ public sealed class AuthenticationRevisionTests
             Assert.False(revision.TryRecover());
             child.Kill();
             await child.WaitForExitAsync(timeout.Token);
-            while (!revision.TryRecover())
-                await Task.Delay(20, timeout.Token);
+            while (true)
+            {
+                try
+                {
+                    _ = DataverseMetadata.OpenSession(connection, timeout.Token);
+                    break;
+                }
+                catch (ConnectionException)
+                {
+                    await Task.Delay(20, timeout.Token);
+                }
+            }
             Assert.True(AuthenticationRevision.IsStable(revision.Value));
             Assert.NotEqual(initial, revision.Value);
         }

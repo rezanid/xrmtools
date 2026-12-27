@@ -43,7 +43,7 @@ public class ExplorerExpansionBenchmarks
         using var buffer = new MemoryStream();
         await backend.TransferAsync(ExplorerRequest("explorer.tableMetadata"), null, buffer);
         buffer.Position = 0;
-        var metadata = JsonSerializer.Deserialize(buffer, ExplorerMetadataJson.Default.ExplorerTableMetadata)!;
+        var metadata = JsonSerializer.Deserialize(buffer, ExplorerMetadataJson.Default.DataverseTableMetadata)!;
 
         buffer.SetLength(0);
         await backend.TransferAsync(HttpMethod.Get, FormsBefore, null, buffer);

@@ -15,7 +15,7 @@ public class MetadataSessionOverheadBenchmarks
 {
     private static readonly EnvironmentProfile Profile = new("Bench", new Uri("https://bench.crm.dynamics.com/"));
     private static readonly DataverseTableProjection NameProjection =
-        DataverseTableProjection.Sql(["name"], includeRelationships: false);
+        DataverseTableProjection.SelectedColumns(["name"]);
     private static readonly byte[] TableMetadata = """
         {"EntitySetName":"accounts","PrimaryIdAttribute":"accountid","Attributes":[
           {"LogicalName":"accountid","AttributeType":"Uniqueidentifier","IsValidForRead":true},
@@ -27,7 +27,10 @@ public class MetadataSessionOverheadBenchmarks
     private HttpClient http = null!;
     private BackendConnections connections = null!;
     private MetadataHandler handler = null!;
-    private DataverseMetadataSession warmedSession = null!;
+    private string revisionDirectory = null!;
+    private AuthenticationRevisionStore revisions = null!;
+    private DataverseEnvironmentConnection connection = null!;
+    private IDataverseMetadataSession warmedSession = null!;
 
     [GlobalSetup]
     public async Task SetUpAsync()
@@ -35,14 +38,17 @@ public class MetadataSessionOverheadBenchmarks
         handler = new(RespondImmediatelyAsync);
         http = new HttpClient(handler);
         connections = new BackendConnections(http, _ => new BackendAuthentication());
-        warmedSession = new(Profile, connections, CancellationToken.None);
+        revisionDirectory = Path.Combine(Path.GetTempPath(), "xrmtools-bench-" + Guid.NewGuid().ToString("N"));
+        revisions = new AuthenticationRevisionStore(revisionDirectory);
+        connection = new(Profile, connections, revisions);
+        warmedSession = DataverseMetadata.OpenSession(connection, CancellationToken.None);
         _ = await warmedSession.GetTableAsync("account", NameProjection);
         handler.ResetCount();
     }
 
     [Benchmark]
     public object SessionConstruction() =>
-        new DataverseMetadataSession(Profile, connections, CancellationToken.None);
+        DataverseMetadata.OpenSession(connection, CancellationToken.None);
 
     [Benchmark]
     public int CompletedCacheHit()
@@ -56,7 +62,7 @@ public class MetadataSessionOverheadBenchmarks
     [Benchmark]
     public async Task<int> OneColdTableLookupAsync()
     {
-        var session = new DataverseMetadataSession(Profile, connections, CancellationToken.None);
+        var session = DataverseMetadata.OpenSession(connection, CancellationToken.None);
         return (await session.GetTableAsync("account", NameProjection)).Columns.Length;
     }
 
@@ -64,10 +70,10 @@ public class MetadataSessionOverheadBenchmarks
     public async Task<int> TwoProjectionMissesAsync()
     {
         var before = handler.RequestCount;
-        var session = new DataverseMetadataSession(Profile, connections, CancellationToken.None);
+        var session = DataverseMetadata.OpenSession(connection, CancellationToken.None);
         var name = session.GetTableAsync("account", NameProjection);
         var id = session.GetTableAsync("account",
-            DataverseTableProjection.Sql(["accountid"], includeRelationships: false));
+            DataverseTableProjection.SelectedColumns(["accountid"]));
         var tables = await Task.WhenAll(name, id);
         if (handler.RequestCount - before != 2)
             throw new InvalidOperationException("Different projections must issue independent metadata requests.");
@@ -80,13 +86,13 @@ public class MetadataSessionOverheadBenchmarks
         var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         handler.SetResponder((_, _) => response.Task);
         var before = handler.RequestCount;
-        var session = new DataverseMetadataSession(Profile, connections, CancellationToken.None);
-        var requests = new Task<ExplorerTableMetadata>[8];
+        var session = DataverseMetadata.OpenSession(connection, CancellationToken.None);
+        var requests = new Task<DataverseTableMetadata>[8];
         for (int i = 0; i < requests.Length; i++)
             requests[i] = session.GetTableAsync("account",
-                DataverseTableProjection.Sql(["NAME"], includeRelationships: false));
+                DataverseTableProjection.SelectedColumns(["NAME"]));
 
-        ExplorerTableMetadata[] tables;
+        DataverseTableMetadata[] tables;
         try
         {
             response.SetResult(CreateResponse(TableMetadata));
@@ -102,7 +108,12 @@ public class MetadataSessionOverheadBenchmarks
     }
 
     [GlobalCleanup]
-    public void CleanUp() => http.Dispose();
+    public void CleanUp()
+    {
+        http.Dispose();
+        revisions.Dispose();
+        Directory.Delete(revisionDirectory, recursive: true);
+    }
 
     private Task<HttpResponseMessage> RespondImmediatelyAsync(HttpRequestMessage request, CancellationToken _)
     {

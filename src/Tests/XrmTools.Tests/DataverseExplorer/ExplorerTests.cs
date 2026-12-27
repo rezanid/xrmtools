@@ -615,7 +615,7 @@ public sealed class ExplorerTests
         var metadata = new Mock<IExplorerTableMetadataClient>(MockBehavior.Strict);
         var formId = Guid.NewGuid();
         var viewId = Guid.NewGuid();
-        var children = new ExplorerTableMetadata(
+        var children = new DataverseTableMetadata(
             [
                 new("name", "Name", "Account Name", "Display name", "String", false, true, false, null),
                 new("parentaccountidname", null, "parentaccountidname", "", "String", null, null, null, null, "parentaccountid"),
@@ -623,7 +623,7 @@ public sealed class ExplorerTests
                 new("example_name", null, "example_name", "", "String", null, null, null, null),
                 new("example_virtual", null, "example_virtual", "", "Virtual", null, null, null, null)
             ],
-            [new(ExplorerRelationKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null)],
+            [new(DataverseRelationshipKind.OneToMany, "account_contacts", "account", "accountid", "contact", "parentcustomerid", null)],
             [new("account_key", "Account_Key", "Account Key", ["name", "accountnumber"])]);
         metadata.Setup(client => client.ReadChildrenAsync("account", CancellationToken.None)).ReturnsAsync(new ExplorerTableChildren(children,
             [new(formId, "General", null, 2, 1, 1, true, null, "accountmain")],
