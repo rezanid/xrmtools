@@ -16,11 +16,19 @@ internal sealed partial class ODataLanguageServer
         var available = selected is not null &&
             Uri.TryCreate(request.OrganizationUrl, UriKind.Absolute, out var organization) &&
             organization == selected.OrganizationUrl ? schema : null;
-        return ODataExplorerDropPlanner.Plan(request, available, selected?.OrganizationUrl);
+        var result = ODataExplorerDropPlanner.Plan(request, available, selected?.OrganizationUrl);
+        return environment == selected ? result : [];
     }
 
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
     public async Task<HoverResult?> Hover(CompletionRequest request, CancellationToken cancellationToken)
+    {
+        var selected = environment;
+        var result = await HoverCore(request, cancellationToken);
+        return environment == selected ? result : null;
+    }
+
+    private async Task<HoverResult?> HoverCore(CompletionRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (schema is not { } available || environment is not { } selected ||
@@ -128,6 +136,13 @@ internal sealed partial class ODataLanguageServer
     [JsonRpcMethod("textDocument/signatureHelp", UseSingleObjectParameterDeserialization = true)]
     public SignatureHelpResult? SignatureHelp(CompletionRequest request, CancellationToken cancellationToken)
     {
+        var selected = environment;
+        var result = SignatureHelpCore(request, cancellationToken);
+        return environment == selected ? result : null;
+    }
+
+    private SignatureHelpResult? SignatureHelpCore(CompletionRequest request, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         if (schema is not { } available || environment is not { } selected ||
             !TryGetRequestPosition(request, selected, out var target, out int root, out int offset) ||
@@ -223,6 +238,13 @@ internal sealed partial class ODataLanguageServer
 
     [JsonRpcMethod("textDocument/codeAction", UseSingleObjectParameterDeserialization = true)]
     public CodeAction[] CodeActions(CodeActionRequest request, CancellationToken cancellationToken)
+    {
+        var selected = environment;
+        var result = CodeActionsCore(request, cancellationToken);
+        return environment == selected ? result : [];
+    }
+
+    private CodeAction[] CodeActionsCore(CodeActionRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!TryGetOpenDocument(request.TextDocument, out var document) ||

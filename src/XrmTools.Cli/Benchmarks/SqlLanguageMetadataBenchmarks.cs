@@ -37,14 +37,24 @@ public class SqlLanguageMetadataBenchmarks
     private SystemTextJsonFormatter formatter = null!;
     private int version = 1;
     private int environmentNumber;
+    private DirectoryInfo? revisionDirectory;
+    private AuthenticationRevisionStore? revisions;
 
     [Params(false, true)]
     public bool CompactCompletion { get; set; }
+
+    [Params(true, false)]
+    public bool RevisionChecks { get; set; }
 
     [GlobalSetup]
     public async Task SetUpAsync()
     {
         handler = new MetadataHandler();
+        if (RevisionChecks)
+        {
+            revisionDirectory = Directory.CreateTempSubdirectory("xrmtools-sql-revisions-");
+            revisions = new AuthenticationRevisionStore(revisionDirectory.FullName);
+        }
         http = new HttpClient(handler);
         var connections = new BackendConnections(http, _ => new BackendAuthentication());
         lifetime = new CancellationTokenSource();
@@ -60,7 +70,8 @@ public class SqlLanguageMetadataBenchmarks
             (environment, table, token) => ExplorerTableMetadataReader.ReadDateBehaviorsAsync(
                 connections, Profile(environment), table, token),
             (environment, table, token) => ExplorerTableMetadataReader.ReadStringLengthsAsync(
-                connections, Profile(environment), table, token));
+                connections, Profile(environment), table, token),
+            RevisionChecks ? revisions!.ForProfile : null);
         formatter = new SystemTextJsonFormatter();
         client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();
@@ -324,6 +335,8 @@ public class SqlLanguageMetadataBenchmarks
         clientStream.Dispose();
         lifetime.Dispose();
         http.Dispose();
+        revisions?.Dispose();
+        revisionDirectory?.Delete(recursive: true);
     }
 
     private sealed class MetadataHandler : HttpMessageHandler

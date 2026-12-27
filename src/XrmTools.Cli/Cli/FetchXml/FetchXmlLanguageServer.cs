@@ -13,12 +13,23 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     ODataMetadataCache<ODataEnvironment, Dictionary<string, DataverseTableSuggestion>>? tables,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), ExplorerTableMetadata>? tableDetails,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string MetadataType), DataverseChoiceOptions>? choices,
-    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors)
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
+    Func<string, AuthenticationRevision>? revisions = null)
 {
     private readonly Dictionary<string, FetchXmlEditorDocument> documents = new(StringComparer.Ordinal);
     private readonly HashSet<Task> observedLoads = [];
     private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private ODataEnvironment? environment;
+    private readonly EditorEnvironment selectedEnvironment = new(revisions);
+    private bool identityRefresh;
+    private ODataEnvironment? environment
+    {
+        get
+        {
+            var current = selectedEnvironment.Get(out bool changed);
+            identityRefresh |= changed;
+            return current;
+        }
+    }
     private bool initialized;
     private bool shutdown;
 
@@ -26,7 +37,8 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
         Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>>? loadTables = null,
         Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>>? loadTable = null,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
-        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null)
+        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
+        Func<string, AuthenticationRevision>? revisions = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var dispatcher = new NonConcurrentSynchronizationContext(sticky: true);
@@ -54,19 +66,27 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             loadChoices is null ? null : new((key, token) => loadChoices(key.Environment, key.Column, key.MetadataType, token),
                 lifetime.Token, capacity: 128),
             loadDateBehaviors is null ? null : new((key, token) => loadDateBehaviors(key.Environment, key.Table, token),
-                lifetime.Token, capacity: 128));
+                lifetime.Token, capacity: 128), revisions);
         rpc.AddLocalRpcTarget(server);
         rpc.StartListening();
+        var monitor = revisions is null ? Task.Delay(Timeout.Infinite, lifetime.Token)
+            : EnvironmentRevisionMonitor.RunAsync(dispatcher, server.RefreshIdentityAsync, lifetime.Token);
 
         try
         {
-            await Task.WhenAny(rpc.Completion, server.exit.Task).WaitAsync(cancellationToken);
+            var completed = await Task.WhenAny(rpc.Completion, server.exit.Task, monitor).WaitAsync(cancellationToken);
+            if (completed == monitor) await monitor;
             if (!server.exit.Task.IsCompletedSuccessfully)
                 await rpc.Completion;
             else if (!await server.exit.Task)
                 throw new ConnectionException("The FetchXML language server received exit before shutdown.");
         }
-        finally { lifetime.Cancel(); }
+        finally
+        {
+            lifetime.Cancel();
+            try { await monitor; }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        }
     }
 
     [JsonRpcMethod("initialize", UseSingleObjectParameterDeserialization = true)]
@@ -130,6 +150,13 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     [JsonRpcMethod("textDocument/completion", UseSingleObjectParameterDeserialization = true)]
     public async Task<CompletionItem[]> Complete(CompletionRequest request, CancellationToken cancellationToken)
     {
+        var selected = environment;
+        var result = await CompleteCore(request, cancellationToken);
+        return environment == selected ? result : [];
+    }
+
+    private async Task<CompletionItem[]> CompleteCore(CompletionRequest request, CancellationToken cancellationToken)
+    {
         var uri = request.TextDocument.Uri;
         if (!documents.TryGetValue(uri, out var document))
             return [];
@@ -180,6 +207,13 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
     public async Task<HoverResult?> Hover(CompletionRequest request, CancellationToken cancellationToken)
     {
+        var selected = environment;
+        var result = await HoverCore(request, cancellationToken);
+        return environment == selected ? result : null;
+    }
+
+    private async Task<HoverResult?> HoverCore(CompletionRequest request, CancellationToken cancellationToken)
+    {
         var uri = request.TextDocument.Uri;
         if (!documents.TryGetValue(uri, out var document))
             return null;
@@ -215,6 +249,13 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     public async Task<FetchXmlRelationshipChoice[]?> Relationships(RelationshipRequest request, CancellationToken cancellationToken)
     {
         var selected = environment;
+        var result = await RelationshipsCore(request, cancellationToken);
+        return environment == selected ? result : null;
+    }
+
+    private async Task<FetchXmlRelationshipChoice[]?> RelationshipsCore(RelationshipRequest request, CancellationToken cancellationToken)
+    {
+        var selected = environment;
         if (selected is null || shutdown)
             return null;
 
@@ -247,10 +288,24 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             try { selected = new(selection.Name, EnvironmentProfile.ParseOrganizationUrl(selection.OrganizationUrl)); }
             catch (Exception exception) when (exception is ConnectionConfigurationException or ArgumentException) { }
         }
-        if (environment == selected)
+        var previous = environment;
+        selectedEnvironment.Select(selected);
+        selected = environment;
+        if (previous == selected)
             return Task.CompletedTask;
+        identityRefresh = false;
+        if (selected is not null)
+            _ = BindMetadata();
+        return RefreshDiagnosticsAsync();
+    }
 
-        environment = selected;
+    private Task RefreshIdentityAsync()
+    {
+        if (shutdown) return Task.CompletedTask;
+        selectedEnvironment.RecoverIfInterrupted();
+        var selected = environment;
+        if (!identityRefresh) return Task.CompletedTask;
+        identityRefresh = false;
         if (selected is not null)
             _ = BindMetadata();
         return RefreshDiagnosticsAsync();
@@ -329,6 +384,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
 
     private Task PublishDiagnosticsAsync(string uri, FetchXmlEditorDocument document)
     {
+        var selected = environment;
         var diagnostics = document.Document.Diagnostics.Select(diagnostic => ToWire(diagnostic, 1)).ToList();
         if (document.Document.Diagnostics.Count == 0 && BindMetadata() is { } binding)
         {
@@ -337,7 +393,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             diagnostics.AddRange(metadataDiagnostics.Select(diagnostic => ToWire(diagnostic, 2)));
         }
 
-        if (!document.UpdateDiagnostics(diagnostics))
+        if (environment != selected || !document.UpdateDiagnostics(diagnostics))
             return Task.CompletedTask;
         return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics",
             new DiagnosticNotification(uri, diagnostics.ToArray(), document.Version));

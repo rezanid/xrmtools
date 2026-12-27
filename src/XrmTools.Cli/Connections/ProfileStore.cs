@@ -20,7 +20,7 @@ public sealed record ProfileCatalog(Guid Revision, string? Current, EnvironmentP
     public string[]? VsixImports { get; init; }
 }
 
-public sealed class FileEnvironmentProfileStore(string directory) : IEnvironmentProfileStore
+public sealed class FileEnvironmentProfileStore(string directory, AuthenticationRevisionStore? revisions = null) : IEnvironmentProfileStore
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private string CatalogPath => Path.Combine(directory, "catalog.json");
@@ -199,15 +199,40 @@ public sealed class FileEnvironmentProfileStore(string directory) : IEnvironment
         ValidateCatalog(updated);
         updated = updated with { Revision = Guid.NewGuid(), Current = Find(updated, updated.Current)?.Name };
         var temporary = Path.Combine(directory, $".{Guid.NewGuid():N}.tmp");
+        var changes = new List<IDisposable>();
         try
         {
+            if (revisions is not null)
+            {
+                var names = current.Profiles.Select(profile => profile.Name)
+                    .Concat(updated.Profiles.Select(profile => profile.Name))
+                    .Distinct(Names)
+                    .Where(name => Find(current, name) != Find(updated, name))
+                    .OrderBy(name => name, Names);
+                foreach (var name in names)
+                    changes.Add(await revisions.ForProfile(name).BeginChangeAsync(cancellationToken).ConfigureAwait(false));
+            }
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 4096, FileOptions.Asynchronous))
                 await JsonSerializer.SerializeAsync(stream, updated, ProfileJson.Default.ProfileCatalog, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporary, CatalogPath, overwrite: true);
         }
-        finally { File.Delete(temporary); }
+        finally
+        {
+            try { File.Delete(temporary); }
+            finally
+            {
+                List<Exception>? failures = null;
+                for (int i = changes.Count - 1; i >= 0; i--)
+                {
+                    try { changes[i].Dispose(); }
+                    catch (Exception error) { (failures ??= []).Add(error); }
+                }
+                if (failures is not null)
+                    throw new AggregateException("Could not complete authentication revision updates.", failures);
+            }
+        }
     }
 
     private async Task<FileStream> LockAsync(CancellationToken cancellationToken)

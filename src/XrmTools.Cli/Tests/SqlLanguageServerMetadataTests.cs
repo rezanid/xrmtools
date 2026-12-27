@@ -4,11 +4,49 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Nerdbank.Streams;
 using StreamJsonRpc;
+using XrmTools.Connections;
 using XrmTools.Environments;
 using XrmTools.Cli.Sql;
 
 public sealed class SqlLanguageServerMetadataTests
 {
+    [Fact]
+    public async Task IdentityChangeSupersedesAnInFlightCatalogForTheSameEnvironment()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        using var directory = new TemporaryDirectory();
+        using var reader = new AuthenticationRevisionStore(directory.Path);
+        using var writer = new AuthenticationRevisionStore(directory.Path);
+        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldResult = new TaskCompletionSource<DataverseTableSuggestion[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int loads = 0;
+        await using var server = await LspHarness.StartAsync((environment, _) =>
+        {
+            Interlocked.Increment(ref loads);
+            if (environment.AuthenticationRevision == 0)
+            {
+                oldStarted.TrySetResult();
+                return oldResult.Task;
+            }
+            return Task.FromResult<DataverseTableSuggestion[]>([new("contact")]);
+        }, (_, _, _) => throw new InvalidOperationException("No table details expected."),
+            timeout.Token, reader.ForProfile);
+        const string uri = "file:///identity.xsql";
+        const string text = "SELECT name FROM ";
+        await server.SetEnvironmentAsync("Dev", "https://contoso.crm.dynamics.com/");
+        await server.OpenAsync(uri, text);
+        var pending = server.CompleteAsync(uri, text.Length, timeout.Token);
+        await oldStarted.Task.WaitAsync(timeout.Token);
+        using (await writer.ForProfile("Dev").BeginChangeAsync(timeout.Token)) { }
+        oldResult.SetResult([new("account")]);
+        Assert.Empty((await pending).EnumerateArray());
+        Assert.Equal("contact", await server.FirstCompletionLabelAsync(uri, text.Length, timeout.Token));
+        using (await writer.ForProfile("Other").BeginChangeAsync(timeout.Token)) { }
+        Assert.Equal("contact", await server.FirstCompletionLabelAsync(uri, text.Length, timeout.Token));
+        Assert.Equal(2, Volatile.Read(ref loads));
+    }
+
     [Fact]
     public async Task EnvironmentSwitchKeepsCatalogAndDetailsIsolatedAndReusesWarmEntries()
     {
@@ -111,11 +149,12 @@ public sealed class SqlLanguageServerMetadataTests
         public static async Task<LspHarness> StartAsync(
             Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>> loadTables,
             Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>> loadDetails,
-            CancellationToken token)
+            CancellationToken token, Func<string, AuthenticationRevision>? revisions = null)
         {
             var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
             var (clientStream, serverStream) = FullDuplexStream.CreatePair();
-            var server = SqlLanguageServer.RunAsync(serverStream, serverStream, loadTables, loadDetails, lifetime.Token);
+            var server = SqlLanguageServer.RunAsync(serverStream, serverStream, loadTables, loadDetails, lifetime.Token,
+                revisions: revisions);
             var formatter = new SystemTextJsonFormatter();
             var client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
             client.StartListening();

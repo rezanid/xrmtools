@@ -5,6 +5,7 @@ using Nerdbank.Streams;
 using StreamJsonRpc;
 using XrmTools.Cli;
 using XrmTools.Cli.FetchXml;
+using XrmTools.Connections;
 using XrmTools.Environments;
 using XrmTools.FetchXml;
 
@@ -12,6 +13,54 @@ namespace XrmTools.Cli.Tests;
 
 public sealed class FetchXmlLanguageServerTests
 {
+    [Fact]
+    public async Task IdentityChangeDiscardsLateMetadataForTheSameProfile()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        using var directory = new TemporaryDirectory();
+        using var reader = new AuthenticationRevisionStore(directory.Path);
+        using var writer = new AuthenticationRevisionStore(directory.Path);
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = new TaskCompletionSource<DataverseTableSuggestion[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (clientStream, serverStream) = FullDuplexStream.CreatePair();
+        using var clientTransport = clientStream;
+        using var serverTransport = serverStream;
+        var server = FetchXmlLanguageServer.RunAsync(serverStream, serverStream, token, (environment, _) =>
+        {
+            if (environment.AuthenticationRevision != 0)
+                return Task.FromResult<DataverseTableSuggestion[]>([new("contact")]);
+            requested.TrySetResult();
+            return old.Task;
+        }, revisions: reader.ForProfile);
+        using var formatter = new SystemTextJsonFormatter();
+        using var client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
+        client.StartListening();
+        await client.InvokeWithParameterObjectAsync<JsonElement>("initialize", new { }, token);
+        await client.NotifyWithParameterObjectAsync("xrmtools/fetchxml/setEnvironment",
+            new { name = "Dev", organizationUrl = "https://contoso.crm.dynamics.com/" });
+        const string uri = "file:///identity.fetchxml";
+        const string prefix = "<fetch><entity name='";
+        await client.NotifyWithParameterObjectAsync("textDocument/didOpen",
+            new { textDocument = new { uri, version = 1, text = prefix + "' /></fetch>" } });
+        await requested.Task.WaitAsync(token);
+        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        Assert.Equal("contact", await CompleteAsync());
+        old.SetResult([new("account")]);
+        Assert.Equal("contact", await CompleteAsync());
+        await client.InvokeWithCancellationAsync("shutdown", [], token);
+        await client.NotifyAsync("exit");
+        await server.WaitAsync(token);
+
+        async Task<string?> CompleteAsync()
+        {
+            var result = await client.InvokeWithParameterObjectAsync<JsonElement>("textDocument/completion",
+                new { textDocument = new { uri }, position = new { line = 0, character = prefix.Length } }, token);
+            return Assert.Single(result.EnumerateArray()).GetProperty("label").GetString();
+        }
+    }
+
     [Fact]
     public async Task FirstQuoteCompletionReturnsColumnsWhenMetadataArrivesDuringTheRequest()
     {

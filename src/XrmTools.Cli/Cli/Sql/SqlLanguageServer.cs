@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using XrmTools.Connections;
 using XrmTools.Environments;
 using XrmTools.Runtime.Sql;
 using XrmTools.Sql;
@@ -19,7 +20,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), ExplorerTableMetadata> details,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string Type), DataverseChoiceOptions>? choices,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
-    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, int?>>? stringLengths)
+    ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, int?>>? stringLengths,
+    Func<string, AuthenticationRevision>? revisions = null)
 {
     private static readonly (string Name, string Signature, string Operator)[] PredicateFunctions =
     [
@@ -47,7 +49,21 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConditionalWeakTable<DataverseTableSuggestion[], SqlCompletionLabel[]> sortedTables = new();
     private readonly ConditionalWeakTable<ExplorerTableMetadata, SqlCompletionLabel[]> sortedColumns = new();
-    private ODataEnvironment? environment;
+    private readonly EditorEnvironment selectedEnvironment = new(revisions);
+    private bool identityRefresh;
+    private ODataEnvironment? environment
+    {
+        get
+        {
+            var current = selectedEnvironment.Get(out bool changed);
+            if (changed)
+            {
+                environmentRevision++;
+                identityRefresh = true;
+            }
+            return current;
+        }
+    }
     private long environmentRevision;
     private bool initialized;
     private bool shutdown;
@@ -58,7 +74,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         Func<ODataEnvironment, string, CancellationToken, Task<ExplorerTableMetadata>> loadDetails, CancellationToken token,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
-        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null)
+        Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null,
+        Func<string, AuthenticationRevision>? revisions = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var formatter = new LspFormatter
@@ -71,25 +88,35 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
                 DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
             }
         };
+        var dispatcher = new NonConcurrentSynchronizationContext(sticky: true);
         using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(output, input, formatter) { SubType = "vscode-jsonrpc" })
         {
-            SynchronizationContext = new NonConcurrentSynchronizationContext(sticky: true)
+            SynchronizationContext = dispatcher
         };
         var server = new SqlLanguageServer(rpc, new(loadTables, lifetime.Token),
             new((key, ct) => loadDetails(key.Environment, key.Table, ct), lifetime.Token, capacity: 128),
             loadChoices is null ? null : new((key, ct) => loadChoices(key.Environment, key.Column, key.Type, ct), lifetime.Token, capacity: 128),
             loadDateBehaviors is null ? null : new((key, ct) => loadDateBehaviors(key.Environment, key.Table, ct), lifetime.Token, capacity: 128),
-            loadStringLengths is null ? null : new((key, ct) => loadStringLengths(key.Environment, key.Table, ct), lifetime.Token, capacity: 128));
+            loadStringLengths is null ? null : new((key, ct) => loadStringLengths(key.Environment, key.Table, ct), lifetime.Token, capacity: 128),
+            revisions);
         rpc.AddLocalRpcTarget(server);
         rpc.StartListening();
+        var monitor = revisions is null ? Task.Delay(Timeout.Infinite, lifetime.Token)
+            : EnvironmentRevisionMonitor.RunAsync(dispatcher, server.RefreshIdentityAsync, lifetime.Token);
         try
         {
-            await Task.WhenAny(rpc.Completion, server.exit.Task).WaitAsync(token);
+            var completed = await Task.WhenAny(rpc.Completion, server.exit.Task, monitor).WaitAsync(token);
+            if (completed == monitor) await monitor;
             if (!server.exit.Task.IsCompletedSuccessfully) await rpc.Completion;
             else if (!await server.exit.Task)
                 throw new XrmTools.Connections.ConnectionException("The SQL language server received exit before shutdown.");
         }
-        finally { lifetime.Cancel(); }
+        finally
+        {
+            lifetime.Cancel();
+            try { await monitor; }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        }
     }
 
     [JsonRpcMethod("initialize", UseSingleObjectParameterDeserialization = true)]
@@ -164,6 +191,13 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     [JsonRpcMethod("xrmtools/sql/explorerDrop", UseSingleObjectParameterDeserialization = true)]
     public async Task<SqlDropResponse> ExplorerDrop(SqlDropRequest request, CancellationToken token)
     {
+        var selected = environment;
+        var result = await ExplorerDropCore(request, token);
+        return environment == selected ? result : new(Message: "The environment changed. Try again.");
+    }
+
+    private async Task<SqlDropResponse> ExplorerDropCore(SqlDropRequest request, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         if (environment is { } selected && SqlExplorerDrop.FindRelationshipTarget(request) is { } query)
         {
@@ -172,7 +206,8 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
             var metadata = details.GetOrLoad(key);
             if (metadata.Pending is { } pending && metadata.Value is null)
             {
-                if (!await WaitForMetadataAsync(pending, token, timeoutMilliseconds: 4_000) || revision != environmentRevision)
+                if (!await WaitForMetadataAsync(pending, token, timeoutMilliseconds: 4_000) ||
+                    environment != selected || revision != environmentRevision)
                     return new(Message: "Could not load relationships for this drop. Try again.");
                 metadata = details.GetOrLoad(key);
             }
@@ -195,15 +230,34 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     public Task SetEnvironment(EnvironmentSelection selection)
     {
         if (shutdown) return Task.CompletedTask;
-        environment = !string.IsNullOrWhiteSpace(selection.Name) &&
+        selectedEnvironment.Select(!string.IsNullOrWhiteSpace(selection.Name) &&
             Uri.TryCreate(selection.OrganizationUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
-            ? new(selection.Name, url) : null;
+            ? new(selection.Name, url) : null);
+        _ = environment;
+        identityRefresh = false;
         environmentRevision++;
+        return Task.WhenAll(documents.ToArray().Select(pair => ValidateAsync(pair.Key, pair.Value)));
+    }
+
+    private Task RefreshIdentityAsync()
+    {
+        if (shutdown) return Task.CompletedTask;
+        selectedEnvironment.RecoverIfInterrupted();
+        _ = environment;
+        if (!identityRefresh) return Task.CompletedTask;
+        identityRefresh = false;
         return Task.WhenAll(documents.ToArray().Select(pair => ValidateAsync(pair.Key, pair.Value)));
     }
 
     [JsonRpcMethod("textDocument/completion", UseSingleObjectParameterDeserialization = true)]
     public async Task<object> Complete(CompletionRequest request, CancellationToken token)
+    {
+        var selected = environment;
+        var result = await CompleteCore(request, token);
+        return environment == selected ? result : Array.Empty<CompletionItem>();
+    }
+
+    private async Task<object> CompleteCore(CompletionRequest request, CancellationToken token)
     {
         var uri = request.TextDocument.Uri;
         if (!documents.TryGetValue(uri, out var document) || SqlTextPosition.Offset(document.Text, request.Position) is not int caret)
@@ -365,6 +419,13 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
     public async Task<HoverResult?> Hover(CompletionRequest request, CancellationToken token)
     {
+        var selected = environment;
+        var result = await HoverCore(request, token);
+        return environment == selected ? result : null;
+    }
+
+    private async Task<HoverResult?> HoverCore(CompletionRequest request, CancellationToken token)
+    {
         var uri = request.TextDocument.Uri;
         if (!documents.TryGetValue(uri, out var document) ||
             SqlTextPosition.Offset(document.Text, request.Position) is not int offset)
@@ -508,8 +569,11 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         }
     }
 
-    private bool IsCurrent(string uri, Document document, long revision) =>
-        revision == environmentRevision && documents.TryGetValue(uri, out var current) && ReferenceEquals(current, document);
+    private bool IsCurrent(string uri, Document document, long revision)
+    {
+        _ = environment;
+        return revision == environmentRevision && documents.TryGetValue(uri, out var current) && ReferenceEquals(current, document);
+    }
 
     private Task Publish(string uri, int? version, Diagnostic[] diagnostics) =>
         rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", new DiagnosticNotification(uri, diagnostics, version));

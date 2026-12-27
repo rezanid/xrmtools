@@ -13,6 +13,10 @@ internal sealed class CliComposition : IDisposable
 
     private readonly Lazy<string> dataDirectory = new(ResolveDataDirectory);
     private readonly Lazy<HttpClient> http = new(CreateHttpClient);
+    private readonly Lazy<AuthenticationRevisionStore> revisions;
+
+    public CliComposition() =>
+        revisions = new(() => new AuthenticationRevisionStore(Path.Combine(dataDirectory.Value, "auth-revisions")));
 
     private static HttpClient CreateHttpClient()
     {
@@ -33,7 +37,7 @@ internal sealed class CliComposition : IDisposable
         return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
-    private FileEnvironmentProfileStore CreateProfileStore() => new(Path.Combine(dataDirectory.Value, "profiles"));
+    private FileEnvironmentProfileStore CreateProfileStore() => new(Path.Combine(dataDirectory.Value, "profiles"), revisions.Value);
 
     public CliApplication CreateApplication()
     {
@@ -48,8 +52,8 @@ internal sealed class CliComposition : IDisposable
              new CliGroup("fetchxml", "Work with FetchXML queries.",
                  [new("lsp", "Run the FetchXML language server over standard I/O.", null, [new("--stdio", null, Required: true)],
                      ServeFetchXmlAsync),
-                  new FetchXmlRunCommand(profiles, new(() => new(http.Value, profile => CreateAuthentication(profile)))).Command]),
-             new SqlCommands(profiles, new(() => new(http.Value, profile => CreateAuthentication(profile)))).Group(ServeSqlAsync),
+                  new FetchXmlRunCommand(profiles, new(() => CreateConnections(profiles.Value))).Command]),
+                  new SqlCommands(profiles, new(() => CreateConnections(profiles.Value))).Group(ServeSqlAsync),
              new CliGroup("backend", "Host the local editor backend.",
                  [new("serve", "Run the versioned standard-I/O backend protocol.", null, [],
                      ServeAsync)])]);
@@ -60,7 +64,7 @@ internal sealed class CliComposition : IDisposable
         using var input = Console.OpenStandardInput();
         await using var output = Console.OpenStandardOutput();
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
-        var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
+        var connections = new Lazy<BackendConnections>(() => CreateConnections(profiles.Value));
         await SqlLanguageServer.RunAsync(input, output,
             async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
                 connections.Value, await FindProfileAsync(environment, token), token),
@@ -73,7 +77,8 @@ internal sealed class CliComposition : IDisposable
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,
                 await FindProfileAsync(environment, token), table, token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadStringLengthsAsync(connections.Value,
-                await FindProfileAsync(environment, token), table, token));
+                await FindProfileAsync(environment, token), table, token),
+            name => revisions.Value.ForProfile(name));
 
         async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
         {
@@ -88,7 +93,7 @@ internal sealed class CliComposition : IDisposable
         using var input = Console.OpenStandardInput();
         await using var output = Console.OpenStandardOutput();
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
-        var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
+        var connections = new Lazy<BackendConnections>(() => CreateConnections(profiles.Value));
         await FetchXmlLanguageServer.RunAsync(input, output, context.CancellationToken,
             async (environment, token) => await ExplorerTableMetadataReader.ListTableSuggestionsFromRuntimeAsync(
                 connections.Value, await FindProfileAsync(environment, token), token, includeDisplayNames: false),
@@ -97,7 +102,8 @@ internal sealed class CliComposition : IDisposable
             async (environment, column, metadataType, token) => await DataverseChoiceOptions.LoadAsync(
                 connections.Value, await FindProfileAsync(environment, token), column, metadataType, token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,
-                await FindProfileAsync(environment, token), table, token));
+                await FindProfileAsync(environment, token), table, token),
+            name => revisions.Value.ForProfile(name));
 
         async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
         {
@@ -112,7 +118,7 @@ internal sealed class CliComposition : IDisposable
         using var input = Console.OpenStandardInput();
         await using var output = Console.OpenStandardOutput();
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
-        var connections = new Lazy<BackendConnections>(() => new(http.Value, profile => CreateAuthentication(profile)));
+        var connections = new Lazy<BackendConnections>(() => CreateConnections(profiles.Value));
         await ODataLanguageServer.RunAsync(input, output, context.CancellationToken,
             async (environment, token) => await (await CreateMetadataSessionAsync(environment, token))
                 .GetODataSchemaAsync(),
@@ -121,7 +127,8 @@ internal sealed class CliComposition : IDisposable
             LoadChoiceOptionsAsync,
             async (environment, column, token) => await (await CreateMetadataSessionAsync(environment, token))
                 .GetColumnDetailsAsync(column.Table, column.Column),
-            () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync), LoadDateBehaviorsAsync, LoadTablesAsync);
+            () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync), LoadDateBehaviorsAsync, LoadTablesAsync,
+            name => revisions.Value.ForProfile(name));
 
         async Task<IDataverseODataMetadataSession> CreateMetadataSessionAsync(ODataEnvironment environment, CancellationToken token) =>
             new DataverseMetadataSession(await FindProfileAsync(environment, token), connections.Value, token);
@@ -191,9 +198,14 @@ internal sealed class CliComposition : IDisposable
     {
         using var input = new StreamReader(Console.OpenStandardInput());
         await using var output = new StreamWriter(Console.OpenStandardOutput());
-        var server = new BackendServer(CreateProfileStore(), new BackendConnections(http.Value, profile => CreateAuthentication(profile)), TestProfileAsync);
+        var profiles = CreateProfileStore();
+        var server = new BackendServer(profiles, CreateConnections(profiles), TestProfileAsync);
         await server.RunAsync(input, output, context.CancellationToken);
     }
+
+    private BackendConnections CreateConnections(IEnvironmentProfileStore profiles) =>
+        new(http.Value, profile => CreateAuthentication(profile), revisions.Value,
+            async (profile, token) => profile == await profiles.FindAsync(profile.Name, token).ConfigureAwait(false));
 
     private IDataverseConnection CreateAppConnection(AppAuthenticationProfile profile)
     {
@@ -209,9 +221,10 @@ internal sealed class CliComposition : IDisposable
         IEnvironmentAuthentication CreateMsal(Guid id) =>
             new MsalEnvironmentAuthentication(new EntraPublicClientSettings(clientId, id), authDirectory);
 
-        return tenantId is Guid configured
+        IEnvironmentAuthentication authentication = tenantId is Guid configured
             ? CreateMsal(configured)
             : new TenantDiscoveringAuthentication(http.Value, authDirectory, clientId, CreateMsal);
+        return cacheDirectory is null ? new RevisionedEnvironmentAuthentication(authentication, revisions.Value) : authentication;
     }
 
     private async Task<WhoAmIResult> TestProfileAsync(EnvironmentProfile profile, InteractiveSignInMethod? method, nint owner,
@@ -258,5 +271,7 @@ internal sealed class CliComposition : IDisposable
     {
         if (http.IsValueCreated)
             http.Value.Dispose();
+        if (revisions.IsValueCreated)
+            revisions.Value.Dispose();
     }
 }

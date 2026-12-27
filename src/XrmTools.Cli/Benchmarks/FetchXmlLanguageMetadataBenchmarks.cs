@@ -50,14 +50,24 @@ public class FetchXmlLanguageMetadataBenchmarks
     private SystemTextJsonFormatter formatter = null!;
     private int version = 1;
     private int environmentNumber;
+    private DirectoryInfo? revisionDirectory;
+    private AuthenticationRevisionStore? revisions;
 
     [Params("Explorer", "FetchXml")]
     public string ProjectionMode { get; set; } = null!;
+
+    [Params(true, false)]
+    public bool RevisionChecks { get; set; }
 
     [GlobalSetup]
     public async Task SetUpAsync()
     {
         handler = new();
+        if (RevisionChecks)
+        {
+            revisionDirectory = Directory.CreateTempSubdirectory("xrmtools-fetch-revisions-");
+            revisions = new AuthenticationRevisionStore(revisionDirectory.FullName);
+        }
         http = new(handler);
         connections = new BackendConnections(http, _ => new BackendAuthentication());
         lifetime = new();
@@ -80,7 +90,8 @@ public class FetchXmlLanguageMetadataBenchmarks
             (environment, column, type, token) => DataverseChoiceOptions.LoadAsync(
                 connections, Profile(environment), column, type, token),
             (environment, table, token) => ExplorerTableMetadataReader.ReadDateBehaviorsAsync(
-                connections, Profile(environment), table, token));
+                connections, Profile(environment), table, token),
+            RevisionChecks ? revisions!.ForProfile : null);
         formatter = new();
         client = new(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();
@@ -515,6 +526,8 @@ public class FetchXmlLanguageMetadataBenchmarks
         clientStream.Dispose();
         lifetime.Dispose();
         http.Dispose();
+        revisions?.Dispose();
+        revisionDirectory?.Delete(recursive: true);
     }
 
     private sealed class MetadataHandler : HttpMessageHandler

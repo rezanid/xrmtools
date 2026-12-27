@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Nerdbank.Streams;
+using XrmTools.Connections;
 
 namespace XrmTools.Cli.Tests;
 
@@ -69,7 +70,15 @@ public sealed partial class ODataLanguageServerTests
         var (client, server) = FullDuplexStream.CreatePair();
         using var clientStream = client;
         using var serverStream = server;
-        var running = ODataLanguageServer.RunAsync(server, server, token, (_, _) => Task.FromResult(schema));
+        using var directory = new TemporaryDirectory();
+        using var revisions = new AuthenticationRevisionStore(directory.Path);
+        bool measureRevisions = Environment.GetEnvironmentVariable("XRMTOOLS_MEASURE_LSP_REVISIONS") == "1";
+        int metadataLoads = 0;
+        var running = ODataLanguageServer.RunAsync(server, server, token, (_, _) =>
+        {
+            Interlocked.Increment(ref metadataLoads);
+            return Task.FromResult(schema);
+        }, revisions: measureRevisions ? revisions.ForProfile : null);
         await RequestAsync(client, client, "initialize", initialize);
         await NotifyAsync(client, "xrmtools/odata/setEnvironment", new { name = "bench", organizationUrl = "https://bench.example.invalid" });
         await NotifyAsync(client, "textDocument/didOpen", new { textDocument = document });
@@ -89,11 +98,13 @@ public sealed partial class ODataLanguageServerTests
         await RequestAsync(client, client, "shutdown");
         await NotifyAsync(client, "exit");
         await running.WaitAsync(token);
+        Assert.Equal(1, Volatile.Read(ref metadataLoads));
 
         Report("Process start through initialize", startup);
         Report("First completion (query option)", firstCompletion);
         Report("Warm completion (in-memory, 100 columns)", warm);
         Console.WriteLine($"Warm allocation, client + server: {bytes / warm.Length:N0} B/op");
+        Console.WriteLine($"Revision checks: {(measureRevisions ? "enabled" : "disabled")}; metadata loads: {metadataLoads}");
 
         async Task CompleteAsync()
         {

@@ -67,6 +67,32 @@ public sealed class DataverseODataSchemaTests
         Assert.Equal(2, loads);
     }
 
+    [Fact]
+    public async Task LateOldRevisionLoadCannotPopulateTheNewRevision()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldResult = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldEnvironment = new ODataEnvironment("Dev", new Uri("https://a.example.invalid"), 2);
+        var newEnvironment = oldEnvironment with { AuthenticationRevision = 4 };
+        var cache = new ODataMetadataCache<ODataEnvironment, string>((environment, _) =>
+        {
+            if (environment == newEnvironment) return Task.FromResult("new identity");
+            oldStarted.TrySetResult();
+            return oldResult.Task;
+        }, token);
+        var old = cache.GetOrLoad(oldEnvironment);
+        await oldStarted.Task.WaitAsync(token);
+        var current = cache.GetOrLoad(newEnvironment);
+        Assert.Null(current.Value);
+        await current.Pending!.WaitAsync(token);
+        Assert.Equal("new identity", cache.GetOrLoad(newEnvironment).Value);
+        oldResult.SetResult("old identity");
+        await old.Pending!.WaitAsync(token);
+        Assert.Equal("old identity", cache.GetOrLoad(oldEnvironment).Value);
+        Assert.Equal("new identity", cache.GetOrLoad(newEnvironment).Value);
+    }
+
     internal static async Task<DataverseODataSchema> ReadSchemaAsync(string set, params string[] additionalSets)
     {
         var extraEntitySets = string.Concat(additionalSets.Select(additionalSet =>
