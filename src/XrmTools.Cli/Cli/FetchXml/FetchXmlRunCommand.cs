@@ -7,36 +7,38 @@ namespace XrmTools.Cli.FetchXml;
 
 internal sealed class FetchXmlRunCommand(Lazy<IEnvironmentProfileStore> profiles, Lazy<BackendConnections> connections)
 {
-    internal CliCommand Command => new("run", "Run a FetchXML file and stream the query results.", "file",
-        [new("--environment", "<name>", Required: false),
+    private static readonly CliOutput[] Outputs = [CliOutput.Rows,
+        new("csv", """{"type":"string","contentMediaType":"text/csv"}"""),
+        new("markdown", """{"type":"string","contentMediaType":"text/markdown"}""")];
+
+    internal CliCommand Command => new("run", "Run a FetchXML query and stream the results.",
+        [CliArgument.QueryFile],
+        [CliOption.Environment, CliOption.Query,
             CliOption.RepeatedParameter,
-            new("--params-file", "<file.json>", Required: false),
-            new("--output", "<json|csv|markdown>", Required: false),
-            new("--output-file", "<path>", Required: false),
-            new("--expect-rows", "<count>", Required: false)], RunAsync);
+            new("--params-file", "<file.json>", "Read named parameters from a JSON file."),
+            CliOption.Format(Outputs),
+            CliOption.Output,
+            new("--expect-rows", "<count>", "Assert the exact number of rows returned.", NonnegativeInteger: true)],
+        RunAsync, Outputs, HasQuerySource: true);
 
     private async Task RunAsync(CommandContext context)
     {
         var token = context.CancellationToken;
         var options = context.Options;
-        var format = options.GetValueOrDefault("--output") switch
+        var format = options.GetValueOrDefault("--format") switch
         {
             null or "json" => FetchXmlExportFormat.Json,
             "csv" => FetchXmlExportFormat.Csv,
             "markdown" => FetchXmlExportFormat.Markdown,
-            _ => throw new ConnectionConfigurationException("Use --output json, csv, or markdown.")
+            _ => throw new InvalidOperationException("Unexpected FetchXML output format.")
         };
         long? expectedRows = null;
         if (options.GetValueOrDefault("--expect-rows") is { } count)
-        {
-            if (!long.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var expected))
-                throw new ConnectionConfigurationException("--expect-rows requires a nonnegative integer.");
-            expectedRows = expected;
-        }
+            expectedRows = long.Parse(count, NumberStyles.None, CultureInfo.InvariantCulture);
 
-        var path = Path.GetFullPath(context.Argument!);
+        var path = context.Argument is { } file and not "-" ? Path.GetFullPath(file) : null;
         var paramsFile = options.GetValueOrDefault("--params-file");
-        var destination = options.GetValueOrDefault("--output-file");
+        var destination = options.GetValueOrDefault("--output");
         if (destination is not null)
         {
             destination = Path.GetFullPath(destination);
@@ -46,7 +48,7 @@ internal sealed class FetchXmlRunCommand(Lazy<IEnvironmentProfileStore> profiles
                 throw new ConnectionConfigurationException("Choose an output file different from the query and parameters files.");
         }
 
-        var input = await FetchXmlRunInput.ReadAsync(path, paramsFile, context.GetRepeatedValues("--param"), token);
+        var input = await FetchXmlRunInput.ParseAsync(await context.ReadQueryAsync(), paramsFile, context.GetRepeatedValues("--param"), token);
         var profile = await EnvironmentCommands.FindProfileAsync(profiles.Value, context);
         try
         {
@@ -59,7 +61,7 @@ internal sealed class FetchXmlRunCommand(Lazy<IEnvironmentProfileStore> profiles
         catch (SignInRequiredException)
         {
             throw new ConnectionException(profile.AppAuthentication is null
-                ? $"Run 'xrmtools env login --environment {profile.Name}' and retry."
+                ? $"Run 'xrmtools env login --env {profile.Name}' and retry."
                 : "Dataverse rejected the application token. Check the tenant and the Dataverse application user.");
         }
         catch (HttpRequestException)

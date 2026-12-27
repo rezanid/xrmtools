@@ -224,7 +224,7 @@ ORDER BY o.estimatedclosedate, o.opportunityid;
 Visual Studio prompts for `period` and `year`. In the terminal, pass both parameters and use values valid for the selected organization.
 
 ```powershell
-xrmtools sql execute fiscal-opportunities.xsql --env dev --param period=3 --param year=2026
+xrmtools sql run fiscal-opportunities.xsql --env dev --param period=3 --param year=2026
 ```
 
 In **View FetchXML**, the condition shows the period first and the year second.
@@ -259,7 +259,7 @@ ORDER BY c.createdon DESC, c.contactid;
 In the terminal, pass the day count using the existing parameter flag.
 
 ```powershell
-xrmtools sql execute recent-contacts.xsql --env dev --param days=7
+xrmtools sql run recent-contacts.xsql --env dev --param days=7
 ```
 
 Compare two date/time columns on the same contact. This uses a column comparison alongside a filter on a literal value.

@@ -25,7 +25,7 @@
 # ORDER BY c.fullname;
 # Repeat with NOT_CONTAINS_CHOICES in place of CONTAINS_CHOICES.
 # Save each SQL query as choices.xsql and run with the four returned IDs:
-# xrmtools sql execute choices.xsql --env SAND-US --param one=ONE_ID --param all=ALL_ID --param none=NONE_ID --param empty=EMPTY_ID
+# xrmtools sql run choices.xsql --env SAND-US --param one=ONE_ID --param all=ALL_ID --param none=NONE_ID --param empty=EMPTY_ID
 #
 # FetchXML: replace the four ID placeholders with the returned IDs and compare each result set.
 # <fetch><entity name="contact">

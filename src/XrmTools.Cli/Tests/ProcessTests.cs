@@ -6,15 +6,45 @@ namespace XrmTools.Cli.Tests;
 public sealed class ProcessTests(ITestOutputHelper log)
 {
     [Fact]
+    public async Task ExecutableDiscoveryWorksWithAnUnusableProfileDirectory()
+    {
+        var help = await RunProcessAsync("relative-home", "--help", "-f", "json");
+        Assert.Equal(0, help.Code);
+        Assert.Empty(help.Error);
+        using var discovery = System.Text.Json.JsonDocument.Parse(help.Output);
+        Assert.Equal("xrmtools", discovery.RootElement.GetProperty("name").GetString());
+
+        var schema = await RunProcessAsync("relative-home", "sql", "run", "--schema");
+        Assert.Equal(0, schema.Code);
+        Assert.Empty(schema.Error);
+        using var schemas = System.Text.Json.JsonDocument.Parse(schema.Output);
+        Assert.Equal("array", schemas.RootElement.GetProperty("output").GetProperty("$defs")
+            .GetProperty("json").GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task SqlValidationAcceptsInlineQueryAndRedirectedStdin()
+    {
+        using var data = new TemporaryDirectory();
+        const string query = "SELECT name FROM account";
+        var inline = await RunProcessAsync(data.Path, "sql", "validate", "-q", query);
+        var stdin = await RunProcessWithInputAsync(data.Path, null, query, "sql", "validate", "-");
+        Assert.Equal(0, inline.Code);
+        Assert.Empty(inline.Error);
+        Assert.Contains("SQL syntax is valid", inline.Output);
+        Assert.Equal(inline, stdin);
+    }
+
+    [Fact]
     public async Task RealExecutablePersistsProfilesAndSeparatesOutputStreams()
     {
         using var data = new TemporaryDirectory();
         var help = await RunProcessAsync(data.Path, "--help");
         Assert.Equal(0, help.Code);
-        Assert.Contains("env|environment", help.Output);
+        Assert.Contains("Connections:", help.Output);
         Assert.Empty(help.Error);
 
-        var add = await RunProcessAsync(data.Path, "environment", "add", "dev", "--url", "https://contoso.crm.dynamics.com", "--no-login");
+        var add = await RunProcessAsync(data.Path, "env", "add", "dev", "--url", "https://contoso.crm.dynamics.com", "--no-login");
         Assert.Equal(0, add.Code);
         Assert.Contains("Added dev", add.Output);
         Assert.Empty(add.Error);
@@ -27,13 +57,13 @@ public sealed class ProcessTests(ITestOutputHelper log)
         var selected = await RunProcessAsync(data.Path, "env", "use", "DEV");
         Assert.Equal(0, selected.Code);
         Assert.Contains("Current environment: dev", selected.Output);
-        var markedList = await RunProcessAsync(data.Path, "environment", "list");
+        var markedList = await RunProcessAsync(data.Path, "env", "list");
         Assert.StartsWith("* dev", markedList.Output);
 
-        var failure = await RunProcessAsync(data.Path, "environment", "whoami", "--output", "json");
+        var failure = await RunProcessAsync(data.Path, "env", "whoami", "--format", "json");
         Assert.Equal(1, failure.Code);
         Assert.Empty(failure.Output);
-        Assert.Contains("xrmtools env login --environment dev", failure.Error);
+        Assert.Contains("xrmtools env login --env dev", failure.Error);
     }
 
     [Fact]
@@ -43,7 +73,7 @@ public sealed class ProcessTests(ITestOutputHelper log)
         var added = await RunProcessAsync(data.Path, "env", "add", "dev", "--url", "https://contoso.crm.dynamics.com", "--no-login");
         Assert.Equal(0, added.Code);
 
-        var failure = await RunProcessAsync(data.Path, "env", "whoami", "--environment", "dev", "--auth", "federated", "--output", "json");
+        var failure = await RunProcessAsync(data.Path, "env", "whoami", "--env", "dev", "--auth", "federated", "--format", "json");
         Assert.Equal(2, failure.Code);
         Assert.Empty(failure.Output);
         Assert.Contains("Unknown option", failure.Error);
@@ -92,7 +122,7 @@ public sealed class ProcessTests(ITestOutputHelper log)
                 Path.Combine(storedProfiles, "catalog.json"), TestContext.Current.CancellationToken));
 
             // An existing profile must work without the original ID variables and request only its own credential.
-            var missing = await RunProcessAsync(data.Path, "env", "whoami", "--environment", name, "--output", "json");
+            var missing = await RunProcessAsync(data.Path, "env", "whoami", "--env", name, "--format", "json");
             Assert.Equal(2, missing.Code);
             Assert.Empty(missing.Output);
             Assert.Contains($"Set {credential}", missing.Error);
@@ -216,7 +246,7 @@ public sealed class ProcessTests(ITestOutputHelper log)
         var auth = new FakeAuthentication();
         using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(Fakes.SuccessResponse())));
         var app = Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth));
-        string[] args = ["environment", "whoami", "--environment", "Dev", "--output", "json"];
+        string[] args = ["env", "whoami", "--env", "Dev", "--format", "json"];
         for (var index = 0; index < 20; index++)
             Assert.Equal(0, await app.RunAsync(args, TextWriter.Null, TextWriter.Null, TestContext.Current.CancellationToken));
 
@@ -261,14 +291,19 @@ public sealed class ProcessTests(ITestOutputHelper log)
     private static Task<(int Code, string Output, string Error)> RunProcessAsync(string data, params string[] args) =>
         RunProcessAsync(data, null, args);
 
-    private static async Task<(int Code, string Output, string Error)> RunProcessAsync(string data,
-        IReadOnlyDictionary<string, string>? variables, params string[] args)
+    private static Task<(int Code, string Output, string Error)> RunProcessAsync(string data,
+        IReadOnlyDictionary<string, string>? variables, params string[] args) =>
+        RunProcessWithInputAsync(data, variables, null, args);
+
+    private static async Task<(int Code, string Output, string Error)> RunProcessWithInputAsync(string data,
+        IReadOnlyDictionary<string, string>? variables, string? input, params string[] args)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "xrmtools.exe" : "xrmtools");
         var start = new ProcessStartInfo(executable)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            RedirectStandardInput = input is not null,
             UseShellExecute = false
         };
         start.Environment["XRMTOOLS_HOME"] = data;
@@ -289,6 +324,11 @@ public sealed class ProcessTests(ITestOutputHelper log)
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
+            if (input is not null)
+            {
+                await process.StandardInput.WriteAsync(input.AsMemory(), timeout.Token);
+                process.StandardInput.Close();
+            }
             await process.WaitForExitAsync(timeout.Token);
             return (process.ExitCode, await output, await error);
         }

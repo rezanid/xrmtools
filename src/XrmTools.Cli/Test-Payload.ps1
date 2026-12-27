@@ -20,6 +20,10 @@ function Invoke-Cli {
 
 try {
     if ((Invoke-Cli --version) -notmatch '^\d+\.\d+\.\d+') { throw 'Missing CLI version' }
+    $help = Invoke-Cli --help -f json | ConvertFrom-Json
+    if ('sql' -notin $help.resources.name) { throw 'SQL resource missing from discovery' }
+    $schema = Invoke-Cli sql run --schema | ConvertFrom-Json
+    if ($schema.output.'$defs'.json.type -ne 'array') { throw 'Missing SQL row output schema' }
     Invoke-Cli env add smoke --url https://contoso.crm.dynamics.com --no-login | Out-Null
     Invoke-Cli env use smoke | Out-Null
     if ((Invoke-Cli env list) -notmatch '^\* smoke\s+https://contoso\.crm\.dynamics\.com/') {

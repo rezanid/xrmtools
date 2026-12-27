@@ -9,11 +9,12 @@ public sealed class CommandTests
 {
     [Theory]
     [InlineData("--help", "Xrm Tools CLI")]
-    [InlineData("environment --help", "whoami")]
     [InlineData("env --help", "whoami")]
-    [InlineData("environment add --help", "--url")]
-    [InlineData("environment whoami -h", "--output <text|json>")]
+    [InlineData("env add --help", "--url")]
+    [InlineData("env whoami -h", "-f, --format <format>")]
     [InlineData("--version", "1.0.0")]
+    [InlineData("env --version", "1.0.0")]
+    [InlineData("env add --version", "1.0.0")]
     public async Task HelpAndVersionUseStdout(string command, string expected)
     {
         using var composition = new CliComposition();
@@ -25,18 +26,19 @@ public sealed class CommandTests
 
     [Theory]
     [InlineData("other", "Unknown command")]
-    [InlineData("environment remove", "Provide <name>")]
-    [InlineData("environment add --url https://contoso.crm.dynamics.com", "Provide <name>")]
-    [InlineData("environment add dev", "Specify --url")]
-    [InlineData("environment add dev --url", "Provide a value")]
-    [InlineData("environment add dev --url http://example.com", "HTTPS")]
-    [InlineData("environment add ../dev --url https://contoso.crm.dynamics.com", "environment name")]
-    [InlineData("environment list --environment dev", "Unknown option")]
-    [InlineData("environment list dev", "Unexpected positional")]
-    [InlineData("environment login", "No current environment")]
-    [InlineData("environment whoami", "No current environment")]
-    [InlineData("environment whoami --environment dev --environment test", "once")]
-    [InlineData("environment whoami --environment dev --output xml", "--output json")]
+    [InlineData("environment list", "Unknown command")]
+    [InlineData("env remove", "Provide <profile>")]
+    [InlineData("env add --url https://contoso.crm.dynamics.com", "Provide <profile>")]
+    [InlineData("env add dev", "Specify --url")]
+    [InlineData("env add dev --url", "Provide a value")]
+    [InlineData("env add dev --url http://example.com", "HTTPS")]
+    [InlineData("env add ../dev --url https://contoso.crm.dynamics.com", "environment name")]
+    [InlineData("env list --env dev", "Unknown option")]
+    [InlineData("env list dev", "Unexpected positional")]
+    [InlineData("env login", "No current environment")]
+    [InlineData("env whoami", "No current environment")]
+    [InlineData("env whoami --env dev --env test", "once")]
+    [InlineData("env whoami --env dev --format xml", "text, json")]
     [InlineData("env whoami --auth federated", "Unknown option")]
     [InlineData("env login --auth federated", "Unknown option")]
     public async Task InvalidArgumentsFailBeforeNetwork(string command, string expected)
@@ -52,7 +54,7 @@ public sealed class CommandTests
     }
 
     [Fact]
-    public async Task SqlAndFetchXmlKeepTheirOptionAndRepeatedParameterContracts()
+    public async Task SqlAndFetchXmlShareCanonicalOptionsAndRepeatableParameters()
     {
         using var temp = new TemporaryDirectory();
         var sqlPath = Path.Combine(temp.Path, "query.xsql");
@@ -72,7 +74,7 @@ public sealed class CommandTests
         Assert.Equal(2, sqlWrongEnvironmentOption.Code);
         Assert.Contains("Unknown option", sqlWrongEnvironmentOption.Error);
 
-        var fetchXmlWrongEnvironmentOption = await RunAsync(app, ["fetchxml", "run", fetchXmlPath, "--env", "qa"]);
+        var fetchXmlWrongEnvironmentOption = await RunAsync(app, ["fetchxml", "run", fetchXmlPath, "--environment", "qa"]);
         Assert.Equal(2, fetchXmlWrongEnvironmentOption.Code);
         Assert.Contains("Unknown option", fetchXmlWrongEnvironmentOption.Error);
 
@@ -89,9 +91,9 @@ public sealed class CommandTests
         Assert.Contains("Specify --env once", sqlDuplicateEnvironment.Error);
 
         var fetchXmlDuplicateEnvironment = await RunAsync(app,
-            ["fetchxml", "run", fetchXmlPath, "--environment", "qa", "--environment", "qa"]);
+            ["fetchxml", "run", fetchXmlPath, "--env", "qa", "-e", "qa"]);
         Assert.Equal(2, fetchXmlDuplicateEnvironment.Code);
-        Assert.Contains("Specify --environment once", fetchXmlDuplicateEnvironment.Error);
+        Assert.Contains("Specify --env once", fetchXmlDuplicateEnvironment.Error);
 
         var sqlRepeatedParameters = await RunAsync(app,
             ["sql", "validate", sqlPath, "--param", "name=first", "--param", "city=Ghent"]);
@@ -115,15 +117,119 @@ public sealed class CommandTests
     }
 
     [Fact]
+    public async Task DiscoveryReflectsExecutableCommandsAndDoesNotRunThem()
+    {
+        using var composition = new CliComposition();
+        var app = composition.CreateApplication();
+        var root = await RunAsync(app, ["--help", "-f", "json"]);
+        Assert.Equal(0, root.Code);
+        Assert.Empty(root.Error);
+        using var rootJson = JsonDocument.Parse(root.Output);
+        var resources = rootJson.RootElement.GetProperty("resources").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "env", "fetchxml", "sql" }, resources.Select(resource => resource.GetProperty("name").GetString()));
+        foreach (var resource in resources)
+        {
+            var name = resource.GetProperty("name").GetString()!;
+            var group = await RunAsync(app, [name, "--help", "--format=json"]);
+            Assert.Equal(0, group.Code);
+            Assert.Empty(group.Error);
+            Assert.Equal(resource.GetRawText(), group.Output.TrimEnd());
+            foreach (var command in resource.GetProperty("commands").EnumerateArray())
+            {
+                var action = command.GetProperty("name").GetString()!;
+                var machine = await RunAsync(app, [name, action, "--help", "-f", "json"]);
+                var human = await RunAsync(app, [name, action, "--help"]);
+                var schema = await RunAsync(app, [name, action, "--schema"]);
+                Assert.Equal(0, machine.Code);
+                Assert.Equal(0, human.Code);
+                Assert.Equal(0, schema.Code);
+                Assert.Equal(command.GetRawText(), machine.Output.TrimEnd());
+                using var schemas = JsonDocument.Parse(schema.Output);
+                var input = schemas.RootElement.GetProperty("input");
+                var output = schemas.RootElement.GetProperty("output");
+                Assert.Equal("https://json-schema.org/draft/2020-12/schema", output.GetProperty("$schema").GetString());
+                Assert.Equal(command.GetProperty("formats").EnumerateArray().Select(format => format.GetString()),
+                    output.GetProperty("$defs").EnumerateObject().Select(definition => definition.Name));
+                foreach (var argument in command.GetProperty("arguments").EnumerateArray())
+                {
+                    var argumentName = argument.GetProperty("name").GetString()!;
+                    Assert.Contains($"<{argumentName}>", human.Output);
+                    Assert.Equal(argument.GetProperty("schema").GetRawText(), input.GetProperty("properties").GetProperty(argumentName).GetRawText());
+                    Assert.Equal(argument.GetProperty("required").GetBoolean(),
+                        input.GetProperty("required").EnumerateArray().Any(property => property.GetString() == argumentName));
+                }
+                foreach (var option in command.GetProperty("options").EnumerateArray())
+                {
+                    var longName = option.GetProperty("name").GetString()!;
+                    Assert.Contains(longName, human.Output);
+                    if (option.TryGetProperty("shortName", out var alias))
+                        Assert.Contains(alias.GetString()! + ", " + longName, human.Output);
+                    Assert.Equal(option.GetProperty("schema").GetRawText(), input.GetProperty("properties").GetProperty(longName[2..]).GetRawText());
+                    Assert.Equal(option.GetProperty("required").GetBoolean(),
+                        input.GetProperty("required").EnumerateArray().Any(property => property.GetString() == longName[2..]));
+                }
+                if (command.TryGetProperty("constraints", out var constraints))
+                {
+                    Assert.Contains(constraints[0].GetString()!, human.Output);
+                    Assert.Equal(new[] { "file", "query" },
+                        input.GetProperty("oneOf").EnumerateArray().Select(branch => branch.GetProperty("required")[0].GetString()));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ParserBindsQualifiedAndOrdinaryPositionalsAndCanonicalizesOptions()
+    {
+        CommandContext? context = null;
+        var definition = new CliCommand("get", "Parser fixture.",
+            [CliArgument.Qualified("column", "Qualified column."), new("file", "Local file.")],
+            [CliOption.Environment, CliOption.RepeatedParameter], parsed =>
+            {
+                context = parsed;
+                return Task.CompletedTask;
+            }, [CliOutput.Text]);
+        var app = new CliApplication("1.0.0", [new("column", "Test resource.", [definition], "Tests")]);
+        var result = await RunAsync(app, ["column", "get", "-e=Dev", "contact.firstname",
+            "-p", "x=00123", "--param=y=0", "--", "--help"]);
+        Assert.Equal(0, result.Code);
+        Assert.Equal(["contact.firstname", "--help"], context!.Arguments);
+        Assert.Equal("Dev", context.Options["--env"]);
+        Assert.Equal(["x=00123", "y=0"], context.GetRepeatedValues("--param"));
+        Assert.Equal(2, (await RunAsync(app, ["column", "get", "contact..firstname", "other"])).Code);
+        Assert.Equal(2, (await RunAsync(app, ["column", "get", "contact.firstname\n", "other"])).Code);
+    }
+
+    [Theory]
+    [InlineData("sql validate", "exactly one")]
+    [InlineData("sql execute", "Unknown sql action")]
+    [InlineData("sql validate missing.xsql -q SELECT", "exactly one")]
+    [InlineData("sql validate -q SELECT -p invalid", "--param <name=value>")]
+    [InlineData("fetchxml run missing.fetch --expect-rows -1", "Provide a value for --expect-rows")]
+    [InlineData("fetchxml run missing.fetch --expect-rows=-1", "nonnegative integer")]
+    [InlineData("fetchxml run missing.fetch --output-file sample.csv", "Unknown option")]
+    [InlineData("env --schema", "Select an action")]
+    [InlineData("env whoami --version --help", "only one")]
+    [InlineData("env whoami --help -f csv", "one of: json")]
+    public async Task RejectsInvalidInputsBeforeDispatch(string command, string diagnostic)
+    {
+        using var composition = new CliComposition();
+        var result = await RunAsync(composition.CreateApplication(), command);
+        Assert.Equal(2, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains(diagnostic, result.Error);
+    }
+
+    [Fact]
     public async Task LocalCommandsPersistProfilesWithoutCreatingNetworkServices()
     {
         using var temp = new TemporaryDirectory();
         var store = new FileEnvironmentProfileStore(temp.Path);
         var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse);
-        var added = await RunAsync(app, "environment add dev --url https://contoso.crm.dynamics.com --no-login");
-        var list = await RunAsync(app, "environment list");
-        var duplicate = await RunAsync(app, "environment add DEV --url https://other.crm.dynamics.com");
-        var missing = await RunAsync(app, "environment login --environment other");
+        var added = await RunAsync(app, "env add dev --url https://contoso.crm.dynamics.com --no-login");
+        var list = await RunAsync(app, "env list");
+        var duplicate = await RunAsync(app, "env add DEV --url https://other.crm.dynamics.com");
+        var missing = await RunAsync(app, "env login --env other");
 
         Assert.Equal(0, added.Code);
         Assert.Equal(0, list.Code);
@@ -136,9 +242,9 @@ public sealed class CommandTests
     }
 
     [Theory]
-    [InlineData("env login --environment dev", InteractiveSignInMethod.Automatic, "")]
-    [InlineData("env login --environment dev --method browser", InteractiveSignInMethod.Browser, "")]
-    [InlineData("env login --environment dev --method device-code", InteractiveSignInMethod.DeviceCode, "Interactive sign-in instructions")]
+    [InlineData("env login --env dev", InteractiveSignInMethod.Automatic, "")]
+    [InlineData("env login --env dev --method browser", InteractiveSignInMethod.Browser, "")]
+    [InlineData("env login --env dev --method device-code", InteractiveSignInMethod.DeviceCode, "Interactive sign-in instructions")]
     public async Task LoginSelectsMethodAndRoutesInstructions(string command, InteractiveSignInMethod method, string instructions)
     {
         using var temp = new TemporaryDirectory();
@@ -164,7 +270,7 @@ public sealed class CommandTests
         await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
         var auth = new FakeAuthentication();
         var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
-        var result = await RunAsync(app, "env login --environment dev --method wam");
+        var result = await RunAsync(app, "env login --env dev --method wam");
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
         {
             Assert.Equal(0, result.Code);
@@ -186,7 +292,7 @@ public sealed class CommandTests
         await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
         var auth = new FakeAuthentication { Failure = new ConnectionException("Entra sign-in failed.") };
         var result = await RunAsync(Fakes.CreateApplication(store, () => auth, UnexpectedDataverse),
-            "env login --environment dev");
+            "env login --env dev");
         Assert.Equal(1, result.Code);
         Assert.Empty(result.Output);
         Assert.Contains("Entra sign-in failed", result.Error);
@@ -201,7 +307,7 @@ public sealed class CommandTests
         var auth = new FakeAuthentication();
         using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(Fakes.SuccessResponse())));
         var app = Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth));
-        var result = await RunAsync(app, "env whoami --output json --environment dev");
+        var result = await RunAsync(app, "env whoami --format json --env dev");
         Assert.Equal(0, result.Code);
         Assert.Empty(result.Error);
         Assert.Single(result.Output.TrimEnd().Split('\n'));
@@ -221,10 +327,10 @@ public sealed class CommandTests
         var auth = new FakeAuthentication { Failure = new SignInRequiredException() };
         using var http = new HttpClient(new StubHttpHandler((_, _) => throw new InvalidOperationException("Unexpected HTTP call.")));
         var app = Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth));
-        var result = await RunAsync(app, "environment whoami --environment dev --output json");
+        var result = await RunAsync(app, "env whoami --env dev --format json");
         Assert.Equal(1, result.Code);
         Assert.Empty(result.Output);
-        Assert.Contains("xrmtools env login --environment Dev", result.Error);
+        Assert.Contains("xrmtools env login --env Dev", result.Error);
         Assert.Equal(0, auth.InteractiveCalls);
     }
 
@@ -232,7 +338,7 @@ public sealed class CommandTests
     public async Task CancellationReturns130AndLeavesStdoutEmpty()
     {
         using var composition = new CliComposition();
-        var result = await RunAsync(composition.CreateApplication(), "environment list", new CancellationToken(true));
+        var result = await RunAsync(composition.CreateApplication(), "env list", new CancellationToken(true));
         Assert.Equal(130, result.Code);
         Assert.Empty(result.Output);
         Assert.Contains("Cancelled", result.Error);
@@ -273,7 +379,7 @@ public sealed class CommandTests
         Assert.Equal(0, (await RunAsync(app, "env use dev")).Code);
         Assert.Equal(0, (await RunAsync(app, "env remove other")).Code);
         Assert.StartsWith("* dev", (await RunAsync(app, "env list")).Output);
-        Assert.Equal(0, (await RunAsync(app, "environment remove DEV")).Code);
+        Assert.Equal(0, (await RunAsync(app, "env remove DEV")).Code);
         Assert.Empty((await RunAsync(app, "env list")).Output);
         Assert.Null(await store.GetCurrentNameAsync(TestContext.Current.CancellationToken));
         Assert.Equal(2, (await RunAsync(app, "env remove missing")).Code);
@@ -346,7 +452,7 @@ public sealed class CommandTests
             return new DataverseClient(http, new FakeAuthentication());
         });
 
-        var result = await RunAsync(app, "env whoami --environment dev --output json");
+        var result = await RunAsync(app, "env whoami --env dev --format json");
         Assert.Equal(0, result.Code);
         Assert.Empty(result.Error);
         using var json = JsonDocument.Parse(result.Output);
@@ -366,7 +472,7 @@ public sealed class CommandTests
         var app = Fakes.CreateApplication(store, UnexpectedAuthentication, UnexpectedDataverse,
             _ => new DataverseClient(http, new FakeAuthentication()));
 
-        var result = await RunAsync(app, "env whoami --environment dev --output json");
+        var result = await RunAsync(app, "env whoami --env dev --format json");
         Assert.Equal(1, result.Code);
         Assert.Empty(result.Output);
         Assert.Contains("Dataverse user", result.Error);

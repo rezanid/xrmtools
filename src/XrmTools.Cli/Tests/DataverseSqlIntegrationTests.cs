@@ -37,7 +37,7 @@ public sealed class DataverseSqlIntegrationTests
                 using var plan = JsonDocument.Parse(explanation.Output);
                 Assert.Equal(["fullname ASC", "contactid ASC"],
                     plan.RootElement.GetProperty("effectiveOrder").EnumerateArray().Select(value => value.GetString()));
-                var execution = await run("execute", []);
+                var execution = await run("run", []);
                 Assert.True(execution.Code == 0, execution.Error);
                 using var rows = JsonDocument.Parse(execution.Output);
                 Assert.Equal("Bob", Assert.Single(rows.RootElement.EnumerateArray()).GetProperty("contact_name").GetString());
@@ -244,7 +244,7 @@ public sealed class DataverseSqlIntegrationTests
                 return Json("""{"value":[{"fullname":"Same"},{"fullname":"Same"},{"fullname":"Third"}],"@Microsoft.Dynamics.CRM.morerecords":true}""");
             }, async run =>
             {
-                var result = await run("execute", []);
+                var result = await run("run", []);
                 Assert.True(result.Code == 0, result.Error);
                 using var rows = JsonDocument.Parse(result.Output);
                 Assert.Equal("Same", Assert.Single(rows.RootElement.EnumerateArray()).GetProperty("fullname").GetString());
@@ -317,7 +317,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.True(translated.Code == 0, translated.Error);
             Assert.Equal(expansion.GetProperty("selected").EnumerateArray().Select(value => value.GetString()),
                 XElement.Parse(translated.Output).Descendants("attribute").Select(attribute => (string?)attribute.Attribute("name")));
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal("systemuser", rows.RootElement[0].GetProperty("createdby").GetProperty("logicalName").GetString());
@@ -364,7 +364,7 @@ public sealed class DataverseSqlIntegrationTests
                 : Json("""{"value":[{"fullname":"B","new_interests":"2"}]}""");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(2, rows.RootElement.GetArrayLength());
@@ -457,7 +457,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal("document", expansions[1].GetProperty("excluded")[0].GetProperty("column").GetString());
             var translated = await run("translate", ["--to", "fetchxml"]);
             Assert.True(translated.Code == 0, translated.Error);
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal("account", rows.RootElement[0].GetProperty("c.parentcustomerid").GetProperty("logicalName").GetString());
@@ -513,7 +513,7 @@ public sealed class DataverseSqlIntegrationTests
             return Json($"{{\"value\":[{{\"{resultName}\":1}}]}}");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(1, rows.RootElement[0].GetProperty(resultName).GetInt32());
@@ -538,7 +538,7 @@ public sealed class DataverseSqlIntegrationTests
                 : Json("""{"value":[{"a.name":"Second","c.name":"Two"}]}""");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(2, rows.RootElement.GetArrayLength());
@@ -620,7 +620,7 @@ public sealed class DataverseSqlIntegrationTests
             var xml = XElement.Parse(translated.Output);
             Assert.Equal(["in", "null", "not-null"], Attributes(xml, "condition", "operator"));
             Assert.Equal([first, second], xml.Descendants("value").Select(value => value.Value));
-            var result = await run("execute", args);
+            var result = await run("run", args);
             Assert.Equal(0, result.Code);
             Assert.True(XNode.DeepEquals(xml, sent));
             using var json = JsonDocument.Parse(result.Output);
@@ -666,7 +666,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(["ne", "not-null"], Attributes(filter.Element("filter")!, "condition", "operator"));
             Assert.Equal("null", (string?)filter.Elements("condition").Single().Attribute("operator"));
             Assert.All(filter.Descendants("condition"), condition => Assert.Equal("a", (string?)condition.Attribute("entityname")));
-            var execution = await run("execute", args);
+            var execution = await run("run", args);
             using var rows = JsonDocument.Parse(execution.Output);
             Assert.Equal(JsonValueKind.Null, rows.RootElement[0].GetProperty("manager").ValueKind);
         });
@@ -758,7 +758,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(0, (await run("validate", [])).Code);
             Assert.Equal(0, (await run("explain", [])).Code);
             Assert.Equal(0, (await run("translate", ["--to", "fetchxml"])).Code);
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal("account", rows.RootElement[0].GetProperty("customer").GetProperty("logicalName").GetString());
@@ -797,7 +797,7 @@ public sealed class DataverseSqlIntegrationTests
                 """);
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal("contact", rows.RootElement[0].GetProperty("manager").GetProperty("logicalName").GetString());
@@ -888,7 +888,7 @@ public sealed class DataverseSqlIntegrationTests
                 : Json("""{"value":[{"fullname":"Empty"}]}""");
         }, async run =>
         {
-            var result = await run("execute", ["--param", "interest=100000001"]);
+            var result = await run("run", ["--param", "interest=100000001"]);
             Assert.True(result.Code == 0, result.Error);
             using var json = JsonDocument.Parse(result.Output);
             Assert.Equal([100000001], json.RootElement[0].GetProperty("interests").EnumerateArray().Select(v => v.GetInt32()));
@@ -985,7 +985,7 @@ public sealed class DataverseSqlIntegrationTests
             var translation = await run("translate", ["--to", "fetchxml", .. parameters]);
             Assert.True(translation.Code == 0, translation.Error);
             AssertChoiceConditions(XElement.Parse(translation.Output));
-            var execution = await run("execute", parameters);
+            var execution = await run("run", parameters);
             Assert.True(execution.Code == 0, execution.Error);
             Assert.Contains("Test Contact", execution.Output);
         });
@@ -1164,7 +1164,7 @@ public sealed class DataverseSqlIntegrationTests
             var conditions = XElement.Parse(translated.Output).Descendants("condition").ToArray();
             Assert.Equal(["eq-or-under", "last-x-hours"], conditions.Select(c => (string?)c.Attribute("operator")));
             Assert.Equal([root, "3"], conditions.Select(c => (string?)c.Attribute("value")));
-            var executed = await run("execute", parameters);
+            var executed = await run("run", parameters);
             Assert.True(executed.Code == 0, executed.Error);
             Assert.Contains("Root", executed.Output);
         });
@@ -1236,7 +1236,7 @@ public sealed class DataverseSqlIntegrationTests
             var translation = await run("translate", ["--to", "fetchxml", .. parameters]);
             Assert.True(translation.Code == 0, translation.Error);
             AssertFiscalConditions(XElement.Parse(translation.Output));
-            var execution = await run("execute", parameters);
+            var execution = await run("run", parameters);
             Assert.True(execution.Code == 0, execution.Error);
             using var rows = JsonDocument.Parse(execution.Output);
             Assert.Equal("Test Contact", rows.RootElement[0].GetProperty("fullname").GetString());
@@ -1330,7 +1330,7 @@ public sealed class DataverseSqlIntegrationTests
             var translation = await run("translate", ["--to", "fetchxml"]);
             Assert.True(translation.Code == 0, translation.Error);
             AssertUserConditions(XElement.Parse(translation.Output));
-            var execution = await run("execute", []);
+            var execution = await run("run", []);
             Assert.True(execution.Code == 0, execution.Error);
             using var rows = JsonDocument.Parse(execution.Output);
             Assert.Equal("Test Contact", rows.RootElement[0].GetProperty("fullname").GetString());
@@ -1454,7 +1454,7 @@ public sealed class DataverseSqlIntegrationTests
             var translation = await run("translate", ["--to", "fetchxml", "--param", "days=7"]);
             Assert.True(translation.Code == 0, translation.Error);
             AssertRelativeConditions(XElement.Parse(translation.Output));
-            var execution = await run("execute", ["--param", "days=7"]);
+            var execution = await run("run", ["--param", "days=7"]);
             Assert.True(execution.Code == 0, execution.Error);
             using var rows = JsonDocument.Parse(execution.Output);
             Assert.Equal("Test Contact", rows.RootElement[0].GetProperty("fullname").GetString());
@@ -1583,7 +1583,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.True(translation.Code == 0, translation.Error);
             var condition = XElement.Parse(translation.Output).Descendants("condition").First();
             Assert.Equal("modifiedon", (string?)condition.Attribute("valueof"));
-            var execution = await run("execute", []);
+            var execution = await run("run", []);
             Assert.True(execution.Code == 0, execution.Error);
             using var rows = JsonDocument.Parse(execution.Output);
             Assert.Equal("Test Contact", rows.RootElement[0].GetProperty("fullname").GetString());
@@ -1744,7 +1744,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(["ge", "le", "lt", "gt", "ge"], Attributes(filter, "condition", "operator"));
             Assert.Equal(["2026-03-01T00:00:00.0000000Z", "2026-03-31T23:59:59.1250000Z", "2000-02-28", "2000-02-29",
                 "2026-03-15T08:30:00.0000000"], Attributes(filter, "condition", "value"));
-            var execution = await run("execute", args);
+            var execution = await run("run", args);
             Assert.True(execution.Code == 0, execution.Error);
             Assert.True(XNode.DeepEquals(expected, sent));
             Assert.Equal(3, dateMetadataReads);
@@ -1948,7 +1948,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(0, translated.Code);
             AssertShape(XElement.Parse(translated.Output));
             Assert.Equal(0, requests);
-            var executed = await run("execute", []);
+            var executed = await run("run", []);
             Assert.Equal(0, executed.Code);
             Assert.Equal(1, requests);
             using var result = JsonDocument.Parse(executed.Output);
@@ -2018,7 +2018,7 @@ public sealed class DataverseSqlIntegrationTests
             var expected = XElement.Parse(translation.Output);
             Assert.Equal(["like", "like"], Attributes(expected, "condition", "operator"));
             Assert.Equal([pattern, "O'Brien[_]%"], Attributes(expected, "condition", "value"));
-            var executed = await run("execute", arguments);
+            var executed = await run("run", arguments);
             Assert.Equal(0, executed.Code);
             Assert.True(XNode.DeepEquals(expected, sent));
         });
@@ -2063,7 +2063,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(["not-in", "not-null", "ne", "not-null", "not-like", "not-null"], Attributes(expected, "condition", "operator"));
             Assert.Equal(["0", "1"], expected.Descendants("value").Select(value => value.Value));
             Assert.Equal([id, "A&B%"], Attributes(expected, "condition", "value").OfType<string>());
-            var execution = await run("execute", arguments);
+            var execution = await run("run", arguments);
             Assert.Equal(0, execution.Code);
             Assert.Contains("Fabrikam", execution.Output);
             Assert.True(XNode.DeepEquals(expected, sent));
@@ -2089,7 +2089,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(0, translation.Code);
             var expected = XElement.Parse(translation.Output);
             Assert.Equal(["ne", "not-null", "not-like", "not-null"], Attributes(expected, "condition", "operator"));
-            Assert.Equal(0, (await run("execute", arguments)).Code);
+            Assert.Equal(0, (await run("run", arguments)).Code);
             Assert.True(XNode.DeepEquals(expected, sent));
         });
     }
@@ -2128,7 +2128,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             Assert.Equal(0, (await run("validate", [])).Code);
-            var invalid = await run("execute", ["--param", "state=invalid", "--param", "name=" + name]);
+            var invalid = await run("run", ["--param", "state=invalid", "--param", "name=" + name]);
             Assert.Equal(2, invalid.Code);
             Assert.Contains("valid State value", invalid.Error);
             Assert.Null(sent);
@@ -2144,7 +2144,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(["0", "1", " ", name], root.Descendants("value").Select(value => value.Value));
             Assert.Equal("null", (string?)root.Descendants("condition").Last().Attribute("operator"));
 
-            var executed = await run("execute", arguments);
+            var executed = await run("run", arguments);
             Assert.Equal(0, executed.Code);
             Assert.True(XNode.DeepEquals(expected, sent));
             using var rows = JsonDocument.Parse(executed.Output);
@@ -2525,7 +2525,7 @@ public sealed class DataverseSqlIntegrationTests
             return Json("""{"value":[{"accountid":"dd234ca1-a755-4e31-b57d-418aa8431534","statecode":0}]}""");
         }, async run =>
         {
-            var explain = await run("explain", ["--output", "json"]);
+            var explain = await run("explain", ["--format", "json"]);
             Assert.Equal(0, explain.Code);
             using var plan = JsonDocument.Parse(explain.Output);
             Assert.Equal(1, plan.RootElement.GetProperty("schemaVersion").GetInt32());
@@ -2542,7 +2542,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal("statecode", (string?)condition.Attribute("attribute"));
             Assert.Equal("0", (string?)condition.Attribute("value"));
 
-            var execute = await run("execute", []);
+            var execute = await run("run", []);
             Assert.Equal(0, execute.Code);
             Assert.Empty(execute.Error);
             Assert.True(XNode.DeepEquals(translation, XElement.Parse(Assert.Single(queries))));
@@ -2570,7 +2570,7 @@ public sealed class DataverseSqlIntegrationTests
             return Json(MetadataJson);
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(2, result.Code);
             Assert.Contains(diagnostic, result.Error);
             Assert.Empty(result.Output);
@@ -2585,7 +2585,7 @@ public sealed class DataverseSqlIntegrationTests
                 : Json("""{"value":[{"revenue":999999999999999.123456}]}"""),
             async run =>
             {
-                var result = await run("execute", []);
+                var result = await run("run", []);
                 Assert.Equal(0, result.Code);
                 using var rows = JsonDocument.Parse(result.Output);
                 Assert.Equal(999999999999999.123456m, rows.RootElement[0].GetProperty("revenue").GetDecimal());
@@ -2638,7 +2638,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal("surnames", filter.GetProperty("terms")[0].GetProperty("terms")[0].GetProperty("alias").GetString());
             Assert.Equal(0, pages);
 
-            var result = await run("execute", parameters);
+            var result = await run("run", parameters);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(["Leuven", "Namur"], rows.RootElement.EnumerateArray().Select(row => row.GetProperty("city").GetString()));
@@ -2682,7 +2682,7 @@ public sealed class DataverseSqlIntegrationTests
                 : Json("""{"value":[{"name":"second"}],"@Microsoft.Dynamics.CRM.morerecords":false}""");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(0, result.Code);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(["first", "second"], rows.RootElement.EnumerateArray().Select(row => row.GetProperty("name").GetString()));
@@ -2734,7 +2734,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.True(explanation.Code == 0, explanation.Error);
             Assert.Contains("distinct", explanation.Output);
             Assert.Equal(0, pages);
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(2, rows.RootElement.GetArrayLength());
@@ -2766,7 +2766,7 @@ public sealed class DataverseSqlIntegrationTests
             throw new InvalidOperationException("The query must fail before reading rows.");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(2, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
@@ -2806,7 +2806,7 @@ public sealed class DataverseSqlIntegrationTests
             throw new InvalidOperationException("The query must fail before reading rows.");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(2, result.Code);
             Assert.Contains("does not support Memo", result.Error);
         });
@@ -2821,7 +2821,7 @@ public sealed class DataverseSqlIntegrationTests
             throw new InvalidOperationException("The query must fail before reading rows.");
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(2, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
@@ -2898,7 +2898,7 @@ public sealed class DataverseSqlIntegrationTests
                 }));
             }, async run =>
             {
-                var result = await run("execute", []);
+                var result = await run("run", []);
                 Assert.Equal(0, result.Code);
                 using var rows = JsonDocument.Parse(result.Output);
                 Assert.Equal(["Jane Doe", "John Doe"], rows.RootElement.EnumerateArray().Select(row => row.GetProperty("fullname").GetString()));
@@ -2946,7 +2946,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(0, translated.Code);
             AssertPlan(XElement.Parse(translated.Output));
             Assert.Equal(0, pages);
-            var result = await run("execute", args);
+            var result = await run("run", args);
             Assert.Equal(0, result.Code);
             Assert.Equal(2, pages);
             using var rows = JsonDocument.Parse(result.Output);
@@ -3049,7 +3049,7 @@ public sealed class DataverseSqlIntegrationTests
             }));
         }, async run =>
         {
-            var result = await run("execute", ["--param", "pattern=Call%"]);
+            var result = await run("run", ["--param", "pattern=Call%"]);
             Assert.Equal(1, contactLoads);
             if (!valid)
             {
@@ -3121,7 +3121,7 @@ public sealed class DataverseSqlIntegrationTests
             using var plan = JsonDocument.Parse(explained.Output);
             Assert.Equal("Integer", plan.RootElement.GetProperty("columns")[1].GetProperty("type").GetString());
             Assert.Equal("Integer", plan.RootElement.GetProperty("columns")[3].GetProperty("type").GetString());
-            var result = await run("execute", ["--param", "minimum=0"]);
+            var result = await run("run", ["--param", "minimum=0"]);
             Assert.Equal(0, result.Code);
             using var rows = JsonDocument.Parse(result.Output);
             Assert.Equal(["state", "total", "named", "unique_names"], rows.RootElement[0].EnumerateObject().Select(item => item.Name));
@@ -3173,7 +3173,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal([null, "sum", "avg", "min", "max"], Attributes(fetch, "attribute", "aggregate"));
             Assert.Equal(["total", "state"], Attributes(fetch, "order", "alias"));
             Assert.Equal(["true", "false"], Attributes(fetch, "order", "descending"));
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.True(result.Code == 0, result.Error);
             var executionFetch = Assert.Single(fetches);
             Assert.Equal(1, (int?)executionFetch.Attribute("page"));
@@ -3210,7 +3210,7 @@ public sealed class DataverseSqlIntegrationTests
             return Json(MetadataJson);
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(2, result.Code);
             Assert.Contains(diagnostic, result.Error);
             Assert.Empty(result.Output);
@@ -3227,7 +3227,7 @@ public sealed class DataverseSqlIntegrationTests
             };
         }, async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(1, result.Code);
             Assert.Contains("50,000-row aggregate input limit", result.Error);
             Assert.DoesNotContain("Internal query details", result.Error);
@@ -3237,7 +3237,7 @@ public sealed class DataverseSqlIntegrationTests
     public Task DataverseAuthenticationFailureLeavesStdoutEmpty()
         => WithCliAsync(Sample, _ => new HttpResponseMessage(HttpStatusCode.Unauthorized), async run =>
         {
-            var result = await run("execute", []);
+            var result = await run("run", []);
             Assert.Equal(1, result.Code);
             Assert.Empty(result.Output);
             Assert.NotEmpty(result.Error);
@@ -3265,7 +3265,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(["0", suppliedName, suppliedName], Attributes(XElement.Parse(translated.Output), "condition", "value"));
             Assert.Equal(0, (await run("explain", values)).Code);
             Assert.Equal(0, reads);
-            Assert.Equal(0, (await run("execute", values)).Code);
+            Assert.Equal(0, (await run("run", values)).Code);
             Assert.Equal(1, reads);
         });
     }
@@ -3285,7 +3285,7 @@ public sealed class DataverseSqlIntegrationTests
             return Json(MetadataJson);
         }, async run =>
         {
-            var result = await run("execute", second is null ? ["--param", first] : ["--param", first, "--param", second]);
+            var result = await run("run", second is null ? ["--param", first] : ["--param", first, "--param", second]);
             Assert.Equal(2, result.Code);
             Assert.Contains(message, result.Error);
             Assert.Empty(result.Output);
@@ -3329,7 +3329,7 @@ public sealed class DataverseSqlIntegrationTests
             return Json("""{"value":[{"name":"Contoso","c_x002e_fullname":"Jane Doe"}]}""");
         }, async run =>
         {
-            var result = await run("execute", ["--param", "name=Jane Doe"]);
+            var result = await run("run", ["--param", "name=Jane Doe"]);
             if (!related)
             {
                 Assert.Equal(2, result.Code);
@@ -3398,7 +3398,7 @@ public sealed class DataverseSqlIntegrationTests
             AssertExistence(fetch);
             Assert.Equal(0, dataRequests);
 
-            var execution = await run("execute", arguments);
+            var execution = await run("run", arguments);
             Assert.Equal(0, execution.Code);
             Assert.Equal(1, dataRequests);
             AssertExistence(executed!);

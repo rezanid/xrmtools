@@ -47,15 +47,15 @@ internal sealed class CliComposition : IDisposable
                 profile => new DataverseClient(http.Value, CreateAuthentication(profile)), CreateAppConnection,
                 (profile, showInstructions, token) => TestProfileAsync(profile, InteractiveSignInMethod.Automatic, 0, showInstructions, token)).Group,
              new CliGroup("odata", "Work with OData request documents.",
-                 [new("lsp", "Run the OData language server over standard I/O.", null, [new("--stdio", null)],
+                 [new("lsp", "Run the OData language server over standard I/O.", [], [CliOption.Stdio],
                      ServeODataAsync)]),
              new CliGroup("fetchxml", "Work with FetchXML queries.",
-                 [new("lsp", "Run the FetchXML language server over standard I/O.", null, [new("--stdio", null, Required: true)],
+                 [new("lsp", "Run the FetchXML language server over standard I/O.", [], [CliOption.Stdio],
                      ServeFetchXmlAsync),
-                  new FetchXmlRunCommand(profiles, new(() => CreateConnections(profiles.Value))).Command]),
+                  new FetchXmlRunCommand(profiles, new(() => CreateConnections(profiles.Value))).Command], "Queries"),
                   new SqlCommands(profiles, new(() => CreateConnections(profiles.Value))).Group(ServeSqlAsync),
              new CliGroup("backend", "Host the local editor backend.",
-                 [new("serve", "Run the versioned standard-I/O backend protocol.", null, [],
+                 [new("serve", "Run the versioned standard-I/O backend protocol.", [], [],
                      ServeAsync)])]);
     }
 

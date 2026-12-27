@@ -11,9 +11,12 @@ namespace XrmTools.Cli.FetchXml;
 internal sealed record FetchXmlRunInput(string Xml, string EntityName)
 {
     internal static async Task<FetchXmlRunInput> ReadAsync(string path, string? paramsFile,
+        IReadOnlyList<string> overrides, CancellationToken token) =>
+        await ParseAsync(await File.ReadAllTextAsync(path, token), paramsFile, overrides, token);
+
+    internal static async Task<FetchXmlRunInput> ParseAsync(string source, string? paramsFile,
         IReadOnlyList<string> overrides, CancellationToken token)
     {
-        var source = await File.ReadAllTextAsync(path, token);
         var sourceRoot = ReadXml(source, "FetchXML");
         var syntax = Parser.ParseText(source);
         var (_, _, declarations) = FetchXmlParameterParser.ParseParameters(syntax, source);

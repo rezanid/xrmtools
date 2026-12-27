@@ -69,8 +69,8 @@ xrmtools env add dev --url $devUrl --auth client-secret --credentials DEV
 xrmtools env add qa --url $qaUrl --auth certificate --credentials QA
 xrmtools env add prod --url $prodUrl --auth federated --credentials PROD
 xrmtools env use qa
-xrmtools env whoami --output json
-xrmtools env whoami --environment prod --output json
+xrmtools env whoami --format json
+xrmtools env whoami --env prod --format json
 ```
 
 App-only `env add` saves the profile without signing in or changing the current selection. Set the runtime credential variables before running `whoami`. To test a Windows store certificate for the example above, set `$env:QA_CLIENT_CERTIFICATE_PATH = 'Cert:\CurrentUser\My\<thumbprint>'` in the shell running the CLI.
@@ -79,7 +79,7 @@ Each app-only request exchanges the credential with Entra using the organization
 
 Keep credential files private to the account or job running the CLI. On macOS, .NET uses a temporary keychain to import the PKCS#12 certificate. App-only credentials and tokens are kept out of profile files and the delegated sign-in cache.
 
-URL-only profiles use user sign-in. To use both a user account and an application identity against the same Dataverse URL, create two named profiles and select the appropriate one with `--environment` or `env use`.
+URL-only profiles use user sign-in. To use both a user account and an application identity against the same Dataverse URL, create two named profiles and select the appropriate one with `--env` or `env use`.
 
 - [Manage Dataverse application users](https://learn.microsoft.com/en-us/power-platform/admin/manage-application-users)
 - [Microsoft Entra workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation)
@@ -87,7 +87,7 @@ URL-only profiles use user sign-in. To use both a user account and an applicatio
 
 ## Command reference
 
-`xrmtools env` and `xrmtools environment` are aliases. Angle brackets indicate a required value. Square brackets indicate an optional flag or option.
+Use `xrmtools <resource> <action>`. Angle brackets indicate a required value. Square brackets indicate an optional flag or option.
 
 ### Dataverse SQL
 
@@ -102,9 +102,10 @@ ORDER BY a.name, a.accountid
 
 ```sh
 xrmtools sql validate accounts.xsql --env dev
-xrmtools sql explain accounts.xsql --env dev --output json
+xrmtools sql explain accounts.xsql --env dev --format json
 xrmtools sql translate accounts.xsql --to fetchxml --env dev
-xrmtools sql execute accounts.xsql --env dev
+xrmtools sql run accounts.xsql --env dev
+xrmtools sql validate -q "SELECT name FROM account"
 xrmtools sql lsp --stdio
 ```
 
@@ -116,23 +117,23 @@ See the [Writing Dataverse SQL Queries · XrmTools Wiki](https://github.com/reza
 
 To generate a plugin helper in Visual Studio, select a Dataverse environment and use the SQL results toolbar's **Enable SQL code generation** icon on an `.xsql` file in a C# project. It sets the file's **Custom Tool** to `XrmTools SQL Generator`; use the icon again to disable it and remove the generated file. An existing different Custom Tool is not replaced. You can also set and run the Custom Tool manually. For the opening example in `Accounts.xsql`, call `service.QueryAccounts()` from your plugin. The generated method uses the project's Dataverse SDK and accepts typed values at runtime for queries with parameters.
 
-Explain and translate read table metadata when needed and do not request business rows. Execute writes a JSON array with projected columns in query order. Missing values appear as `null`. If no profile is selected, validation checks syntax and reports that it could not check Dataverse metadata.
+Explain and translate read table metadata when needed and do not request business rows. `sql run` writes a JSON array with projected columns in query order. Missing values appear as `null`. If no profile is selected, validation checks syntax and reports that it could not check Dataverse metadata. SQL and FetchXML commands take exactly one query source: a file, `-` for stdin, or `--query` / `-q` for inline text.
 
 | Command | Behavior |
 | --- | --- |
 | `xrmtools env add <name> --url <url> [--no-login] [--auth <mode> --credentials <prefix>]` | Save an HTTPS Dataverse environment. User profiles sign in and become current on success unless you use `--no-login`. App-only profiles may use an explicit secret reference. |
 | `xrmtools env test <name> --url <url> [--auth <mode> --credentials <prefix>]` | Test a draft profile and print its WhoAmI result as JSON. A user draft signs in with a temporary cache. App-only drafts accept the same secret references as `env add`. |
-| `xrmtools env rename <name> --to <name>` | Rename a profile and update the current selection if it points to that profile. A user profile may need a new sign-in because its cache is keyed by name. |
+| `xrmtools env rename <profile> <new-name>` | Rename a profile and update the current selection if it points to that profile. A user profile may need a new sign-in because its cache is keyed by name. |
 | `xrmtools env list` | List saved names and URLs. An asterisk marks the current environment. |
 | `xrmtools env use <name>` | Select a saved profile for subsequent commands. |
 | `xrmtools env remove <name>` | Delete a local profile and clear the selection if it was current. Cached credentials remain in place. |
-| `xrmtools env login [--environment <name>] [--method <method>]` | Sign in to the specified or current user profile. Methods are `browser`, `device-code`, and `wam`. Omit the option to use the system browser. |
-| `xrmtools env logout [--environment <name>]` | Clear the local CLI sign-in for the specified or current user profile. The profile remains selected. Windows broker accounts and Entra sessions remain available. |
-| `xrmtools env whoami [--environment <name>] [--output <format>]` | Show identity for the specified or current environment using that profile's authentication settings. Formats are `text` (default) and `json`. |
+| `xrmtools env login [--env <name>] [--method <method>]` | Sign in to the specified or current user profile. Methods are `browser`, `device-code`, and `wam`. Omit the option to use the system browser. |
+| `xrmtools env logout [--env <name>]` | Clear the local CLI sign-in for the specified or current user profile. The profile remains selected. Windows broker accounts and Entra sessions remain available. |
+| `xrmtools env whoami [--env <name>] [--format <format>]` | Show identity for the specified or current environment using that profile's authentication settings. Formats are `text` (default) and `json`. |
 | `xrmtools odata lsp --stdio` | Host the OData language server for an editor over standard I/O. |
 | `xrmtools fetchxml lsp --stdio` | Host the offline FetchXML diagnostic server over standard I/O. |
 
-Run `xrmtools --help`, `xrmtools env --help`, `xrmtools odata --help`, or `xrmtools odata lsp --help` for usage. `-h` is an alias for `--help` at each level. Run `xrmtools --version` for the CLI version.
+Run `xrmtools --help` for grouped resources or add `--help` / `-h` to a resource or action. Use `--help -f json` for the machine-readable catalogue, and `xrmtools sql run --schema` for its normalized input and per-format output JSON Schemas. Discovery and `--version` do not read profiles or connect to Dataverse. `lsp --stdio` and `backend serve` are editor transports, not public catalogue actions.
 
 | Environment variable | Purpose |
 | --- | --- |
@@ -143,9 +144,9 @@ Run `xrmtools --help`, `xrmtools env --help`, `xrmtools odata --help`, or `xrmto
 ## Run FetchXML
 
 ```text
-xrmtools fetchxml run <file> [--environment <name>] [--param <name=value>]...
-    [--params-file <file.json>] [--output <json|csv|markdown>]
-    [--output-file <path>] [--expect-rows <count>]
+xrmtools fetchxml run <file> [--env <name>] [--param <name=value>]...
+    [--params-file <file.json>] [--format <json|csv|markdown>]
+    [--output <path>] [--expect-rows <count>]
 ```
 
 Use the same query file you edit in Visual Studio. The command uses the selected profile by default,
@@ -153,7 +154,7 @@ follows Dataverse pages, and honors a `top` limit or an explicit starting page a
 
 ```bash
 xrmtools fetchxml run accounts.fetch --param city=Brussels --param "accountName=Contoso Belgium"
-xrmtools fetchxml run accounts.fetch --environment qa --output csv --output-file accounts.csv
+xrmtools fetchxml run accounts.fetch --env qa --format csv --output accounts.csv
 ```
 
 Repeat `--param` for scalar overrides. A flat JSON parameter file can supply both scalar values
@@ -175,7 +176,7 @@ For CI, configure an [app-only profile](#app-only-authentication-for-automation)
 and optionally check the exact number of returned rows.
 
 ```bash
-xrmtools fetchxml run invalid-records.fetch --environment ci --expect-rows 0
+xrmtools fetchxml run invalid-records.fetch --env ci --expect-rows 0
 ```
 
 The command never prompts. Exit codes are `0` for success, `1` for an execution error, `2` for
@@ -185,7 +186,7 @@ can check existence but cannot prove uniqueness.
 
 JSON is the default output. Results go to stdout and errors go to stderr. An execution error
 after streaming starts can leave partial stdout, so check the exit code before consuming it.
-With `--output-file`, the destination is replaced only after the query and any row-count
+With `--output`, the destination is replaced only after the query and any row-count
 assertion succeed.
 
 ## OData language server
@@ -211,14 +212,14 @@ Use the actual organization's HTTPS root URL from your environment.
 xrmtools env add dev --url https://contoso.crm4.dynamics.com
 xrmtools env list
 xrmtools env whoami
-xrmtools env whoami --output json
+xrmtools env whoami --format json
 ```
 
 By default, `env add` for a user profile signs in and selects the environment after sign-in succeeds. If sign-in fails or is cancelled, the profile stays saved and the previous selection stays current. Use `env add --no-login` to save only, including in scripts. Redirecting input or output does not skip sign-in.
 
-Use `env use <name>` to switch the current environment. `env list` marks it with `*`. Use `env remove <name>` to delete a local profile and clear the selection if it was current. `env login` and `env whoami` use the current environment unless you supply `--environment <name>`.
+Use `env use <name>` to switch the current environment. `env list` marks it with `*`. Use `env remove <name>` to delete a local profile and clear the selection if it was current. `env login` and `env whoami` use the current environment unless you supply `--env <name>`.
 
-With the interim sample registration, login opens your default system browser. Use `--method browser` to select it explicitly. To sign in from another device, run `xrmtools env login --environment dev --method device-code`. Device-code instructions go to stderr. WhoAmI acquires a token silently, refreshing it when possible. If Entra requires another sign-in, the error gives the login command to run. JSON mode writes one object with `userId`, `businessUnitId`, and `organizationId` to stdout on success.
+With the interim sample registration, login opens your default system browser. Use `--method browser` to select it explicitly. To sign in from another device, run `xrmtools env login --env dev --method device-code`. Device-code instructions go to stderr. WhoAmI acquires a token silently, refreshing it when possible. If Entra requires another sign-in, the error gives the login command to run. JSON mode writes one object with `userId`, `businessUnitId`, and `organizationId` to stdout on success.
 
 Names are case-insensitive and can contain up to 64 letters, digits, spaces, hyphens, or underscores. Start the name with a letter or digit. The organization URL accepts a DNS hostname, HTTPS on the default port, and an optional trailing slash. Validation is local.
 
@@ -233,14 +234,14 @@ Profiles are stored under `XrmTools/Cli/profiles` in the current user's .NET loc
 
 ## Windows Account Manager
 
-To use WAM, run `xrmtools env login --environment dev --method wam` in an interactive Windows terminal. Register `ms-appx-web://microsoft.aad.brokerplugin/{client-id}` under **Mobile and desktop applications** for your Entra app. The sample registration's WAM support is unverified. With a customer-owned registration, set `XRMTOOLS_CLIENT_ID` to its client ID before signing in. Later WhoAmI calls use the broker account selected during login.
+To use WAM, run `xrmtools env login --env dev --method wam` in an interactive Windows terminal. Register `ms-appx-web://microsoft.aad.brokerplugin/{client-id}` under **Mobile and desktop applications** for your Entra app. The sample registration's WAM support is unverified. With a customer-owned registration, set `XRMTOOLS_CLIENT_ID` to its client ID before signing in. Later WhoAmI calls use the broker account selected during login.
 
 Browser sign-in uses an MSAL-managed localhost callback during login. Tenant discovery follows up to three same-origin HTTPS redirects and reads the tenant GUID from the Entra redirect. It stops before contacting Entra. WAM hands interactive sign-in to Windows.
 
 ## Packaged VSIX smoke test
 
 1. Build the VSIX with Visual Studio MSBuild and install it into a test instance. In the installed extension directory, open `cli/win-x64` or `cli/win-arm64`. Run `.\dotnet\dotnet.exe .\xrmtools.dll` in place of `xrmtools` below. Run `Test-Payload.ps1 -CliPath <path-to-xrmtools.dll>` to check profile operations against the bundled runtime without connecting to Dataverse.
-2. Point `XRMTOOLS_HOME` at a fresh absolute directory. Run `env add dev --url <Dataverse-root-url>` and finish browser sign-in. Check the completion page and confirm `env whoami --output json` returns the three IDs.
+2. Point `XRMTOOLS_HOME` at a fresh absolute directory. Run `env add dev --url <Dataverse-root-url>` and finish browser sign-in. Check the completion page and confirm `env whoami --format json` returns the three IDs.
 3. Run `env logout`. Confirm `env list` still marks `dev` as current and `env whoami` asks you to sign in. Run `env login` and verify WhoAmI recovers.
 4. Add a second profile with `--no-login`. Switch to it, remove it, and confirm `env list` has no current marker. Run `env use dev` and verify WhoAmI succeeds again.
 5. In Visual Studio on x64 and ARM64, open **Manage environments**, test a connection, and save it. Open an `.odata` file and run `GET /WhoAmI`. Check that suggestions include tables from the selected environment. Repeat on a test machine without a separately installed .NET 11 runtime.
@@ -252,7 +253,7 @@ Browser sign-in uses an MSAL-managed localhost callback during login. Tenant dis
 - Add a test environment with `--no-login`, select it with `env use <name>`, and open a fresh shell to check that `env list` marks the profile as current. Try adding its name with different capitalization and confirm exit 2.
 - Run WhoAmI before login and check stderr for the sign-in command.
 - Run login and complete Entra sign-in in the browser. To test the device-code option, repeat login with `--method device-code` in a tenant that allows it. In a new process with the same data directory and any Entra overrides, run WhoAmI twice and confirm both calls return the same three IDs without a second sign-in prompt.
-- Run WhoAmI with `--output json`, redirect stdout to a file, and parse it as JSON. Start another login and press Ctrl+C to check exit 130.
+- Run WhoAmI with `--format json`, redirect stdout to a file, and parse it as JSON. Start another login and press Ctrl+C to check exit 130.
 
 
 ## OData execution protocol
@@ -318,7 +319,7 @@ Measured with .NET 11.0.0 on Windows ARM64. Each startup sample launched the Rel
 | --- | ---: | ---: | ---: |
 | `--help` startup | 25 | 55.845 ms | 107.422 ms |
 | `environment list` startup | 25 | 95.768 ms | 99.016 ms |
-| Warm `whoami --output json` local overhead | 200 | 0.149 ms | 0.216 ms |
+| Warm `whoami --format json` local overhead | 200 | 0.149 ms | 0.216 ms |
 
 The startup measurements include launching the process and initializing the runtime. Listing one profile also opens and reads local profile data. The WhoAmI result excludes process startup, secure cache access, Entra token acquisition and refresh, and network latency. Windows browser sign-in was verified live. Windows WAM, macOS Keychain, and Linux Secret Service sign-in still need live verification.
 

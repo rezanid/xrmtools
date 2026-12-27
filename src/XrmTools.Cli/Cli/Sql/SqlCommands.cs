@@ -12,27 +12,29 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
     {
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
-    private static readonly CliOption Environment = new("--env", "<name>", Required: false);
+    private static readonly CliArgument[] QuerySource = [CliArgument.QueryFile];
+    private static readonly CliOutput Explanation = new("json", """
+        {"type":"object","properties":{"schemaVersion":{"type":"integer"},"kind":{"type":"string"},"rootId":{"type":"integer"},"operators":{"type":"array","items":{"type":"object"}},"columns":{"type":"array","items":{"type":"object"}},"environment":{"type":"string"}},"required":["schemaVersion","kind","rootId","operators","columns","environment"]}
+        """);
 
     internal CliGroup Group(Func<CommandContext, Task> serve) => new("sql", "Work with Dataverse SQL queries.",
-        [new("validate", "Validate a Dataverse SQL file.", "file", [Environment, CliOption.RepeatedParameter], context => RunAsync(context, "validate")),
-         new("explain", "Describe the planned Dataverse request without retrieving rows.", "file",
-             [Environment, new("--output", "json", Required: false), CliOption.RepeatedParameter], context => RunAsync(context, "explain")),
-         new("translate", "Print the planned FetchXML without retrieving rows.", "file",
-             [Environment, new("--to", "fetchxml"), CliOption.RepeatedParameter], context => RunAsync(context, "translate")),
-         new("execute", "Execute one read-only Dataverse SQL query and stream JSON results.", "file",
-             [Environment, CliOption.RepeatedParameter], context => RunAsync(context, "execute")),
-         new("lsp", "Run the Dataverse SQL language server over standard I/O.", null, [new("--stdio", null)], serve)]);
+        [new("validate", "Validate a Dataverse SQL query.", QuerySource, [CliOption.Environment, CliOption.Query, CliOption.RepeatedParameter],
+             context => RunAsync(context, "validate"), [CliOutput.Text], HasQuerySource: true),
+         new("explain", "Describe the planned Dataverse request without retrieving rows.", QuerySource,
+             [CliOption.Environment, CliOption.Query, CliOption.Format(Explanation), CliOption.RepeatedParameter],
+             context => RunAsync(context, "explain"), [Explanation], HasQuerySource: true),
+         new("translate", "Print the planned FetchXML without retrieving rows.", QuerySource,
+             [CliOption.Environment, CliOption.Query, new("--to", "<language>", "Select the translation language.", Required: true, Choices: ["fetchxml"]),
+                 CliOption.RepeatedParameter], context => RunAsync(context, "translate"), [CliOutput.Xml], HasQuerySource: true),
+         new("run", "Run one read-only Dataverse SQL query and stream JSON results.", QuerySource,
+             [CliOption.Environment, CliOption.Query, CliOption.Format(CliOutput.Rows), CliOption.RepeatedParameter],
+             context => RunAsync(context, "run"), [CliOutput.Rows], HasQuerySource: true),
+         new("lsp", "Run the Dataverse SQL language server over standard I/O.", [], [CliOption.Stdio], serve)], Category: "Queries");
 
     private async Task RunAsync(CommandContext context, string action)
     {
-        if (context.Options.GetValueOrDefault("--output") is { } format && format != "json")
-            throw new ConnectionConfigurationException("Use --output json.");
-        if (context.Options.GetValueOrDefault("--to") is { } target && target != "fetchxml")
-            throw new ConnectionConfigurationException("Use --to fetchxml.");
-
         var token = context.CancellationToken;
-        var source = await File.ReadAllTextAsync(context.Argument!, token);
+        var source = await context.ReadQueryAsync();
         EnvironmentProfile? profile = null;
         try
         {
@@ -68,7 +70,7 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
                 case "translate":
                     await context.WriteLineAsync(prepared.Translation.FetchXml);
                     break;
-                case "execute":
+                case "run":
                     await FetchXmlResultExport.WriteAllAsync(context.Output, FetchXmlExportFormat.Json,
                         SqlQueryService.Start(prepared, connections.Value, profile), null, token);
                     break;
@@ -77,12 +79,13 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
         catch (DataverseSqlException error)
         {
             var (line, character) = SqlTextPosition.Get(source, error.Offset);
-            throw new ConnectionConfigurationException($"{context.Argument}({line + 1},{character + 1}): {error.Message}");
+            var sourceName = context.Argument switch { null => "<query>", "-" => "<stdin>", var file => file };
+            throw new ConnectionConfigurationException($"{sourceName}({line + 1},{character + 1}): {error.Message}");
         }
         catch (SignInRequiredException)
         {
             throw new ConnectionException(profile?.AppAuthentication is null
-                ? $"Sign in to '{profile?.Name}' with xrmtools env login --environment and retry."
+                ? $"Run 'xrmtools env login --env {profile?.Name}' and retry."
                 : "Dataverse rejected the application token.");
         }
         catch (HttpRequestException)

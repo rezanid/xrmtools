@@ -61,7 +61,7 @@ public sealed class FetchXmlRunCommandTests
             return Task.FromResult(Json("""{"value":[{"name":"two","@odata.etag":"ignored"}],"@Microsoft.Dynamics.CRM.morerecords":false}"""));
         };
 
-        var (code, stdout, stderr) = await demo.RunAsync("--environment", "qa", "--params-file", demo.Parameters,
+        var (code, stdout, stderr) = await demo.RunAsync("--env", "qa", "--params-file", demo.Parameters,
             "--param", "name=A = B < C & D", "--param", "city=Brussels, BE", "--expect-rows", "2");
         Assert.Equal(0, code);
         Assert.Empty(stderr);
@@ -125,7 +125,7 @@ public sealed class FetchXmlRunCommandTests
             return Task.FromResult(Json("""{"value":[{"name":"Brussels, BE"}],"@Microsoft.Dynamics.CRM.morerecords":true}"""));
         };
 
-        var options = new[] { "--output", "csv", "--output-file", demo.Output, "--expect-rows" };
+        var options = new[] { "--format", "csv", "--output", demo.Output, "--expect-rows" };
         var failed = await demo.RunAsync([.. options, "0"]);
         Assert.Equal(3, failed.Code);
         Assert.Equal("original", await File.ReadAllTextAsync(demo.Output, demo.Token));
@@ -212,7 +212,7 @@ public sealed class FetchXmlRunCommandTests
                     ? Json("""{"EntitySetName":"accounts"}""") : Json("""{"value":[]}""");
             };
 
-            var result = await demo.RunAsync("--environment", "ci", "--expect-rows", "0");
+            var result = await demo.RunAsync("--env", "ci", "--expect-rows", "0");
             Assert.Equal(0, result.Code);
             Assert.Equal("[]", result.Stdout.Trim());
             Assert.Empty(result.Stderr);
