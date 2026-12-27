@@ -143,7 +143,7 @@ Machine: Windows 11 ARM64, VS 2026 Insiders 18.13 MSBuild 18.14.1 (`arm64`; sele
 | XrmTools.Meta.Xsd.Tests | 34/34 passed | 2.2 |
 | XrmTools.Tests (VSIX) | 965/965 passed | 41.3 |
 | XrmTools.WebApi.Tests | 4/4 passed | 6.5 |
-| XrmTools.Cli.Tests | 1,223 total: 1,222 passed, 1 skipped (live Dataverse) | 9.3 |
+| XrmTools.Cli.Tests | 1,223 total: 1,222 passed, 1 skipped (optional OASIS ABNF corpus) | 9.3 |
 | VSIX inspection | Passed: 664 entries, 2 installation targets, wizard signed `26be58bdab7122ab`, references 17.0.0.0 | 2.0 |
 | Payload inspection win-x64 / win-arm64 | Passed | < 0.1 |
 | CLI smoke (`Test-Payload.ps1`) x64 / arm64 | Passed | 3.7 / 1.4 |
@@ -165,6 +165,6 @@ Negative checks performed:
 - The VSIX was not installed or published, and not loaded in an experimental instance. Wizard loadability in VS 17.14 is verified by contract versions and signature, not by running the wizard.
 - `src/Analyzers/XrmTools.Analyzers.Test` is built but not run, matching CI.
 - CI workflows were not changed. `ci-vsix.yml` and `release-vsix.yml` already use a VS 2026-capable `windows-latest` MSBuild. A follow-up could run `tools/Verify-XrmTools.ps1 -NoBuild -SkipTests` after CI's signed packaging step, to gain the archive, wizard-contract and payload smoke checks.
-- No live Dataverse integration testing (out of scope; the one skipped CLI test requires it).
+- No live Dataverse integration testing (out of scope; the one skipped CLI test needs the optional external OASIS ABNF corpus).
 - MessagePack 2.5.192 advisory warnings (NU1902/NU1903) are pre-existing and were left unchanged (no unrequested dependency upgrades).
 - Build Tools 2026 on this machine needs the `Microsoft.NetCore.Component.SDK` component before it can build the solution (a machine-wide change, deliberately not made).

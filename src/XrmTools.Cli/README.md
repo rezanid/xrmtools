@@ -21,6 +21,15 @@ dotnet publish Cli/XrmTools.Cli.csproj -c Release -r win-x64 --self-contained -o
 ./Test-Payload.ps1 -CliPath ./out/payload/xrmtools.exe
 ```
 
+### Live Dataverse tests
+
+`LiveTests/XrmTools.Cli.LiveTests` is an opt-in, read-only suite for the dedicated Xrm Tools sandbox. Without `XRMTOOLS_LIVE_TESTS=1`, every test skips and no credentials are read. With it, the suite loads `XRMTOOLS_TEST_CLIENT_ID`, `XRMTOOLS_TEST_TENANT_ID` and `XRMTOOLS_TEST_CLIENT_SECRET` from the process or Windows user scope. It verifies the sandbox's organization ID and URL before any test runs, and fails instead of skipping on a missing credential or mismatch. CLI runs use temporary `XRMTOOLS_HOME` directories. See `docs/cli-v3/phase-2b-2b.md`.
+
+```powershell
+$env:XRMTOOLS_LIVE_TESTS = '1'
+dotnet run --project LiveTests/XrmTools.Cli.LiveTests.csproj -c Release
+```
+
 ## Configure Microsoft Entra
 
 When `XRMTOOLS_TENANT_ID` is unset, login discovers the Microsoft Entra tenant from the saved Dataverse URL and remembers it for WhoAmI. Set `XRMTOOLS_TENANT_ID` to override discovery. If `XRMTOOLS_CLIENT_ID` is unset, the CLI uses the same interim Microsoft Dataverse sample client ID as the VSIX (`51f81489-12ee-4a9e-aaae-a2591f45987d`). Consent and sign-in are subject to your tenant policy.

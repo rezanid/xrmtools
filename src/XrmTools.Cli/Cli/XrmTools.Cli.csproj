@@ -55,5 +55,6 @@
              Link="OData/Shared/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="XrmTools.Cli.Tests" />
     <InternalsVisibleTo Include="XrmTools.Cli.Benchmarks" />
+    <InternalsVisibleTo Include="XrmTools.Cli.LiveTests" />
   </ItemGroup>
 </Project>

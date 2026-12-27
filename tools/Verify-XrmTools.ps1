@@ -14,6 +14,8 @@
          the template wizard's signature and Visual Studio contract versions, and both CLI payloads.
       5. Extracts the CLI payloads from the VSIX and runs the packaged CLI, private backend and
          SQL/FetchXML/OData language-server smoke tests with each bundled .NET runtime.
+      6. Optionally (-IncludeLiveTests) runs the read-only live Dataverse suite against the dedicated sandbox
+         described in docs/cli-v3/phase-2b-2b.md. It needs the XRMTOOLS_TEST_* user variables and network access.
 
     Nothing is installed, published or written outside the repository and the user's temp folder.
 
@@ -22,13 +24,17 @@
 
 .EXAMPLE
     pwsh -File tools/Verify-XrmTools.ps1 -NoBuild -SkipTests   # re-inspect an existing VSIX
+
+.EXAMPLE
+    pwsh -File tools/Verify-XrmTools.ps1 -NoBuild -SkipTests -IncludeLiveTests   # live sandbox suite only
 #>
 [CmdletBinding()]
 param(
     [string]$OutputDirectory,
     [string]$MSBuildPath,
     [switch]$NoBuild,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$IncludeLiveTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -360,6 +366,37 @@ foreach ($rid in 'win-x64', 'win-arm64') {
             }
             finally { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue }
         }
+    }
+}
+#endregion
+
+#region Live Dataverse tests (opt-in)
+if ($IncludeLiveTests) {
+    Invoke-Step 'Live Dataverse tests (read-only sandbox)' {
+        $missing = foreach ($name in 'XRMTOOLS_TEST_CLIENT_ID', 'XRMTOOLS_TEST_TENANT_ID', 'XRMTOOLS_TEST_CLIENT_SECRET') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name)) -and
+                [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, 'User'))) { $name }
+        }
+        Assert (!$missing) "Live tests need these user environment variables: $($missing -join ', '). See docs/cli-v3/phase-2b-2b.md."
+        $tests = Join-Path $cliRoot 'LiveTests\XrmTools.Cli.LiveTests.csproj'
+        Invoke-Native $script:dotnet @('build', $tests, '-c', $configuration, '-nologo', '-v:q') $cliRoot
+        $liveResults = Join-Path $OutputDirectory 'live'
+        New-Item -ItemType Directory -Force $liveResults | Out-Null
+        $xml = Join-Path $liveResults 'XrmTools.Cli.LiveTests.xml'
+        $metrics = Join-Path $liveResults 'metrics.jsonl'
+        Remove-Item -LiteralPath $xml, $metrics -ErrorAction SilentlyContinue
+        $previous = $env:XRMTOOLS_LIVE_TESTS, $env:XRMTOOLS_LIVE_METRICS
+        try {
+            # The test fixture loads the credentials from the user scope itself; their values never pass through this script.
+            $env:XRMTOOLS_LIVE_TESTS = '1'
+            $env:XRMTOOLS_LIVE_METRICS = $metrics
+            Invoke-Native $script:dotnet @('run', '--project', $tests, '-c', $configuration, '--no-build', '--', '-xml', $xml) $cliRoot
+        }
+        finally { $env:XRMTOOLS_LIVE_TESTS, $env:XRMTOOLS_LIVE_METRICS = $previous }
+        $assembly = ([xml](Get-Content -Raw $xml)).assemblies.assembly
+        Assert ([int]$assembly.failed -eq 0 -and [int]$assembly.errors -eq 0 -and [int]$assembly.skipped -eq 0) (
+            "Live tests reported $($assembly.failed) failures, $($assembly.errors) errors and $($assembly.skipped) skips.")
+        "total $($assembly.total), passed $($assembly.passed); metrics $metrics"
     }
 }
 #endregion
