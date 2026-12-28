@@ -1,0 +1,43 @@
+{
+  "generatorVersion": 1,
+  "seed": "equipment-rental/v1",
+  "asOf": "2026-01-01T00:00:00Z",
+  "datasets": {
+    "minimal": {
+      "xrmt_equipmentcategory": 8,
+      "xrmt_location": 4,
+      "xrmt_tag": 6,
+      "account": 5,
+      "contact": 8,
+      "xrmt_equipment": 20,
+      "xrmt_rental": 25
+    },
+    "demo": {
+      "xrmt_equipmentcategory": 15,
+      "xrmt_location": 8,
+      "xrmt_tag": 12,
+      "account": 40,
+      "contact": 100,
+      "xrmt_equipment": 150,
+      "xrmt_rental": 250
+    },
+    "standard": {
+      "xrmt_equipmentcategory": 30,
+      "xrmt_location": 25,
+      "xrmt_tag": 20,
+      "account": 500,
+      "contact": 1500,
+      "xrmt_equipment": 1500,
+      "xrmt_rental": 10000
+    },
+    "large": {
+      "xrmt_equipmentcategory": 40,
+      "xrmt_location": 50,
+      "xrmt_tag": 30,
+      "account": 4000,
+      "contact": 12000,
+      "xrmt_equipment": 8000,
+      "xrmt_rental": 100000
+    }
+  }
+}

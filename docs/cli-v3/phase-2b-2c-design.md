@@ -1,0 +1,674 @@
+# Phase 2B.2C — Equipment Rental reference application and deterministic fixtures (design)
+
+Status: **approved with adjustments; milestone 1 (offline data generation) implemented.** No production code, Dataverse data, schema or solutions were changed.
+
+Adjustments made at approval:
+
+- D1–D10 are approved, as amended below.
+- The C# generator is replaced by a deterministic, streaming **PowerShell** generator. There is no additional .NET project.
+- PSDataverse stays the provisioning tool. Its streaming bulk operations and retry are being improved in its own repository; this sample does not duplicate that infrastructure.
+- The minimum PSDataverse version is deferred until those improvements ship.
+- Ownership collisions are detected before any row is overwritten or deleted; see [Ownership and collision detection](#ownership-and-collision-detection).
+- Dataset transitions, including from a larger dataset to a smaller one, are defined; see [Dataset transitions](#dataset-transitions).
+- A Power Fx formula column joins the [future coverage roadmap](#future-coverage-roadmap).
+
+Milestone 1 results are in [Milestone 1: offline generation](#milestone-1-offline-generation).
+
+## Summary
+
+This document proposes a small, self-contained **Equipment Rental** Dataverse application under `samples/EquipmentRental`. Its roles:
+
+- The deterministic data source for live integration and performance tests.
+- The running example for documentation and demos.
+- The future target for code generation, plugin, Custom API and MCP work.
+
+Its parts:
+
+- **Schema.** Two standard tables (account and contact) and six custom tables, with column types, relationship kinds, keys, choices and calculated values chosen to exercise Xrm Tools. It ships as source-controlled unpacked solution XML, built with `dotnet build` and deployed with PAC CLI.
+- **Data.** Datasets are produced by a deterministic, streaming PowerShell generator, plus hand-curated core records that carry the edge cases. Each dataset has a committed manifest: counts, aggregates and checksums.
+- **Provisioning.** PowerShell scripts stream the generated rows through PSDataverse as idempotent upserts in dependency order, with deterministic IDs. Batching, parallelism and retry belong to PSDataverse. Re-running the scripts is the recovery mechanism.
+- **Testing.** The existing read-only live suite gains opt-in fixture tests that verify an environment *stamp* and assert against the committed manifests. Provisioning never runs inside a test process.
+
+Several findings change the approach you suggested; see [Challenges to the brief](#challenges-to-the-brief). Ten decisions need your approval; see [Decisions requiring approval](#decisions-requiring-approval).
+
+## Investigation
+
+### Sandbox (read-only)
+
+Inspected with the Phase 2B.2B safeguards: an isolated temporary `XRMTOOLS_HOME`, inherited `XRMTOOLS_*` variables removed, credentials loaded only from user scope, and the organization ID verified before every query. All requests were GET; one additional connection through PSDataverse also verified the organization first.
+
+| Fact | Value | Design consequence |
+| --- | --- | --- |
+| Solution `XrmToolsIntegration` | Unmanaged, 1.0.0.0, created 2026-12-27, **no components** | Nothing to migrate; free to decide where the schema lives |
+| Publisher | `XrmTools`, prefix `xrmt`, choice-value prefix **12881** | Option values start at 128,810,000 |
+| Other publisher | `XrmToolsTests`, prefix `xt`, solution `DataverseSolution` 1.0.0.0 | Existing test assets share the environment; fixture scripts must not touch them |
+| Base language / currency | 1033 / **EUR** (only currency) | Money columns use the organization base currency, resolved at run time and never hard-coded |
+| Auditing | Disabled | Provisioning volume does not create audit storage |
+| Existing business data | 0 accounts, **2 contacts** | Tests must never assume "all contacts are fixture contacts" |
+| Bulk messages | Create/Update/UpsertMultiple supported on `account` and `contact` (via PSDataverse `Test-DataverseBulkOperationSupport`) | Bulk transport can be used for standard tables as well |
+| Business units | One | Ownership is not a fixture dimension |
+
+Two Xrm Tools limitations surfaced while querying; both are noted for later phases and not addressed here:
+
+1. **`sql run` rejects projecting `EntityName`-typed columns** (for example `sdkmessagefilter.primaryobjecttypecode`) with `query.invalid_sql`.
+2. **Dataverse HTTP 400 errors from `fetchxml run` lose Dataverse's message.** The structured error says only "Dataverse rejected the request." with a correlation ID, which made the failing query hard to diagnose.
+
+### PSDataverse (source, docs and installed module)
+
+Reviewed sources:
+
+- The source repository at `C:\Users\reza\source\repos\rezanid\PSDataverse` (branch `codex/update-actions-node24`, version 2.0.0-rc2).
+- Its command reference.
+- The write-transport guide and benchmarks.
+- The installed module: 2.0.0-**rc1**, PowerShell 7.6+ required; this machine runs 7.7.1.
+
+| Capability | Actual behavior (source) | Consequence for provisioning |
+| --- | --- | --- |
+| Authentication | `Connect-Dataverse` supports client secret (`SecureString`), certificate, token provider, interactive, device code; named connections with `-NoDefault` | Use an explicit named connection; never rely on the default connection |
+| Streaming requests | `Invoke-DataverseRequest` (alias `Send-DataverseOperation`) accepts pipeline input and schedules it through a **bounded channel (capacity 2 × DOP)**; completion-ordered output by default | **Bounded memory is achievable** when the script streams operations into this cmdlet |
+| Concurrency | Default ceiling 20; honors the `x-ms-dop-hint` header | Start at the guide's recommendations and let the server lower DOP |
+| `$batch` | `-BatchSize N` groups operations into **one transactional change set per envelope**; envelopes run concurrently | Suitable for mixed or ordered groups; one failure rolls back the envelope |
+| Bulk messages | `Invoke-Dataverse{Create,Update,Upsert}Multiple -Rows <Object[]>` checks capability (cached), adds `@odata.type`, splits into chunks of 1–1,000 and runs the chunks concurrently | **Materializes the whole row set and builds every chunk before sending.** Not bounded for 250,000 rows; build chunks in the script instead (below) |
+| Failure context | A failed bulk chunk yields `DVERR-1020` with the chunk number, one-based row range and content ID, without row contents | Lets a failed chunk be retried at smaller size or row by row |
+| Retries | GET/HEAD/OPTIONS use Polly (5 retries). **Writes use a no-op policy; a 429 on a write batch throws `ThrottlingExceededException`, which is surfaced and not re-queued** | Provisioning must retry failed chunks itself. This is safe **only because every operation is idempotent** (deterministic-ID upserts) |
+| `Clear-DataverseTable` | Submits `BulkDelete` for **every row** of a table and **has no `-Connection` parameter** (uses the default connection) | **Unsafe for fixture cleanup.** Never use it here |
+| Measured throughput | September 2026 benchmark, small rows: best create about 165 ops/s (five concurrent 20-operation `$batch` envelopes), best update about 132 ops/s (two concurrent 50-row UpdateMultiple), individual delete about 33 ops/s | Basis for the estimates below; must be re-measured on this sandbox |
+
+Suggested upstream PSDataverse improvements. None blocks this design.
+
+1. Accept rows from the pipeline in the bulk cmdlets and chunk them on the fly.
+2. Add an opt-in retry for writes that are known to be idempotent, honoring `Retry-After`.
+3. Add `-Connection`/`-ConnectionName` and a query filter to `Clear-DataverseTable`.
+
+### Repository
+
+- `src/Testbed` already contains a `.cdsproj` built on `AlbanianXrm.CDSProj.Sdk`, plus classic and SDK-style plugin projects used for manual VSIX testing.
+  - The sample is a different artifact: a reproducible reference application with data. Testbed should stay as is for now; consolidation is a later decision.
+- There is no root `Directory.Build.props`. `src/Directory.Build.props` and `src/XrmTools.Cli/global.json` apply only beneath `src`, so `samples/` is naturally isolated from production builds.
+- PAC CLI 2.14.1 is installed as a global .NET tool.
+- Phase 2A defines repository binding through a committed `xrmtools.json` containing an environment URL. That conflicts with "never commit environment-specific configuration" for a public sample; see decision D7.
+
+## Data model
+
+Design goals:
+
+- Realistic enough that the domain explains itself in tutorials.
+- Small enough to learn in five minutes.
+- Every interesting Dataverse feature appears exactly where a real application would put it.
+
+```mermaid
+erDiagram
+    ACCOUNT ||--o{ CONTACT : "parentcustomerid"
+    CONTACT |o--o| ACCOUNT : "primarycontactid (cycle)"
+    XRMT_EQUIPMENTCATEGORY |o--o{ XRMT_EQUIPMENTCATEGORY : "parent (self, hierarchy)"
+    XRMT_EQUIPMENTCATEGORY ||--o{ XRMT_EQUIPMENT : "category (restrict)"
+    XRMT_LOCATION |o--o{ XRMT_EQUIPMENT : "home location (remove link)"
+    XRMT_EQUIPMENT }o--o{ XRMT_TAG : "N:N xrmt_equipment_tag"
+    ACCOUNT |o--o{ XRMT_RENTAL : "customer (polymorphic)"
+    CONTACT |o--o{ XRMT_RENTAL : "customer (polymorphic)"
+    CONTACT |o--o{ XRMT_RENTAL : "site contact"
+    XRMT_LOCATION ||--o{ XRMT_RENTAL : "pickup location"
+    XRMT_LOCATION |o--o{ XRMT_RENTAL : "return location"
+    XRMT_RENTAL ||--o{ XRMT_RENTALLINE : "lines (parental, cascade)"
+    XRMT_EQUIPMENT ||--o{ XRMT_RENTALLINE : "equipment (restrict)"
+
+    XRMT_EQUIPMENTCATEGORY {
+        guid xrmt_equipmentcategoryid PK
+        string xrmt_name
+        string xrmt_code AK
+        lookup xrmt_parentcategoryid
+        money xrmt_defaultdailyrate
+    }
+    XRMT_LOCATION {
+        guid xrmt_locationid PK
+        string xrmt_name
+        string xrmt_code AK
+        choice xrmt_locationtype
+        int xrmt_timezonecode
+        decimal xrmt_latitude
+        decimal xrmt_longitude
+    }
+    XRMT_EQUIPMENT {
+        guid xrmt_equipmentid PK
+        string xrmt_name
+        string xrmt_assettag AK
+        lookup xrmt_categoryid
+        lookup xrmt_homelocationid
+        choice xrmt_condition "global"
+        multichoice xrmt_requirements
+        dateonly xrmt_purchasedate
+        datetime xrmt_nextserviceon "tz-independent"
+        money xrmt_dailyrate
+        decimal xrmt_weightkg
+        int xrmt_meterhours
+    }
+    XRMT_TAG {
+        guid xrmt_tagid PK
+        string xrmt_name AK
+        string xrmt_color
+    }
+    XRMT_RENTAL {
+        guid xrmt_rentalid PK
+        string xrmt_rentalnumber AK
+        customer xrmt_customerid
+        lookup xrmt_sitecontactid
+        lookup xrmt_pickuplocationid
+        lookup xrmt_returnlocationid
+        datetime xrmt_pickupon "user-local"
+        datetime xrmt_dueon "user-local"
+        datetime xrmt_returnedon "nullable"
+        choice xrmt_channel
+        money xrmt_totalamount
+        bool xrmt_depositpaid
+    }
+    XRMT_RENTALLINE {
+        guid xrmt_rentallineid PK
+        lookup xrmt_rentalid AK
+        int xrmt_linenumber AK
+        lookup xrmt_equipmentid
+        int xrmt_quantity
+        money xrmt_dailyrate
+        int xrmt_days "calculated"
+        money xrmt_linetotal "calculated"
+        choice xrmt_returncondition "global"
+    }
+```
+
+### Tables
+
+| Table (logical / entity set) | Ownership | Primary name | Purpose and deliberate features |
+| --- | --- | --- | --- |
+| `account` / `accounts` (standard) | User | `name` | Business customers. Gains two custom columns: `xrmt_customertier` (local choice) and `xrmt_region` (text). This exercises standard-table extension in code generation. Uses standard `parentcustomerid`/`primarycontactid`. |
+| `contact` / `contacts` (standard) | User | `fullname` | Individual customers and site contacts. No custom columns. |
+| `xrmt_equipmentcategory` / `xrmt_equipmentcategories` | Organization | `xrmt_name` | Three-level hierarchy through a self-referencing lookup (hierarchy enabled). Organization-owned reference data. |
+| `xrmt_location` / `xrmt_locations` | Organization | `xrmt_name` | Depots and partner yards. Timezone-format whole number, decimal coordinates. |
+| `xrmt_equipment` / `xrmt_equipments` | User | `xrmt_name` | The rentable asset. Its display name "Equipment" **collides with the standard `equipment` (Facility/Equipment) table**: a deliberate disambiguation case for search and completion. |
+| `xrmt_tag` / `xrmt_tags` | Organization | `xrmt_name` | Free-form labels via a native N:N. |
+| `xrmt_rental` / `xrmt_rentals` | User | `xrmt_rentalnumber` | Rental agreement. Polymorphic customer, two lookups to the same table, custom status reasons. |
+| `xrmt_rentalline` / `xrmt_rentallines` | User (assign/share cascade from rental) | `xrmt_name` | One equipment item on a rental. Composite alternate key that includes a lookup; calculated columns. |
+
+### Columns
+
+Required-level legend: **R** required, *Rec* recommended, blank optional. Every table also has the system columns: primary ID, `createdon`, `modifiedon`, owner, `statecode`/`statuscode` and `overriddencreatedon`.
+
+#### `xrmt_equipmentcategory`
+
+| Column | Type | Req | Notes |
+| --- | --- | --- | --- |
+| `xrmt_name` | Text (100) | R | Primary name; not unique (two "Drills" under different parents) |
+| `xrmt_code` | Text (20) | R | **Alternate key** `xrmt_code_key` (e.g. `CAT-EXC-MINI`) |
+| `xrmt_parentcategoryid` | Lookup → self | | Hierarchical relationship; root categories are null |
+| `xrmt_defaultdailyrate` | Currency | | Null on some categories |
+| `xrmt_description` | Multiline (4,000) | | Long text and line breaks in core data |
+
+#### `xrmt_location`
+
+| Column | Type | Req | Notes |
+| --- | --- | --- | --- |
+| `xrmt_name` | Text (100) | R | Includes non-Latin names in core data (e.g. `東京デポ`, `مستودع دبي`) |
+| `xrmt_code` | Text (10) | R | **Alternate key** `xrmt_code_key` |
+| `xrmt_locationtype` | Choice (local) | R | Depot, Warehouse, Partner yard; **non-contiguous values** (…000, …001, …005) |
+| `xrmt_timezonecode` | Whole number, format *Time zone* | | Format-specific metadata |
+| `xrmt_latitude`, `xrmt_longitude` | Decimal (precision 6) | | Negative values; exact decimal round trip |
+| `xrmt_capacity` | Whole number | | 0 allowed |
+| `xrmt_email` | Text, format *Email* | | Text formats in metadata |
+| `xrmt_website` | Text, format *URL* | | Same |
+
+#### `xrmt_equipment`
+
+| Column | Type | Req | Notes |
+| --- | --- | --- | --- |
+| `xrmt_name` | Text (200) | R | Includes quotes, commas, `<`/`&`, emoji, combining characters, max length, SQL keywords (`Select`, `Order`) |
+| `xrmt_assettag` | Text (20) | R | **Alternate key** `xrmt_assettag_key`; includes `O'Brien-01` (OData key escaping) |
+| `xrmt_serialnumber` | Text (50) | | Nullable; duplicates allowed |
+| `xrmt_categoryid` | Lookup → category | R | Restrict delete |
+| `xrmt_homelocationid` | Lookup → location | | Remove link on delete; null for some rows |
+| `xrmt_condition` | Choice (**global** `xrmt_conditiongrade`) | R | New, Excellent, Good, Fair, Damaged |
+| `xrmt_requirements` | **Multi-select** choice (local) | | Operator licence, Outdoor only, Requires power, Heavy transport; 0, 1 and all selected |
+| `xrmt_purchasedate` | Date only (*DateOnly* behavior) | | Includes 2028-02-29 |
+| `xrmt_nextserviceon` | Date and time (*TimeZoneIndependent*) | | Third date behavior |
+| `xrmt_purchaseprice` | Currency | | Includes 0 and large values (precision limits) |
+| `xrmt_dailyrate` | Currency | R | |
+| `xrmt_weightkg` | Decimal (precision 2) | | |
+| `xrmt_meterhours` | Whole number | | |
+| `xrmt_isserialized` | Yes/No | | Default No |
+| `statuscode` | Status reason | | Active: Available, On rent, In maintenance; Inactive: Retired |
+
+#### `xrmt_tag`
+
+| Column | Type | Req | Notes |
+| --- | --- | --- | --- |
+| `xrmt_name` | Text (50) | R | **Alternate key**. String keys are case-insensitive in Dataverse, so `Hydraulic` and `hydraulic` would collide; a generator test rejects case-only duplicates |
+| `xrmt_color` | Text (7) | | `#RRGGBB`; nullable |
+
+#### `xrmt_rental`
+
+| Column | Type | Req | Notes |
+| --- | --- | --- | --- |
+| `xrmt_rentalnumber` | Text (20) | R | Primary name and **alternate key**; supplied by the generator (`R-000001`), **not autonumber** (autonumber values are server-assigned and non-deterministic) |
+| `xrmt_customerid` | **Customer** (account or contact) | R | Polymorphic lookup; both targets in core data |
+| `xrmt_sitecontactid` | Lookup → contact | | A second relationship to contact |
+| `xrmt_pickuplocationid` | Lookup → location | R | Two relationships to the same table |
+| `xrmt_returnlocationid` | Lookup → location | | Same, nullable |
+| `xrmt_pickupon`, `xrmt_dueon` | Date and time (*UserLocal*) | R | Includes DST transitions and year boundaries |
+| `xrmt_returnedon` | Date and time (*UserLocal*) | | Null while on rent |
+| `xrmt_channel` | Choice (local) | | Web, Phone, Walk-in, Partner |
+| `xrmt_totalamount` | Currency | | **Stored** by the generator as the sum of line totals (see Calculated values) |
+| `xrmt_depositpaid` | Yes/No | | |
+| `xrmt_notes` | Multiline (10,000) | | Null, empty-equivalent and long values |
+| `statuscode` | Status reason | | Active: Draft, Reserved, On rent; Inactive: Returned, Cancelled |
+
+#### `xrmt_rentalline`
+
+| Column | Type | Req | Notes |
+| --- | --- | --- | --- |
+| `xrmt_name` | Text (100) | R | `"{rental number}/{line}"` |
+| `xrmt_rentalid` | Lookup → rental | R | **Parental** relationship (cascade delete/assign/share) |
+| `xrmt_linenumber` | Whole number | R | With `xrmt_rentalid` forms the **composite alternate key** `xrmt_rental_line_key` (a key containing a lookup) |
+| `xrmt_equipmentid` | Lookup → equipment | R | Restrict delete: equipment with history cannot be deleted |
+| `xrmt_quantity` | Whole number | R | 1 for serialized items |
+| `xrmt_dailyrate` | Currency | R | Price at booking (may differ from equipment rate) |
+| `xrmt_days` | Whole number, **calculated** | | `DIFFINDAYS(xrmt_rentalid.xrmt_pickupon, xrmt_rentalid.xrmt_dueon)` (calculated from a parent column) |
+| `xrmt_linetotal` | Currency, **calculated** | | `xrmt_quantity * xrmt_dailyrate * xrmt_days` |
+| `xrmt_returncondition` | Choice (**global** `xrmt_conditiongrade`) | | The reason the condition choice is global |
+
+### Choices
+
+| Choice | Scope | Values (prefix 12881) |
+| --- | --- | --- |
+| `xrmt_conditiongrade` | Global (equipment, rental line) | 128810000 New, …001 Excellent, …002 Good, …003 Fair, …009 Damaged (gap) |
+| `xrmt_locationtype` | Local | 128810000 Depot, …001 Warehouse, …005 Partner yard |
+| `xrmt_requirements` | Local, multi-select | 128810000–128810003 |
+| `xrmt_channel` | Local | 128810000–128810003 |
+| `account.xrmt_customertier` | Local | Bronze, Silver, Gold |
+| Status reasons | Per table | As listed above |
+
+### Relationships and cascades
+
+| Relationship | Type | Cascade |
+| --- | --- | --- |
+| `xrmt_equipmentcategory_parent` | 1:N self, hierarchical | Remove link |
+| `xrmt_equipmentcategory_equipment` | 1:N | **Restrict** delete |
+| `xrmt_location_equipment_home` | 1:N | Remove link |
+| `xrmt_location_rental_pickup`, `xrmt_location_rental_return` | Two 1:N to the same table | Restrict / Remove link |
+| `xrmt_account_rental_customer`, `xrmt_contact_rental_customer` | Customer (two relationships behind one lookup) | Restrict |
+| `xrmt_contact_rental_sitecontact` | 1:N | Remove link |
+| `xrmt_rental_rentalline` | 1:N | **Parental** |
+| `xrmt_equipment_rentalline` | 1:N | Restrict |
+| `xrmt_equipment_tag` | Native N:N (intersect `xrmt_equipment_tag`) | — |
+| `contact_customer_accounts`, `account_primary_contact` (standard) | Existing | Existing; creates a **reference cycle** the provisioner must break |
+
+### Calculated values
+
+| Column | Mechanism | Reason |
+| --- | --- | --- |
+| `xrmt_rentalline.xrmt_days`, `xrmt_linetotal` | Classic **calculated** columns | Computed on read, so deterministic for given inputs. Exercise calculated metadata (`SourceType`, `FormulaDefinition`) in code generation and queries. |
+| `xrmt_rental.xrmt_totalamount` | **Stored** value written by the generator | A rollup column would be recalculated by an asynchronous system job (every 12 hours by default) and is non-deterministic at test time. A stored total lets tests check `SUM(lines) = total` consistently. |
+
+Rollup columns stay out. A Power Fx formula column is on the [future coverage roadmap](#future-coverage-roadmap) (D9). Image and file columns are deferred: they need separate upload requests, consume file capacity and are not needed by current Xrm Tools features.
+
+### Intentional edge cases (core data)
+
+These are hand-authored in `data/core/*.json`, present in **every** dataset, and the only records whose individual values tests may assert.
+
+| Area | Cases |
+| --- | --- |
+| Text | Unicode in BMP and beyond (emoji), combining characters, Arabic (RTL), Japanese, maximum column length, leading or trailing spaces, embedded newline, quotes, commas, `<`, `&`, `;`, SQL keywords as values, `%` and `_` (LIKE wildcards), apostrophes in alternate keys |
+| Nulls | Every optional column null in at least one row; a rental with zero lines; a location with no equipment; equipment never rented; a category without children |
+| Numbers | 0, negative coordinates, maximum-precision decimals, large money values |
+| Dates | Leap day, year boundary, DST transitions (Europe and US), all three date behaviors, null `returnedon` |
+| Choices | Non-contiguous values, multi-select with none, one and all values, inactive state with each status reason |
+| Relationships | Polymorphic customer (account and contact), two lookups to the same location, the account↔primary-contact cycle, a three-level category hierarchy, N:N with zero, one and many tags |
+| Naming | Display names that collide with standard tables; duplicate names with distinct keys |
+
+## Datasets
+
+**Core** is curated; **generated** volume is added on top by a seeded generator.
+
+| Dataset | Rentals | Lines | Equipment | Accounts / contacts | Locations / categories / tags | Total rows | Purpose |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | --- |
+| Minimal | 25 (12 core + 13 generated) | 53 | 20 | 5 / 8 | 4 / 8 / 6 | 152 | Every PR-level live test; all edge cases; seconds to provision |
+| Demo | 250 | 623 | 150 | 40 / 100 | 8 / 15 / 12 | 1,418 | Tutorials, screenshots, demos |
+| Standard | 10,000 | 24,913 | 1,500 | 500 / 1,500 | 25 / 30 / 20 | 40,785 | Paging past 5,000, streaming exports, realistic performance; **stays below the 50,000 FetchXML aggregate limit** |
+| Large | 100,000 | 249,778 | 8,000 | 4,000 / 12,000 | 50 / 40 / 30 | 386,006 | Scale, bounded memory, throughput; **deliberately exceeds the 50,000 aggregate limit** so the CLI's behavior there is tested |
+
+Row and line counts are the actual generated values; totals include the equipment–tag associations. Minimal holds the 12 core rentals plus 13 generated ones, because one core rental per edge case was clearer than stretching 25 hand-written rentals.
+
+Datasets are **nested by identity, not by value**:
+
+- Generated record `i` has the same ID in every dataset that contains it.
+- Rental draws that do not depend on pool size come first in each record's random stream: line count, pickup, duration and status. The rental number, dates, status and line count (so line IDs) are therefore identical across datasets.
+- Values drawn from reference pools differ between datasets: customer, locations, equipment, rates (so totals) and equipment–tag pairs. Pool sizes differ, and pools sized independently of the dataset would make small datasets unrealistic.
+- Switching dataset is therefore a *transition*: upsert the target set, then remove rows the target does not contain (see [Dataset transitions](#dataset-transitions)).
+- Value-level assertions use only core records. Volume tests assert manifest aggregates.
+
+Rough provisioning estimates use the measured PSDataverse throughput of about 130–165 ops/s. They must be re-measured on this sandbox, whose round trip is about 190 ms from this workstation.
+
+| Dataset | Estimate |
+| --- | --- |
+| Minimal | Seconds |
+| Demo | Under 30 s |
+| Standard | About 4–5 min |
+| Large | About 40–50 min to create |
+
+Deleting Large row by row would take hours at about 33 ops/s, which shapes the cleanup design below.
+
+## Determinism
+
+| Concern | Rule |
+| --- | --- |
+| Record IDs | **UUIDv5** (RFC 9562, SHA-1 name-based) in a fixed Equipment Rental namespace, from `"{table}:{natural key}"` (for example `xrmt_rental:R-000123`). The same ID in every environment and run, and computable by tests. |
+| Random values | A counter-mode generator: SHA-256 over `"<seed>\n<table>:<index>\n"` followed by a little-endian 32-bit counter, consumed as little-endian 32-bit words. Every record has its own stream and is independently reproducible. **Not `System.Random`**, whose seeded sequence is not guaranteed across .NET versions. Modulo reduction has a bias below 10⁻⁶ for the pool sizes used, which is irrelevant for fixtures. |
+| Text pools | Curated word lists embedded in the generator module; multilingual and versioned with it. |
+| Culture and encoding | All formatting uses the invariant culture; files are UTF-8 without BOM with LF line endings. A test regenerates under `de-DE` and requires byte-identical output. |
+| Day counts | A generated due time is the pickup time plus whole days, so the calendar-day difference is the same in every time zone. Times fall between 10:00 and 12:00 UTC, which keeps the local date equal to the UTC date from UTC−10 to UTC+12 for readability. Line total = quantity × daily rate × days. |
+| Dates | Absolute dates relative to a fixed anchor (2026-01-01T00:00:00Z), always written in UTC. Relative-date operators (`last-x-days`, …) are tested by **equivalence**: the relative query must equal an explicit range computed at test time. They are not tested against stored expectations. |
+| `createdon` | Set through `overriddencreatedon` on create, which makes it deterministic and queryable. `modifiedon`, owner and version numbers are never asserted. |
+| Currency | The organization base currency, discovered at provision time; amounts are currency-independent. |
+| State | `statecode`/`statuscode` are set in the create payload where Dataverse allows it. Otherwise a follow-up state pass runs (verified in a spike; see implementation step 3). |
+| Ordering | Tests always order by natural key (`xrmt_rentalnumber`, `xrmt_assettag`, …). |
+| Oracle | For each dataset the generator emits a **manifest**: per-table counts, per-status counts, sums (exact decimals), min/max dates, distinct-reference counts and a SHA-256 over canonical NDJSON per table. Manifests are small and committed. A generator test fails if a regenerated manifest differs, so any data change is an explicit, reviewed diff. |
+
+Fixture membership:
+
+- **Custom tables:** belong entirely to the sample.
+- **account and contact:** identified by deterministic IDs. They are also discoverable by `accountnumber` prefix `ER-` and contact `emailaddress1` at `@equipmentrental.example` (an RFC 2606 reserved domain, so no real addresses), letting read-only tests filter fixture rows from the sandbox's existing contacts.
+
+## Repository layout
+
+```text
+samples/EquipmentRental/
+  README.md                         Domain, setup, generation and tutorial entry point
+  .gitignore                        artifacts/ (generated data, packed solutions, local target file)
+  data/
+    core/*.json                     Curated edge-case records (reviewed by hand)
+    datasets.json                   Dataset definitions: seed, as-of instant, table counts, generator version
+    manifests/{minimal,demo,standard,large}.json   Committed oracles
+  scripts/
+    EquipmentRental.Data.psm1       Generator, transition planner, ownership classifier (milestone 1)
+    New-EquipmentRentalData.ps1     Generate, -Check against or -UpdateManifest the committed manifests (milestone 1)
+    EquipmentRental.Target.psm1     Target verification and PSDataverse connection (later)
+    Deploy-EquipmentRentalSolution.ps1  Build + pac solution import (verified target) (later)
+    Sync-EquipmentRentalSolution.ps1    pac solution export/unpack back into solution/src (later)
+    Publish-EquipmentRentalData.ps1     Guard → upsert → remove → verify → stamp (PSDataverse) (later)
+    Test-EquipmentRentalData.ps1        Read-only verification against a manifest (later)
+    Remove-EquipmentRentalData.ps1      Fixture-scoped cleanup (later)
+  tests/
+    EquipmentRental.Data.Tests.ps1      Pester: determinism, integrity, calculations, transitions, ownership
+    Measure-EquipmentRentalData.ps1     Time, throughput, peak memory and allocations per dataset
+  solution/                         (later)
+    EquipmentRental.cdsproj         Microsoft.PowerApps.MSBuild.Solution; dotnet build → unmanaged + managed zip
+    src/                            Unpacked solution (pac solution clone/unpack), canonical source
+  EquipmentRental.slnx, global.json, Directory.Build.props   (later, with solution/) Independent build boundary
+```
+
+- Generated NDJSON (`artifacts/data/<dataset>/`), packed solution zips and the local target file stay out of Git.
+- Only `data/core`, `datasets.json`, the manifests and the scripts are committed.
+- Data generation has no .NET project. The solution project arrives with the schema milestone and remains independent of `src/XrmTools.slnx`.
+- Future phases add `plugins/`, `customapis/` and `webresources/` beside `solution/` and register them into the same solution. That later work is how the sample becomes the code generation and registration fixture.
+
+## Solution lifecycle (PAC CLI)
+
+- **Authoring.** Build the schema once in the sandbox through the maker portal, in a new unmanaged solution (see D1). Then run `pac solution clone`, which creates the cdsproj and unpacks the solution, into `samples/EquipmentRental/solution`.
+  - Iterate with `Sync-EquipmentRentalSolution.ps1`: `pac solution export` followed by `pac solution unpack --packagetype Unmanaged`.
+  - The unpacked XML is the reviewed source of truth.
+- **Build.** `dotnet build samples/EquipmentRental/EquipmentRental.slnx -c Release` produces the solution zip(s) offline, with no credentials.
+- **Deploy.** `Deploy-EquipmentRentalSolution.ps1` runs these steps in order:
+  1. Verifies the target (below).
+  2. Runs `pac solution import --path <zip> --async --publish-changes`.
+  3. Waits until alternate key indexes are **Active**; key creation is an asynchronous index job.
+  4. Re-checks the solution version.
+  - A second import of the same version is a no-op.
+- **PAC authentication.** PAC keeps its own auth profiles. The deploy script creates a **temporary, uniquely named** PAC profile from the `XRMTOOLS_TEST_*` variables, then deletes it in `finally`. It never selects or alters the developer's existing PAC profiles.
+  - Open item: confirm PAC 2.14.1 can take the secret from an environment variable rather than the command line, where it would be visible in the process list. If not, use certificate authentication for PAC.
+
+## Provisioning design (PSDataverse)
+
+### Separation and target safety
+
+- Provisioning (writes) and testing (reads) are **separate processes with separate entry points**. The live test suite stays GET-only (enforced by `LiveHttpRecorder`) and never invokes provisioning.
+- Every script takes the target **only** from explicit parameters or an untracked local target file. There is no fallback to `XRMTOOLS_ENV`, PAC's selected profile or PSDataverse's default connection, and the scripts pass `-Connection` to every PSDataverse call.
+- Before any write, the scripts check the target:
+  1. WhoAmI `OrganizationId` must equal the expected ID.
+  2. `RetrieveCurrentOrganization` must report the same ID and Web API host as the expected URL.
+  3. The target must contain the `xrmt` publisher and the sample solution at the expected version or newer.
+  4. Interactive runs show the organization name, URL and dataset and require confirmation. Unattended runs require `-Confirm:$false` **and** a matching `-ExpectedOrganizationId`.
+- Scripts never print or persist secrets. The secret is read from the user-scope variable straight into a `SecureString`.
+- **Defense in depth (D6).** Run tests under a second application user holding a read-only security role (`Equipment Rental Reader`, shipped in the solution). Then read-only is enforced by Dataverse, not only client-side.
+
+### Generation → streaming apply
+
+```mermaid
+flowchart LR
+    G[New-EquipmentRentalData.ps1<br/>core + seeded volume] -->|NDJSON per table<br/>+ manifest| F[(artifacts/data)]
+    F --> P[Publish script<br/>guard + dependency order]
+    P -->|row stream| V[PSDataverse<br/>bulk upsert, batching,<br/>parallelism, retry]
+    V --> D[(Dataverse)]
+    P -->|read-only ID and key scan| D
+    P -->|verify: paged ID scan<br/>+ aggregates| D
+    P -->|stamp| S[xrmt_FixtureStamp<br/>environment variable]
+```
+
+1. **Generate** (offline, implemented): `New-EquipmentRentalData.ps1 -Dataset standard -Check` writes one NDJSON file per table and the manifest, and fails unless the manifest equals the committed one. Rows use the Web API *read* shape (`_<lookup>_value`, option values, explicit nulls), so the same files are the oracle for read-only tests. The publish script maps lookups to `<navigation>@odata.bind` with a small per-table map, the one place that needs entity set and navigation property names from the solution.
+2. **Guard** (read-only): verify the target, then page through existing rows of each table (`$select=<pk>,<natural key>`, streamed) and classify each one (see [Ownership and collision detection](#ownership-and-collision-detection)). Any *Conflict* stops the run before a single write. The scan also yields *missing*, *present* and *extra* counts and a time estimate. `-WhatIf` stops here.
+3. **Apply.** Rows are read lazily (`[IO.File]::ReadLines`) and piped table by table into PSDataverse's streaming bulk upsert with an explicit `-Connection`. **Batching, concurrency, throttling and retry are PSDataverse's responsibility.** They are being improved upstream; the sample does not build its own chunking, journal or retry loop. Memory stays bounded as long as the cmdlet consumes the pipeline incrementally, which the upstream work guarantees.
+4. **Verify** (read-only): an ID-set diff as in Guard, which must show no missing and no extra fixture rows. The script also checks manifest aggregates, using FetchXML aggregates below 50,000 rows and paged sums above.
+5. **Stamp**: write the environment variable value `xrmt_FixtureStamp` (JSON: dataset, generator version, manifest SHA-256, provisioning start/end, solution version). It is written **last**, only after verification passes, so a partial provisioning never looks complete. The definition ships in the solution; the value is not part of solution source.
+
+### Dependency order
+
+Tables are applied in this order; PSDataverse may parallelize within a table.
+
+| Step | Work | Operation |
+| --- | --- | --- |
+| 0 | Categories **parents before children**, locations, tags, accounts without `primarycontactid` | Upsert |
+| 1 | Contacts (→ `parentcustomerid`), equipment (→ category, location) | Upsert |
+| 2 | `account.primarycontactid` (breaks the account↔contact cycle); equipment↔tag associations **only for missing pairs** | Update; associate (`POST …/xrmt_equipment_tag/$ref`) |
+| 3 | Rentals (→ customer, contact, locations) | Upsert |
+| 4 | Rental lines (→ rental, equipment) | Upsert |
+| 5 | State changes Dataverse refuses on create, if any (spike) | Update |
+| 6 | Removals for a dataset transition, children first | Disassociate; delete |
+| 7 | Verify, then stamp | GET; single PATCH |
+
+- N:N associations are not idempotent: re-associating an existing pair fails, and inside a `$batch` change set that failure would roll back the whole envelope. The script therefore reads existing intersect rows first and sends only missing pairs.
+- **Spike fallback.** If `UpsertMultiple` with client-supplied primary IDs misbehaves on standard tables, the affected table falls back to `PATCH {set}({id})`, which is Dataverse's standard per-row upsert, with the same idempotency.
+
+### Idempotency and recovery
+
+- Every write is a deterministic-ID upsert, a diffed association or a fixture-owned delete, so **re-running the whole script is always safe** and converges to the target manifest. That is the recovery mechanism; there is no journal.
+- Transient failures and throttling are retried by PSDataverse. Retrying is safe precisely because every operation is idempotent; that is why deterministic IDs and upserts are non-negotiable.
+- Deterministic failures surface from PSDataverse per row. The script reports table, natural key and Dataverse error code, never row contents, and fails the run after the table completes.
+- Verify must be clean before the stamp is written. The Guard step marks the stamp `"status": "incomplete"` before the first write, so read-only tests fail closed rather than reading half-provisioned data.
+
+### Ownership and collision detection
+
+Deterministic IDs make fixture rows recognisable without a marker column. `Get-EquipmentRentalRowOwnership` classifies an existing row from its table, ID and natural key:
+
+| Class | Rule | Action |
+| --- | --- | --- |
+| **Fixture** | The ID equals UUIDv5(`<table>:<key>`). Only the generator produces this pair. | May be upserted or deleted. |
+| **Conflict** | The key belongs to the fixture universe (core keys, generated key patterns such as `R-000123`, or the tag word list), compared **case-insensitively** like Dataverse alternate keys, but the ID differs. Or a row found at an expected fixture ID carries a different key. | **Stop before any write.** Upserting by ID would overwrite someone else's row; upserting by key would fail on the alternate key. Report table, key and ID only. |
+| **Foreign** | Anything else, including rows without a key. | Never modified or deleted. |
+
+Additional rules for the provisioning milestone:
+
+- The classification runs over every existing row of every sample table during Guard, streamed, so memory stays proportional to the target dataset.
+- **Foreign rows referencing fixture rows.** Before deleting a fixture row, the script queries for foreign rows that reference it: a foreign rental line under a fixture rental, a foreign rental for a fixture customer, foreign equipment in a fixture category. Parental cascades would silently delete those foreign rows, and restrict cascades would fail midway. Any such reference stops the run before removals start, reporting the referencing table and ID.
+- For account and contact, only rows with the fixture key shapes (`accountnumber` prefix `ER-`, `emailaddress1` at `@equipmentrental.example`) are candidates. Existing sandbox contacts are Foreign by construction.
+
+### Dataset transitions
+
+`Get-EquipmentRentalTransition -From <dataset dir> -To <dataset dir>` plans the move between any two datasets (or from an empty environment) offline. It reads only ID columns and holds one ID set per table for the target, so memory is proportional to the target dataset, which matters for Large → Minimal.
+
+The plan always has this order:
+
+1. **Guard**: verify target identity; classify ownership; check foreign references to rows that will be removed; mark the stamp incomplete.
+2. **Upsert every target row** in dependency order (above). Retained rows are also upserted, because their pool-dependent values differ between datasets (see [Datasets](#datasets)) and a demo may have edited them.
+3. **Remove rows not in the target**, children first: equipment–tag pairs, rental lines, rentals, equipment, contacts, accounts, tags, locations, then categories **leaf first** (the plan's `CategoryOrder`, from the source hierarchy).
+4. **Verify** fixture rows against the target manifest.
+5. **Stamp** the target dataset.
+
+Why this order is safe:
+
+- Upserting first means every retained row already references only target rows before anything is deleted. For example, a retained Minimal rental that pointed at Large-only equipment is repointed first, so removals never hit a restrict cascade or cascade into retained data.
+- Removing children first means parental cascades never delete rows the plan did not list.
+- A failure at any point leaves the stamp `incomplete`, and re-running the same transition converges.
+- **Larger → smaller** is the same plan with a large removal phase. Large → Minimal removes about 386,000 rows. Row-by-row deletion is slow, so for that direction D8 allows a scoped asynchronous `BulkDelete` on sample-owned custom tables, filtered to fixture IDs, with an explicit `-AllowBulkDelete` switch.
+- **Smaller → larger** has no removals except equipment–tag pairs whose pool-dependent choice changed.
+
+The Pester suite checks these properties offline for Demo → Minimal, Minimal → Demo, empty → Minimal and no-op transitions: per-table counts add up, the result converges to the target ID set, no removed row is referenced by a target row, upserts precede removals, children are removed before parents, and categories are removed leaf first.
+
+### Cleanup (fixture-scoped)
+
+- Cleanup is a transition to the empty dataset: `Remove-EquipmentRentalData.ps1` runs Guard, then the removal phase over the fixture ID set. A 404 counts as already deleted.
+- Rows the generator did not create are never deleted: other contacts, other publishers' data, and Foreign rows in custom tables. `Clear-DataverseTable` is not used.
+- The stamp is cleared first, so tests fail closed during and after cleanup.
+- **Large is provision-and-keep.** Deleting about 386,000 rows individually takes hours. A full reset uses the D8 `BulkDelete` path.
+
+## Integration with the live suite
+
+No new test infrastructure; extend `src/XrmTools.Cli/LiveTests`:
+
+- **Opt-in.**
+  - `XRMTOOLS_LIVE_TESTS=1` keeps today's 23 schema-agnostic tests.
+  - `XRMTOOLS_LIVE_FIXTURE=minimal|demo|standard|large` additionally enables fixture tests.
+  - Without it, fixture tests skip. With it, a missing or mismatched stamp **fails** the run: wrong dataset, different manifest hash or `incomplete` status. This matches the existing fail-closed policy.
+- **Oracle access.** An `EquipmentRentalFixture` locates the repository root and reads `samples/EquipmentRental/data/core` and the manifest for the requested dataset. There is **no project reference** from `src` to `samples`.
+  - Deterministic IDs are recomputed with the same UUIDv5 rule, a few lines duplicated deliberately.
+  - An offline unit test in the live-suite project checks the C# implementation against the same reference IDs the Pester suite uses (RFC vector and `xrmt_rental:R-000001`).
+- **What fixture tests cover:**
+  - Exact core values through SQL and FetchXML, covering escaping, Unicode, nulls, choices, multi-select, polymorphic lookups and all three date behaviors.
+  - Manifest aggregates and counts; joins across the documented relationships.
+  - Paging beyond 5,000 rows (Standard and Large); the aggregate-limit error on Large.
+  - Streaming export memory against real volume; metadata for every column type, key, relationship and calculated column (dogfooding the schema and acting as a drift check against `solution/src`).
+- **Verifier.** `tools/Verify-XrmTools.ps1 -IncludeLiveTests -LiveFixture minimal` passes the variable through. A future CI job could provision Minimal (write credentials) and then run tests (read-only credentials) as two jobs.
+- **Read-only enforcement** is unchanged: `LiveHttpRecorder` still rejects any non-GET to Dataverse.
+
+## Challenges to the brief
+
+1. **PSDataverse's bulk cmdlets do not provide bounded memory**: they take `Object[]` and pre-build every chunk. The design uses PSDataverse's streaming request cmdlet with script-built `UpsertMultiple` operations instead. **Resolved at approval:** streaming bulk operations are being added to PSDataverse upstream, and the sample will use them rather than script-built operations.
+2. **PSDataverse does not retry writes, even when throttled.** Parallel provisioning will meet 429s at Standard and Large scale. Safe retry depends on idempotent operations, which is why deterministic IDs and upserts are non-negotiable rather than nice-to-have. **Resolved at approval:** retry is being added to PSDataverse upstream; the sample relies on it and keeps its operations idempotent.
+3. **`Clear-DataverseTable` must not be used**: it is table-wide and bound to the default connection.
+4. **"Fixture-scoped cleanup" for Large is impractical** row by row; Large should be provisioned once and kept.
+5. **Rollup and autonumber columns undermine determinism**: rollups recalculate asynchronously and autonumber values are server-assigned. The design keeps them out of asserted data. A stored total and generator-supplied numbers are used instead.
+6. **Large may be the wrong fit for a shared development sandbox.** About 386,000 rows consume database capacity that is shared tenant-wide, and every metadata or CSDL benchmark then runs on a heavier environment. Measure Standard's storage first, extrapolate, and consider a separate environment for Large (D5).
+7. **Committing environment identity conflicts with your new rule.** Phase 2B.2B hard-coded the sandbox URL and organization ID in `LiveSettings.cs` (uncommitted, awaiting your review) to make retargeting impossible. Phase 2A's repository binding also commits a URL. Under "never commit environment-specific configuration", both need a decision (D7).
+8. **One System Administrator identity** for both provisioning and read-only tests makes "read-only" a client-side promise only (D6).
+9. **Existing `XrmToolsIntegration` is empty.** It is a choice, not a constraint, whether the sample uses it (D1).
+
+## Alternatives considered
+
+| Area | Alternative | Why not (now) |
+| --- | --- | --- |
+| Data provisioning | C# provisioning through `XrmTools.Connections` | Would add write paths to Xrm Tools before the CLI's write safeguards exist (Phase 2B), and couples the sample to internal APIs. PSDataverse is external, already measured and requested. |
+| Data provisioning | `pac data import` with a Configuration Migration schema | Supports deterministic IDs, but offers no control over chunking, concurrency, streaming or per-chunk recovery; the XML data format is hard to review at volume. |
+| Data provisioning | Array-based `Invoke-DataverseUpsertMultiple` as of 2.0.0-rc | Unbounded memory at Large (above). Superseded by the upstream streaming work. |
+| Data provisioning | Script-side chunking, journal and retry (originally proposed) | Duplicates what PSDataverse is gaining upstream. **Rejected at approval.** Idempotent operations make a plain re-run sufficient recovery. |
+| Data provisioning | `$batch` for everything | Viable fallback, but transactional envelopes and lower measured update throughput; kept for N:N and as the spike fallback. |
+| Data generation | C# generator project (originally proposed) | Faster (seconds for Large) but adds a .NET project, SDK pin and build step to a sample whose other tooling is PowerShell. **Rejected at approval.** The PowerShell generator measured 45 s for Large with a flat ~160 MB peak working set (see [Milestone 1](#milestone-1-offline-generation)), which is acceptable for a step that runs rarely and offline. |
+| Data generation | Parallel PowerShell generation (`ForEach-Object -Parallel` per table or range) | Records are independently reproducible, so it is possible, but runspace start-up and ordered file assembly add complexity for a 45 s step. Revisit if Large generation becomes a bottleneck. |
+| Data generation | `System.Random(seed)` | Seeded sequence not guaranteed across .NET versions. |
+| Data generation | Committing all generated data | Large NDJSON is about 100 MB of churn. Manifests plus a deterministic generator give the same guarantees. |
+| Schema source | Hand-authored solution XML or "schema as code" | Reinvents PAC; maker-portal authoring with `clone`/`unpack` is the supported, reviewable path. |
+| Schema source | Reuse `src/Testbed` (`AlbanianXrm.CDSProj.Sdk`) | Testbed serves manual VSIX scenarios. The sample should use the Microsoft solution project produced by `pac solution init/clone`, which tutorials will reference. |
+| Relationships | Explicit intersection table instead of native N:N | Simpler provisioning, but loses native N:N metadata (intersect entity, `$ref` semantics), which Xrm Tools must support. |
+| Calculated values | Rollup for rental total | Asynchronous and non-deterministic at test time. |
+| Datasets | Strictly nested datasets (identical values) | Requires reference pools independent of dataset size, which makes generated data unrealistic. IDs, dates and statuses are nested; pool-dependent values are not, and transitions cover switching. |
+
+## Implementation plan
+
+| Step | Deliverable | Writes to Dataverse | Exit criteria |
+| --- | --- | --- | --- |
+| 1. Approval | Decisions below resolved | None | **Done** |
+| 2. Generator and core data (offline) | `scripts/EquipmentRental.Data.psm1`, `New-EquipmentRentalData.ps1`, `data/core`, `datasets.json`, manifests, Pester tests, measurement script | None | **Done.** See [Milestone 1](#milestone-1-offline-generation) |
+| 3. Schema and spike | Solution in sandbox, cloned to `solution/src`; cdsproj builds offline; deploy script with target verification. **Spike:** create and update state, `overriddencreatedon`, UpsertMultiple with client IDs on account/contact/custom tables, N:N duplicate behavior, PAC secret handling | Solution import; spike rows in throwaway records, deleted afterwards | Import idempotent; key indexes active; spike findings documented; choice values in `EquipmentRental.Data.psm1` confirmed against the real schema |
+| 4. Provisioning (Minimal, Demo) | `Publish-`/`Test-`/`Remove-EquipmentRentalData.ps1`: guard, ownership and foreign-reference checks, upsert, transitions, verify, stamp, on PSDataverse's streaming bulk operations | Minimal and Demo data | Re-run is a no-op; interrupted run converges on re-run; Demo ↔ Minimal transitions verified; Foreign rows untouched; secrets never logged. **Requires** the upstream PSDataverse streaming and retry release (minimum version decided then) |
+| 5. Live fixture tests | `EquipmentRentalFixture`, fixture tests, verifier `-LiveFixture` | None (read-only) | Fail-closed on stamp mismatch; deterministic results; timings recorded |
+| 6. Scale | Standard provisioning and measurement; capacity report; Large only after D5 | Standard (and possibly Large) | Throughput, peak memory, 429 behavior and storage documented; paging and aggregate-limit tests pass |
+| Later | Plugins, Custom APIs, web resources, model-driven app, MCP scenarios on the same solution | Phase-specific | Per roadmap phases 4–7 |
+
+## Future coverage roadmap
+
+Schema features deliberately left out of the first solution, and the milestone that should add each:
+
+| Feature | Why later | Added when |
+| --- | --- | --- |
+| **Power Fx formula column**, for example `xrmt_rentalline.xrmt_linetotal` as a formula over quantity, rate and rental days, beside the existing calculated column | Formula columns are evaluated at read time and are not stored; Xrm Tools must surface their metadata (formula definition, read-only behavior, no FetchXML aggregates) and code generation must treat them as read-only. The generator already computes the same value, so tests can assert it once the column exists. | With code generation (roadmap phase 4), or earlier if metadata commands need it |
+| Rollup column | Asynchronous recalculation makes it non-deterministic at test time | Only with an explicit recalculation step in provisioning |
+| Image and file columns | Separate upload requests and file capacity | When Xrm Tools supports file columns |
+| Autonumber column | Server-assigned values | As a metadata-only case, never asserted by value |
+| Plugins, Custom APIs, web resources | Need registration migration first | Roadmap phases 4–7 |
+
+## Milestone 1: offline generation
+
+Implemented in `samples/EquipmentRental` with no Dataverse access, credentials or .NET project.
+
+### What is generated
+
+- One NDJSON file per table (Web API read shape) plus `manifest.json` for each dataset. The manifest holds per-table row counts, byte counts, SHA-256 hashes and aggregates (status counts, customer kinds, lines, totals, quantity and day sums, first and last pickup).
+- All four manifests are committed under `data/manifests`. `New-EquipmentRentalData.ps1 -Check` fails with exit code 1 on any difference, and `-UpdateManifest` turns an intentional change into a reviewable diff.
+- Core records are validated on load: unknown columns, missing required values, unknown choices or statuses, unresolved or isolated references, duplicate keys and case-only key duplicates fail with the file and key named.
+
+### Bounded memory
+
+Only reference pools are held in memory: categories, locations, tags, accounts with their primary contact, contacts and active equipment. They are at most about 24,000 small objects for Large. Rentals and lines are generated and written one at a time through a buffered `StreamWriter`. Manifests are accumulated as counters and sums.
+
+### Measurements
+
+Environment: `pwsh -NoProfile` 7.7.1 on .NET 11.0.1, Windows on ARM64 (4 cores, Apple Silicon virtualized). Each run is a fresh process, includes module load and JIT, and checks its output against the committed manifest. Times are the median of 3 runs (Large: 1 run). Measured with `tests/Measure-EquipmentRentalData.ps1`.
+
+| Dataset | Rows | Median time | Rows/s | Written | Peak working set | Above process baseline | Allocated | Gen 2 GCs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Minimal | 152 | 0.35 s | 434 | 0.1 MB | 161 MB | 55 MB | 44 MB | 2 |
+| Demo | 1,418 | 0.63 s | 2,251 | 0.6 MB | 157 MB | 50 MB | 131 MB | 3 |
+| Standard | 40,785 | 6.27 s | 6,505 | 17.6 MB | 154 MB | 46 MB | 2.8 GB | 3 |
+| Large | 386,006 | 44.98 s | 8,582 | 169.2 MB | 166 MB | 58 MB | 26.8 GB | 4 |
+
+- **Memory is flat**: peak working set is 154–166 MB from 152 to 386,006 rows. Most of it is PowerShell itself. Allocation volume is high (about 69 KB per row), but it is short-lived Gen 0 garbage with only 4 Gen 2 collections for Large.
+- **Optimization history** (all byte-identical; verified against the first implementation's output for every dataset): Standard went from 9.1 s to 6.3 s and Large from 72 s to 45 s. The gains came from replacing per-row `Utf8JsonWriter` calls with string concatenation over `JsonEncodedText`, and reading random words from a `uint32[]` block instead of `BitConverter` calls. In PowerShell each .NET method call costs about 1.5–2 µs, so the remaining time is dominated by per-value method calls. A C# generator would be one to two orders of magnitude faster; it was rejected at approval, and 45 s for a rarely run offline step is acceptable.
+
+### Tests
+
+`Invoke-Pester -Path samples/EquipmentRental/tests` runs 69 tests in about 31 s (Pester 5.9). They cover:
+
+- **Determinism**: an RFC 9562 UUIDv5 vector, the documented namespace derivation, an independent Python `uuid.uuid5` cross-check, case-sensitive IDs, a stable random stream, byte-identical regeneration, culture independence (`de-DE`), the committed Minimal, Demo and Standard manifests, UTF-8 without BOM and LF line endings.
+- **Content** (Minimal, Demo, Standard): row counts, IDs derived from natural keys and unique, natural keys unique case-insensitively, every lookup resolving to the right table, stored totals equal to the sum of line totals, dates and statuses consistent with the as-of instant, return conditions only on returned rentals, valid choice and status values, the account and primary-contact cycle, an acyclic category hierarchy at most three levels deep, no references to isolated records, reserved example domains only, and presence of every curated edge case.
+- **Transitions and ownership**: see [Dataset transitions](#dataset-transitions) and [Ownership and collision detection](#ownership-and-collision-detection).
+- **Validation**: seven invalid-core cases and a dataset smaller than the core data.
+
+Large is verified by the measurement script against its committed manifest. It is not in the Pester run because it takes 45 s.
+
+### Deviations from the original design
+
+- Minimal has 12 core rentals plus 13 generated, rather than 25 core rentals.
+- Core equipment is 12 records; generated equipment fills each dataset's total.
+- Core keys follow `ER-A-<NAME>` for accounts and `<name>@equipmentrental.example` for contacts.
+- The leap-day case is core rental R-C004 (2024-02-28 to 2024-03-01) and equipment purchased on 2020-02-29 and 2024-02-29.
+- NDJSON uses the Web API read shape; mapping to `@odata.bind` moves to the publish script.
+
+### Limitations and open items
+
+- Custom choice and status reason values (128,810,000 and up) are proposals until the schema exists. Step 3 must confirm them and, if they differ, regenerate the manifests.
+- The generator requires PowerShell 7.5 or later (`ConvertFrom-Json -DateKind String`).
+- Ownership classification and transition planning are implemented and tested offline only. The foreign-reference check before deletion is designed but needs Dataverse queries, so it arrives with provisioning.
+- Pester 5 must be installed separately; Windows ships only Pester 3.4.
+- The generator is not integrated into `tools/Verify-XrmTools.ps1`. Adding the Pester run there is cheap (31 s) and could follow once the sample is reviewed.
+
+## Decisions
+
+All decisions were approved; amendments from the approval are in bold.
+
+| # | Decision | Outcome |
+| --- | --- | --- |
+| D1 | Which solution holds the sample schema | A new unmanaged solution **`EquipmentRental`** (publisher `xrmt`). Keep `XrmToolsIntegration` for test-only components, such as future plugin registrations, or retire it. |
+| D2 | Data model as proposed: 6 custom tables, 2 custom account columns, no image/file columns | Approved |
+| D3 | Generator in the sample plus committed manifests; generated NDJSON not committed | Approved, **with a deterministic, streaming PowerShell generator instead of C#** |
+| D4 | Dataset sizes and semantics (core shared, volume nested by identity, transitions for switching) | Approved, **with safe transitions defined in both directions** |
+| D5 | Where Large lives | Provision Standard first, measure storage and throughput, then decide between this sandbox and a dedicated performance environment |
+| D6 | A second, read-only application user for tests, with an `Equipment Rental Reader` role shipped in the solution | Approved (needs an app registration and a write to create the application user) |
+| D7 | Environment identity in Git | Move the sandbox URL and organization ID out of `LiveSettings.cs` into required user-scope variables (`XRMTOOLS_TEST_URL`, `XRMTOOLS_TEST_ORGANIZATION_ID`). The sample commits `xrmtools.template.json`; the real `xrmtools.json` is git-ignored. |
+| D8 | Large reset and Large → smaller transitions via a scoped asynchronous `BulkDelete` on sample-owned custom tables | Allowed only with an explicit `-AllowBulkDelete` switch and organization verification |
+| D9 | Power Fx formula column | **On the [future coverage roadmap](#future-coverage-roadmap)** |
+| D10 | Upstream PSDataverse improvements | **Streaming bulk operations and retry are being implemented in PSDataverse; the sample relies on them and does not duplicate them.** Scoped `Clear-DataverseTable` remains unused here. |
+| — | Minimum PSDataverse version | **Deferred** until the upstream improvements are released |
+| — | Ownership collisions | **Detected before any overwrite or delete**; see [Ownership and collision detection](#ownership-and-collision-detection) |

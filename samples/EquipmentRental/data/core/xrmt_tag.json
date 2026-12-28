@@ -1,0 +1,8 @@
+[
+  { "xrmt_name": "Hydraulic", "xrmt_color": "#1F6FEB" },
+  { "xrmt_name": "Diesel", "xrmt_color": "#6E7781" },
+  { "xrmt_name": "Electric", "xrmt_color": "#FFD33D" },
+  { "xrmt_name": "Heavy" },
+  { "xrmt_name": "Café ☕", "xrmt_color": "#8B5E3C" },
+  { "xrmt_name": "50%_off", "xrmt_color": "#CF222E" }
+]

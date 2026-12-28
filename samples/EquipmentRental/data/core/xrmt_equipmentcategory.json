@@ -1,0 +1,48 @@
+[
+  {
+    "xrmt_code": "CAT-EARTH",
+    "xrmt_name": "Earthmoving",
+    "xrmt_description": "Machines that dig, move and level ground.\nIncludes excavators and ground drills."
+  },
+  {
+    "xrmt_code": "CAT-EARTH-EXC",
+    "xrmt_name": "Excavators",
+    "xrmt_parentcategoryid": "CAT-EARTH",
+    "xrmt_defaultdailyrate": 180.00
+  },
+  {
+    "xrmt_code": "CAT-EARTH-EXC-MINI",
+    "xrmt_name": "Mini excavators",
+    "xrmt_parentcategoryid": "CAT-EARTH-EXC",
+    "xrmt_defaultdailyrate": 120.00,
+    "xrmt_description": "Up to 3 t operating weight. Third level of the hierarchy."
+  },
+  {
+    "xrmt_code": "CAT-EARTH-DRILL",
+    "xrmt_name": "Drills",
+    "xrmt_parentcategoryid": "CAT-EARTH",
+    "xrmt_defaultdailyrate": 60.00,
+    "xrmt_description": "Ground and auger drills. Shares its name with CAT-TOOLS-DRILL."
+  },
+  {
+    "xrmt_code": "CAT-ACCESS",
+    "xrmt_name": "Access"
+  },
+  {
+    "xrmt_code": "CAT-ACCESS-LIFT",
+    "xrmt_name": "Scissor lifts",
+    "xrmt_parentcategoryid": "CAT-ACCESS",
+    "xrmt_defaultdailyrate": 95.00
+  },
+  {
+    "xrmt_code": "CAT-TOOLS",
+    "xrmt_name": "Power tools",
+    "xrmt_defaultdailyrate": 25.00
+  },
+  {
+    "xrmt_code": "CAT-TOOLS-DRILL",
+    "xrmt_name": "Drills",
+    "xrmt_parentcategoryid": "CAT-TOOLS",
+    "xrmt_defaultdailyrate": 15.00
+  }
+]

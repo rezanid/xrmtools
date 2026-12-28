@@ -1,0 +1,91 @@
+{
+  "dataset": "demo",
+  "generatorVersion": 1,
+  "seed": "equipment-rental/v1",
+  "asOf": "2026-01-01T00:00:00Z",
+  "rows": 1418,
+  "tables": {
+    "xrmt_equipmentcategory": {
+      "rows": 15,
+      "bytes": 4847,
+      "sha256": "b67007599378a638154b03ae0c3bbe59878e5d35ad303b5454f32c03dcd71024"
+    },
+    "xrmt_location": {
+      "rows": 8,
+      "bytes": 3286,
+      "sha256": "36fcd7e2565c27aa8c8c974c01a3cd52e7dc12b970f56898f1efbe77227e9570"
+    },
+    "xrmt_tag": {
+      "rows": 12,
+      "bytes": 2078,
+      "sha256": "efb88e627ab42933e6c4520a7d84874890ca3e9a410cae3782b2445e825da57c"
+    },
+    "account": {
+      "rows": 40,
+      "bytes": 15637,
+      "sha256": "dfc3e81cb31ef00786149e194e0d7635bb46b5cc2e6d3a17816f71c1f0428157"
+    },
+    "contact": {
+      "rows": 100,
+      "bytes": 39364,
+      "sha256": "4357c73208a60c7054db349b781c8c0cde0586a08a42a56558f41b4f6af55ec7"
+    },
+    "xrmt_equipment": {
+      "rows": 150,
+      "bytes": 92239,
+      "sha256": "fe2b34d7bfb37507885b54abb15254837b61009864ccaf33451159c37d014a14"
+    },
+    "xrmt_equipment_tag": {
+      "rows": 220,
+      "bytes": 24640,
+      "sha256": "74fd3c78de1ba127b199c5aa515e13c91ade8ef7c99143543f3ebb49d71cdf13"
+    },
+    "xrmt_rental": {
+      "rows": 250,
+      "bytes": 175052,
+      "sha256": "863b18b8232e34a10d045e3a672ca30d994e490b23f516dc7146137fbe09dffb"
+    },
+    "xrmt_rentalline": {
+      "rows": 623,
+      "bytes": 237112,
+      "sha256": "5bef95c279dfe59a0035a2f33c037f423c37429a8bc03a0f05c8b037ceaaedb6"
+    }
+  },
+  "aggregates": {
+    "account": {
+      "withPrimaryContact": 39
+    },
+    "contact": {
+      "withParentAccount": 68,
+      "withParentContact": 1
+    },
+    "xrmt_equipment": {
+      "byStatus": {
+        "Available": 133,
+        "On rent": 1,
+        "In maintenance": 11,
+        "Retired": 5
+      }
+    },
+    "xrmt_rental": {
+      "byStatus": {
+        "Draft": 3,
+        "Reserved": 15,
+        "On rent": 4,
+        "Returned": 213,
+        "Cancelled": 15
+      },
+      "accountCustomers": 145,
+      "contactCustomers": 105,
+      "withoutLines": 1,
+      "totalAmount": "2805568.97",
+      "firstPickupOn": "2024-01-01T11:56:00Z",
+      "lastPickupOn": "2026-03-27T11:37:00Z"
+    },
+    "xrmt_rentalline": {
+      "quantity": "964",
+      "days": "8689",
+      "lineTotal": "2805568.97"
+    }
+  }
+}

@@ -1,0 +1,182 @@
+[
+  {
+    "xrmt_rentalnumber": "R-C001",
+    "xrmt_customerid": "account:ER-A-NORTHWIND",
+    "xrmt_sitecontactid": "anna.devries@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-AMS",
+    "xrmt_returnlocationid": "LOC-AMS",
+    "xrmt_pickupon": "2025-03-28T10:30:00Z",
+    "xrmt_dueon": "2025-04-02T10:30:00Z",
+    "xrmt_returnedon": "2025-04-02T09:15:00Z",
+    "xrmt_channel": "Web",
+    "xrmt_depositpaid": true,
+    "xrmt_notes": "Crosses the European daylight-saving change on 2025-03-30.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-MINI-01", "xrmt_quantity": 1, "xrmt_dailyrate": 120.00, "xrmt_returncondition": "Excellent" },
+      { "xrmt_equipmentid": "EQ-DRILL-01", "xrmt_quantity": 3, "xrmt_dailyrate": 12.50, "xrmt_returncondition": "Good" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C002",
+    "xrmt_customerid": "contact:zoe.muller@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-NYC",
+    "xrmt_returnlocationid": "LOC-TYO",
+    "xrmt_pickupon": "2025-03-07T11:00:00Z",
+    "xrmt_dueon": "2025-03-10T11:00:00Z",
+    "xrmt_returnedon": "2025-03-10T10:00:00Z",
+    "xrmt_channel": "Phone",
+    "xrmt_notes": "Crosses the US daylight-saving change on 2025-03-09. Returned to a different location.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-EXC-01", "xrmt_quantity": 1, "xrmt_dailyrate": 430.00, "xrmt_returncondition": "Good" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C003",
+    "xrmt_customerid": "account:ER-A-CONTOSO",
+    "xrmt_sitecontactid": "bob.smith@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-NYC",
+    "xrmt_returnlocationid": "LOC-NYC",
+    "xrmt_pickupon": "2024-12-30T10:00:00Z",
+    "xrmt_dueon": "2025-01-02T10:00:00Z",
+    "xrmt_returnedon": "2025-01-02T11:00:00Z",
+    "xrmt_channel": "Walk-in",
+    "xrmt_notes": "Spans the 2024/2025 year boundary.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-LIFT-01", "xrmt_quantity": 1, "xrmt_dailyrate": 95.00, "xrmt_returncondition": "New" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C004",
+    "xrmt_customerid": "account:ER-A-OBRIEN",
+    "xrmt_sitecontactid": "cian.obrien@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-AMS",
+    "xrmt_returnlocationid": "LOC-AMS",
+    "xrmt_pickupon": "2024-02-28T10:00:00Z",
+    "xrmt_dueon": "2024-03-01T10:00:00Z",
+    "xrmt_returnedon": "2024-03-02T11:30:00Z",
+    "xrmt_channel": "Partner",
+    "xrmt_depositpaid": true,
+    "xrmt_notes": "Includes the leap day 2024-02-29 and was returned late.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "O'Brien-01", "xrmt_quantity": 1, "xrmt_dailyrate": 35.00, "xrmt_returncondition": "Fair" },
+      { "xrmt_equipmentid": "EQ-SELECT", "xrmt_quantity": 2, "xrmt_dailyrate": 20.00, "xrmt_returncondition": "Good" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C005",
+    "xrmt_customerid": "contact:ahmed.alfarsi@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-TYO",
+    "xrmt_pickupon": "2026-02-10T10:00:00Z",
+    "xrmt_dueon": "2026-02-12T10:00:00Z",
+    "status": "Draft",
+    "lines": []
+  },
+  {
+    "xrmt_rentalnumber": "R-C006",
+    "xrmt_customerid": "account:ER-A-SAKURA",
+    "xrmt_sitecontactid": "yuki.tanaka@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-TYO",
+    "xrmt_pickupon": "2025-09-01T10:00:00Z",
+    "xrmt_dueon": "2025-09-05T10:00:00Z",
+    "xrmt_channel": "Web",
+    "xrmt_notes": "Cancelled by the customer.\nThe site was not ready: the access road was closed for resurfacing, the crane permit had not been issued and the foundation inspection was postponed twice.\n\nリース契約はキャンセルされました。\n\nKeep this note long, multi-line and multilingual to exercise wrapping, escaping and export of large text values.",
+    "status": "Cancelled",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-ORDER", "xrmt_quantity": 1, "xrmt_dailyrate": 22.00 }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C007",
+    "xrmt_customerid": "contact:dana.lee@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-AMS",
+    "xrmt_pickupon": "2025-12-20T10:00:00Z",
+    "xrmt_dueon": "2026-01-05T10:00:00Z",
+    "xrmt_depositpaid": true,
+    "status": "On rent",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-MAXLEN", "xrmt_quantity": 1, "xrmt_dailyrate": 75.00 },
+      { "xrmt_equipmentid": "EQ-SPACE", "xrmt_quantity": 1, "xrmt_dailyrate": 40.00 }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C008",
+    "xrmt_customerid": "account:ER-A-NORTHWIND",
+    "xrmt_sitecontactid": "bob.smith@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-AMS",
+    "xrmt_returnlocationid": "LOC-NYC",
+    "xrmt_pickupon": "2026-01-15T11:59:00Z",
+    "xrmt_dueon": "2026-01-22T11:59:00Z",
+    "xrmt_channel": "Phone",
+    "xrmt_notes": "Site contact belongs to a different account.",
+    "status": "Reserved",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-MINI-01", "xrmt_quantity": 1, "xrmt_dailyrate": 115.00 },
+      { "xrmt_equipmentid": "EQ-EXC-01", "xrmt_quantity": 1, "xrmt_dailyrate": 450.00 },
+      { "xrmt_equipmentid": "EQ-LIFT-01", "xrmt_quantity": 1, "xrmt_dailyrate": 95.00 }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C009",
+    "xrmt_customerid": "contact:zoe.muller@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-AMS",
+    "xrmt_returnlocationid": "LOC-AMS",
+    "xrmt_pickupon": "2025-06-01T10:00:00Z",
+    "xrmt_dueon": "2025-06-01T11:30:00Z",
+    "xrmt_returnedon": "2025-06-01T11:45:00Z",
+    "xrmt_channel": "Walk-in",
+    "xrmt_notes": "Same-day rental: zero days, so every line total is 0.00.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-DRILL-02", "xrmt_quantity": 1, "xrmt_dailyrate": 60.00, "xrmt_returncondition": "Good" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C010",
+    "xrmt_customerid": "contact:yuki.tanaka@equipmentrental.example",
+    "xrmt_pickuplocationid": "LOC-NYC",
+    "xrmt_returnlocationid": "LOC-NYC",
+    "xrmt_pickupon": "2024-05-01T10:00:00Z",
+    "xrmt_dueon": "2024-05-11T10:00:00Z",
+    "xrmt_returnedon": "2024-05-11T10:30:00Z",
+    "xrmt_channel": "Web",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-RETIRED", "xrmt_quantity": 1, "xrmt_dailyrate": 30.00, "xrmt_returncondition": "Damaged" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C011",
+    "xrmt_customerid": "account:ER-A-OBRIEN",
+    "xrmt_pickuplocationid": "LOC-AMS",
+    "xrmt_returnlocationid": "LOC-AMS",
+    "xrmt_pickupon": "2025-10-24T10:00:00Z",
+    "xrmt_dueon": "2025-10-31T10:00:00Z",
+    "xrmt_returnedon": "2025-10-31T11:00:00Z",
+    "xrmt_channel": "Phone",
+    "xrmt_notes": "SELECT * FROM xrmt_rental; -- 'quoted' 50%_off\nSecond line with a tab\tand <xml> & entities. Crosses the European daylight-saving end on 2025-10-26.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-DRILL-01", "xrmt_quantity": 10, "xrmt_dailyrate": 11.25, "xrmt_returncondition": "Good" }
+    ]
+  },
+  {
+    "xrmt_rentalnumber": "R-C012",
+    "xrmt_customerid": "account:ER-A-CONTOSO",
+    "xrmt_pickuplocationid": "LOC-NYC",
+    "xrmt_returnlocationid": "LOC-NYC",
+    "xrmt_pickupon": "2025-10-31T10:00:00Z",
+    "xrmt_dueon": "2025-11-04T10:00:00Z",
+    "xrmt_returnedon": "2025-11-04T10:00:00Z",
+    "xrmt_channel": "Partner",
+    "xrmt_notes": "Crosses the US daylight-saving end on 2025-11-02.",
+    "status": "Returned",
+    "lines": [
+      { "xrmt_equipmentid": "EQ-SELECT", "xrmt_quantity": 1, "xrmt_dailyrate": 20.00, "xrmt_returncondition": "Excellent" },
+      { "xrmt_equipmentid": "EQ-ORDER", "xrmt_quantity": 4, "xrmt_dailyrate": 22.00, "xrmt_returncondition": "Fair" }
+    ]
+  }
+]

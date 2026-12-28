@@ -1,0 +1,53 @@
+[
+  {
+    "emailaddress1": "anna.devries@equipmentrental.example",
+    "firstname": "Anna",
+    "lastname": "de Vries",
+    "jobtitle": "Site manager",
+    "parentcustomerid": "account:ER-A-NORTHWIND"
+  },
+  {
+    "emailaddress1": "bob.smith@equipmentrental.example",
+    "firstname": "Bob",
+    "lastname": "Smith",
+    "jobtitle": "Procurement",
+    "telephone1": "+1 212 555 0101",
+    "parentcustomerid": "account:ER-A-CONTOSO"
+  },
+  {
+    "emailaddress1": "cian.obrien@equipmentrental.example",
+    "firstname": "Cian",
+    "lastname": "O'Brien",
+    "parentcustomerid": "account:ER-A-OBRIEN"
+  },
+  {
+    "emailaddress1": "yuki.tanaka@equipmentrental.example",
+    "firstname": "Yuki",
+    "lastname": "田中",
+    "parentcustomerid": "account:ER-A-SAKURA"
+  },
+  {
+    "emailaddress1": "zoe.muller@equipmentrental.example",
+    "firstname": "Zoe\u0308",
+    "lastname": "Müller",
+    "jobtitle": "Landscape architect"
+  },
+  {
+    "emailaddress1": "ahmed.alfarsi@equipmentrental.example",
+    "firstname": "أحمد",
+    "lastname": "الفارسي"
+  },
+  {
+    "emailaddress1": "dana.lee@equipmentrental.example",
+    "firstname": "Dana 🚜",
+    "lastname": "Lee",
+    "parentcustomerid": "contact:zoe.muller@equipmentrental.example"
+  },
+  {
+    "$isolated": true,
+    "emailaddress1": "unused.contact@equipmentrental.example",
+    "firstname": "Unused",
+    "lastname": "Contact",
+    "status": "Inactive"
+  }
+]

@@ -1,0 +1,43 @@
+[
+  {
+    "xrmt_code": "LOC-AMS",
+    "xrmt_name": "Amsterdam Depot",
+    "xrmt_locationtype": "Depot",
+    "xrmt_timezonecode": 110,
+    "xrmt_latitude": 52.367600,
+    "xrmt_longitude": 4.904100,
+    "xrmt_capacity": 250,
+    "xrmt_email": "ams@equipmentrental.example",
+    "xrmt_website": "https://equipmentrental.example/locations/ams"
+  },
+  {
+    "xrmt_code": "LOC-NYC",
+    "xrmt_name": "New York Yard",
+    "xrmt_locationtype": "Warehouse",
+    "xrmt_timezonecode": 35,
+    "xrmt_latitude": 40.712776,
+    "xrmt_longitude": -74.005974,
+    "xrmt_capacity": 120,
+    "xrmt_email": "nyc@equipmentrental.example",
+    "xrmt_website": "https://equipmentrental.example/locations/nyc"
+  },
+  {
+    "xrmt_code": "LOC-TYO",
+    "xrmt_name": "東京デポ",
+    "xrmt_locationtype": "Partner yard",
+    "xrmt_timezonecode": 235,
+    "xrmt_latitude": 35.676200,
+    "xrmt_longitude": 139.650300,
+    "xrmt_capacity": 40
+  },
+  {
+    "$isolated": true,
+    "xrmt_code": "LOC-DXB",
+    "xrmt_name": "مستودع دبي",
+    "xrmt_locationtype": "Warehouse",
+    "xrmt_timezonecode": 165,
+    "xrmt_latitude": 25.204800,
+    "xrmt_longitude": 55.270800,
+    "xrmt_capacity": 0
+  }
+]

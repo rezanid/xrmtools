@@ -1,0 +1,38 @@
+[
+  {
+    "accountnumber": "ER-A-NORTHWIND",
+    "name": "Northwind Builders",
+    "xrmt_customertier": "Gold",
+    "xrmt_region": "Europe",
+    "telephone1": "+31 20 555 0100",
+    "emailaddress1": "office@northwind.equipmentrental.example",
+    "primarycontactid": "anna.devries@equipmentrental.example"
+  },
+  {
+    "accountnumber": "ER-A-CONTOSO",
+    "name": "Contoso Construction, Inc.",
+    "xrmt_customertier": "Silver",
+    "xrmt_region": "North America",
+    "telephone1": "+1 212 555 0100",
+    "primarycontactid": "bob.smith@equipmentrental.example"
+  },
+  {
+    "accountnumber": "ER-A-OBRIEN",
+    "name": "O'Brien & Sons \"Civil\" <Works>",
+    "xrmt_customertier": "Bronze",
+    "xrmt_region": "Europe",
+    "primarycontactid": "cian.obrien@equipmentrental.example"
+  },
+  {
+    "accountnumber": "ER-A-SAKURA",
+    "name": "株式会社さくら建設",
+    "xrmt_region": "Asia Pacific",
+    "primarycontactid": "yuki.tanaka@equipmentrental.example"
+  },
+  {
+    "$isolated": true,
+    "accountnumber": "ER-A-DORMANT",
+    "name": "Dormant Account",
+    "status": "Inactive"
+  }
+]
