@@ -1,0 +1,13 @@
+<environmentvariabledefinition schemaname="xrmt_FixtureStamp">
+  <description default="Written by the Equipment Rental provisioning scripts: which dataset is provisioned and whether provisioning completed and was verified. Read-only tests fail closed unless the stamp is complete. Do not edit.">
+    <label description="Written by the Equipment Rental provisioning scripts: which dataset is provisioned and whether provisioning completed and was verified. Read-only tests fail closed unless the stamp is complete. Do not edit." languagecode="1033" />
+  </description>
+  <displayname default="Equipment Rental Fixture Stamp">
+    <label description="Equipment Rental Fixture Stamp" languagecode="1033" />
+  </displayname>
+  <introducedversion>1.0.0.0</introducedversion>
+  <iscustomizable>1</iscustomizable>
+  <isrequired>0</isrequired>
+  <secretstore>0</secretstore>
+  <type>100000003</type>
+</environmentvariabledefinition>

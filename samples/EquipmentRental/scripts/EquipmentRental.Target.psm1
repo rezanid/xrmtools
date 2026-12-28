@@ -65,7 +65,8 @@ function Connect-EquipmentRentalTarget {
     if ($OrganizationId -eq [guid]::Empty) { throw 'The expected organization ID must not be empty.' }
     $url = ConvertTo-ErBaseUrl $EnvironmentUrl
 
-    Import-Module PSDataverse -ErrorAction Stop
+    # A module selected with Import-EquipmentRentalPSDataverse stays in use; nothing is re-imported over it.
+    if (-not (Get-Module PSDataverse -All)) { Import-Module PSDataverse -Global -ErrorAction Stop }
     if (-not $Connection) {
         $clientId = Get-ErSetting 'XRMTOOLS_TEST_CLIENT_ID'
         $tenantId = Get-ErSetting 'XRMTOOLS_TEST_TENANT_ID'
@@ -212,5 +213,114 @@ function Wait-ErAsyncOperation {
     throw "System job $AsyncOperationId did not finish within $TimeoutSeconds seconds."
 }
 
+function Get-EquipmentRentalPSDataverseCapability {
+    <#
+    .SYNOPSIS
+        Reports which PSDataverse capabilities the provisioning scripts rely on, from command metadata only.
+    .DESCRIPTION
+        Capabilities are detected from the commands a module exports, never from its version number, so a staged
+        build is judged by what it actually offers. A bulk command counts as streaming only when one of its parameters
+        binds rows from the pipeline; the rc1 commands take a materialized -Rows array and do not qualify.
+    #>
+    [CmdletBinding()]
+    param([string] $ModuleName = 'PSDataverse')
+
+    $commands = @{}
+    foreach ($command in @(Get-Command -Module $ModuleName -ErrorAction SilentlyContinue)) { $commands[$command.Name] = $command }
+    function Test-Parameters([string] $Command, [string[]] $Names) {
+        $candidate = $commands[$Command]
+        if (-not $candidate) { return $false }
+        foreach ($name in $Names) { if (-not $candidate.Parameters.ContainsKey($name)) { return $false } }
+        $true
+    }
+    function Test-PipelineInput([string] $Command) {
+        $candidate = $commands[$Command]
+        if (-not $candidate) { return $false }
+        foreach ($parameter in $candidate.Parameters.Values) {
+            foreach ($attribute in $parameter.Attributes) {
+                if ($attribute -is [Management.Automation.ParameterAttribute] -and $attribute.ValueFromPipeline) { return $true }
+            }
+        }
+        $false
+    }
+    $bulk = 'TableSetName', 'TableLogicalName', 'ChunkSize', 'MaxDop', 'Connection'
+    [ordered]@{
+        'Connect.Named'           = Test-Parameters 'Connect-Dataverse' 'Name', 'NoDefault', 'ClientSecret'
+        'Request.Pipeline'        = (Test-Parameters 'Invoke-DataverseRequest' 'BatchSize', 'MaxDop', 'Connection') -and (Test-PipelineInput 'Invoke-DataverseRequest')
+        'Bulk.Support'            = Test-Parameters 'Test-DataverseBulkOperationSupport' 'Connection'
+        'Bulk.CreateMultiple'     = (Test-Parameters 'Invoke-DataverseCreateMultiple' $bulk) -and (Test-PipelineInput 'Invoke-DataverseCreateMultiple')
+        'Bulk.UpdateMultiple'     = (Test-Parameters 'Invoke-DataverseUpdateMultiple' $bulk) -and (Test-PipelineInput 'Invoke-DataverseUpdateMultiple')
+        'Bulk.UpsertMultiple'     = (Test-Parameters 'Invoke-DataverseUpsertMultiple' $bulk) -and (Test-PipelineInput 'Invoke-DataverseUpsertMultiple')
+    }
+}
+
+function Import-EquipmentRentalPSDataverse {
+    <#
+    .SYNOPSIS
+        Loads the explicitly selected PSDataverse build and reports its version and capabilities.
+    .DESCRIPTION
+        The caller must choose: a module path (a PSDataverse.psd1 file or the folder containing it), or the installed
+        module with -UseInstalled. There is no silent fallback. A binary module cannot be unloaded, so if another
+        PSDataverse is already loaded in this process the function refuses and asks for a new process.
+    #>
+    [CmdletBinding()]
+    param(
+        [string] $ModulePath,
+        [switch] $UseInstalled,
+        # Capabilities that must be present, for example 'Bulk.UpsertMultiple'.
+        [string[]] $Require = @('Connect.Named', 'Request.Pipeline')
+    )
+
+    if ([bool]$ModulePath -eq [bool]$UseInstalled) {
+        throw 'Select PSDataverse explicitly: -PSDataverseModulePath <PSDataverse.psd1 or its folder>, or -UseInstalledPSDataverse.'
+    }
+    # -All and -Global: the selection must be visible to every module and script in the process.
+    $loaded = @(Get-Module PSDataverse -All)
+    if ($ModulePath) {
+        $manifest = [IO.Path]::GetFullPath($ModulePath)
+        if (Test-Path -LiteralPath $manifest -PathType Container) { $manifest = Join-Path $manifest 'PSDataverse.psd1' }
+        if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "PSDataverse module manifest '$manifest' was not found." }
+        $base = Split-Path -Parent $manifest
+        if ($loaded -and ($loaded | Where-Object { [IO.Path]::GetFullPath($_.ModuleBase).TrimEnd('\', '/') -ne $base.TrimEnd('\', '/') })) {
+            throw "PSDataverse is already loaded from '$($loaded[0].ModuleBase)' in this process; start a new PowerShell process to use '$base'."
+        }
+        if (-not $loaded) { Import-Module $manifest -Global -ErrorAction Stop }
+    }
+    elseif (-not $loaded) {
+        Import-Module PSDataverse -Global -ErrorAction Stop
+    }
+
+    # -All also lists the nested root module of the manifest; both share one ModuleBase.
+    $all = @(Get-Module PSDataverse -All)
+    $bases = @($all | ForEach-Object { [IO.Path]::GetFullPath($_.ModuleBase).TrimEnd('\', '/') } | Sort-Object -Unique)
+    if ($bases.Count -ne 1) { throw "Expected one loaded PSDataverse module; found $($bases.Count) locations: $($bases -join ', ')." }
+    $module = @($all | Where-Object ModuleType -EQ 'Manifest')
+    $module = if ($module) { $module[0] } else { $all[0] }
+    if ($ModulePath -and [IO.Path]::GetFullPath($module.ModuleBase).TrimEnd('\', '/') -ne $base.TrimEnd('\', '/')) {
+        throw "PSDataverse was loaded from '$($module.ModuleBase)', not from the selected '$base'."
+    }
+    $capabilities = Get-EquipmentRentalPSDataverseCapability
+    $missing = @($Require | Where-Object { -not $capabilities[$_] })
+    # Loaded entries can be the binary or script root modules, which carry assembly versions; the manifest is
+    # authoritative for the module version and prerelease label.
+    $manifestPath = Join-Path $module.ModuleBase 'PSDataverse.psd1'
+    $version = "$($module.Version)"
+    if (Test-Path -LiteralPath $manifestPath) {
+        $data = Import-PowerShellDataFile -LiteralPath $manifestPath
+        $prerelease = if ($data.ContainsKey('PrivateData') -and $data.PrivateData.ContainsKey('PSData') -and $data.PrivateData.PSData.ContainsKey('Prerelease')) { $data.PrivateData.PSData.Prerelease } else { $null }
+        $version = if ($prerelease) { "$($data.ModuleVersion)-$prerelease" } else { "$($data.ModuleVersion)" }
+    }
+    if ($missing) {
+        throw "PSDataverse $version at '$($module.ModuleBase)' lacks required capabilities: $($missing -join ', '). Select a build that provides them."
+    }
+    [pscustomobject]@{
+        Version      = $version
+        Path         = $module.ModuleBase
+        Source       = if ($ModulePath) { 'ModulePath' } else { 'Installed' }
+        Capabilities = $capabilities
+    }
+}
+
 Export-ModuleMember -Function Connect-EquipmentRentalTarget, Invoke-ErWebApi, Get-ErEntityIdFromResponse,
-Assert-EquipmentRentalPublisher, Get-EquipmentRentalSolution, Wait-ErAsyncOperation
+Assert-EquipmentRentalPublisher, Get-EquipmentRentalSolution, Wait-ErAsyncOperation, Get-EquipmentRentalPSDataverseCapability,
+Import-EquipmentRentalPSDataverse

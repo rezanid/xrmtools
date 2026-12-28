@@ -22,6 +22,8 @@
       - Re-associating an existing N:N pair.
       - Restrict and parental (cascade) delete.
       - Hierarchy queries (Under) on the category hierarchy.
+      - Provisioning write path: text with leading/trailing spaces and LF, clearing lookups (a null @odata.bind is
+        rejected; DELETE .../$ref works), UpsertMultiple with inactive state on create, and updating inactive rows.
 
     Results are written as objects and, with -ResultPath, as JSON. Values printed are fixture values only.
 #>
@@ -240,6 +242,47 @@ try {
     Check 'Associate an equipment-tag pair' 'associated' { Api "xrmt_equipments($equipment)/xrmt_equipment_tag/`$ref" POST $ref | Out-Null; 'associated' }
     Check 'Associate the same pair again' '*' { Api "xrmt_equipments($equipment)/xrmt_equipment_tag/`$ref" POST $ref | Out-Null; 'no error (idempotent)' }
     Check 'Pair count after re-association' '1' { @((Api "xrmt_equipments($equipment)/xrmt_equipment_tag?`$select=xrmt_tagid").value).Count }
+
+    # --- Provisioning write path (milestone 4A) ----------------------------------------------------------------------
+    Check 'Text keeps leading/trailing spaces and LF' '"  Spike root  "|"line 1\nline 2"' {
+        Api "xrmt_equipmentcategories($catRoot)" PATCH ([ordered]@{ xrmt_name = '  Spike root  '; xrmt_description = "line 1`nline 2" }) | Out-Null
+        $row = Api "xrmt_equipmentcategories($catRoot)?`$select=xrmt_name,xrmt_description"
+        (ConvertTo-Json $row.xrmt_name) + '|' + (ConvertTo-Json $row.xrmt_description)
+    }
+    Check 'PATCH with a null @odata.bind is rejected' 'ERROR:*0x80048d19*' {
+        Api "xrmt_equipments($equipmentQuote)" PATCH ([ordered]@{ 'xrmt_HomeLocationId@odata.bind' = "/xrmt_locations($location)" }) | Out-Null
+        Api "xrmt_equipments($equipmentQuote)" PATCH ([ordered]@{ 'xrmt_HomeLocationId@odata.bind' = $null }) | Out-Null
+        'accepted'
+    }
+    Check 'UpsertMultiple with a null @odata.bind is rejected' 'ERROR:*0x80048d19*' {
+        $null = Invoke-DataverseUpsertMultiple -TableSetName xrmt_equipments -TableLogicalName xrmt_equipment -Connection $target.Connection -ErrorAction Stop -Rows @(
+            [ordered]@{ xrmt_equipmentid = "$equipmentQuote"; xrmt_name = "Spike O'SPIKE-01"; 'xrmt_HomeLocationId@odata.bind' = $null })
+        'accepted'
+    }
+    Check 'DELETE <navigation>/$ref clears a lookup' '<null>' {
+        Api "xrmt_equipments($equipmentQuote)/xrmt_HomeLocationId/`$ref" DELETE | Out-Null
+        $value = (Api "xrmt_equipments($equipmentQuote)?`$select=_xrmt_homelocationid_value")._xrmt_homelocationid_value
+        if ($null -eq $value) { '<null>' } else { $value }
+    }
+    $equipmentBulkRetired = Id xrmt_equipment 'EQ-SPIKE-BULKRET'
+    Track xrmt_equipments $equipmentBulkRetired
+    Check 'UpsertMultiple create with inactive state fails the whole chunk' 'ERROR:*0x80048408*|not created' {
+        $row = Equipment 'EQ-SPIKE-BULKRET' @{ statecode = 1; statuscode = 2 }
+        $row.Insert(0, 'xrmt_equipmentid', "$equipmentBulkRetired")
+        $observed = try {
+            $null = Invoke-DataverseUpsertMultiple -TableSetName xrmt_equipments -TableLogicalName xrmt_equipment -Rows @($row) -Connection $target.Connection -ErrorAction Stop
+            'accepted'
+        }
+        catch { $message = $_.Exception.Message -replace '\s+', ' '; 'ERROR: ' + $message.Substring(0, [Math]::Min(200, $message.Length)) }
+        $exists = @((Api "xrmt_equipments?`$select=xrmt_equipmentid&`$filter=xrmt_equipmentid eq $equipmentBulkRetired").value).Count
+        "$observed|$(if ($exists) { 'created' } else { 'not created' })"
+    }
+    Check 'UpsertMultiple update of an inactive row (state omitted) keeps the state' '1/2' {
+        Api "xrmt_equipments($equipmentRetired)" PATCH ([ordered]@{ statecode = 1; statuscode = 2 }) | Out-Null
+        $null = Invoke-DataverseUpsertMultiple -TableSetName xrmt_equipments -TableLogicalName xrmt_equipment -Connection $target.Connection -Rows @(
+            [ordered]@{ xrmt_equipmentid = "$equipmentRetired"; xrmt_serialnumber = 'SPIKE-SN-2' })
+        $row = Api "xrmt_equipments($equipmentRetired)?`$select=statecode,statuscode,xrmt_serialnumber"; "$($row.statecode)/$($row.statuscode)"
+    }
 
     # --- Cascades -----------------------------------------------------------------------------------------------------
     Check 'Restrict: deleting equipment that has rental lines fails' 'ERROR:*' { Api "xrmt_equipments($equipment)" DELETE | Out-Null; 'deleted' }

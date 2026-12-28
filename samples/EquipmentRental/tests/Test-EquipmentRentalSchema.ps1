@@ -201,6 +201,15 @@ $observedManyToMany = if ($manyToMany.Count -eq 1) {
 $expectedManyToMany = "$($intersect.EntitySet): " + ((@($intersect.Columns) | ForEach-Object { "$($_.Target).$($_.Name)" }) -join ', ')
 Compare-Value "relationship $($intersect.Name)" $expectedManyToMany $observedManyToMany
 
+# Fixture stamp definition (milestone 4A): JSON environment variable in the EquipmentRental solution. Its value is
+# environment data written by provisioning and is not part of the solution.
+$stampDefinition = @((Get-Metadata "environmentvariabledefinitions?`$select=environmentvariabledefinitionid,schemaname,type&`$filter=schemaname eq 'xrmt_FixtureStamp'").value)
+Compare-Value 'environment variable xrmt_FixtureStamp type' '100000003' $(if ($stampDefinition.Count -eq 1) { $stampDefinition[0].type } else { "found $($stampDefinition.Count)" })
+if ($stampDefinition.Count -eq 1 -and $solution) {
+    $inSolution = @((Get-Metadata "solutioncomponents?`$select=solutioncomponentid&`$filter=_solutionid_value eq $($solution.solutionid) and objectid eq $($stampDefinition[0].environmentvariabledefinitionid)").value).Count
+    Compare-Value 'environment variable xrmt_FixtureStamp in solution EquipmentRental' '1' $inSolution
+}
+
 $differences = @($results | Where-Object { -not $_.Match })
 Write-Host ("{0} checks ({1} generator columns), {2} differences, {3} metadata requests in {4:N1} s" -f `
         $results.Count, $columnCount, $differences.Count, $requests, $watch.Elapsed.TotalSeconds)

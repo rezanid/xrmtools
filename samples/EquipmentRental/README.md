@@ -11,8 +11,10 @@ The sample has two independent halves:
   modules.
 - The **Dataverse solution** `EquipmentRental` (publisher `XrmTools`, prefix `xrmt`) is source-controlled under
   `solution/` and builds offline. Scripts create, export, deploy and verify it in an environment.
+- **Provisioning** writes a generated dataset into an environment with PSDataverse, verifies it against the committed
+  manifest and removes it again, touching nothing outside the fixture.
 
-Provisioning datasets with PSDataverse and the live test integration follow in later milestones; see
+The live test integration follows in a later milestone; see
 [`docs/cli-v3/phase-2b-2c-design.md`](../../docs/cli-v3/phase-2b-2c-design.md).
 
 ## Requirements
@@ -23,6 +25,9 @@ Provisioning datasets with PSDataverse and the live test integration follow in l
   - .NET SDK, to build `solution/EquipmentRental.cdsproj`.
   - PAC CLI (`dotnet tool install --global Microsoft.PowerApps.CLI.Tool`), used offline by the sync script to unpack exports.
   - PSDataverse 2.0 or later, for the scripts that talk to Dataverse.
+- For provisioning: a PSDataverse build selected explicitly with `-PSDataverseModulePath` (or
+  `-UseInstalledPSDataverse`). The default settings use its streaming `Invoke-DataverseUpsertMultiple`; see
+  [Provisioning data](#provisioning-data).
 
 ## Layout
 
@@ -39,14 +44,20 @@ samples/EquipmentRental/
     New-EquipmentRentalSchema.ps1       Idempotent schema bootstrap (metadata Web API)
     Sync-EquipmentRentalSolution.ps1    Export from an environment and unpack into solution/src
     Deploy-EquipmentRentalSolution.ps1  Build and import into an environment
+    EquipmentRental.Provisioning.psm1   Provisioning engine: scan, plan, stages, verification, stamp
+    Publish-EquipmentRentalData.ps1     Provision a dataset (dry run with -WhatIf)
+    Test-EquipmentRentalData.ps1        Read-only verification of a provisioned dataset
+    Remove-EquipmentRentalData.ps1      Remove the fixture (dry run with -WhatIf)
   solution/
     EquipmentRental.cdsproj   Builds the unmanaged and managed solution packages
     src/                      Unpacked solution: the reviewed source of truth for the schema
   tests/
-    EquipmentRental.Data.Tests.ps1    Pester tests
+    EquipmentRental.Data.Tests.ps1    Pester tests for the generator
+    EquipmentRental.Provisioning.Tests.ps1  Offline Pester tests for provisioning
     Measure-EquipmentRentalData.ps1   Time and memory measurements
     Test-EquipmentRentalSchema.ps1    Read-only check of live metadata against the generator
     Invoke-EquipmentRentalSpike.ps1   Checks provisioning assumptions with temporary rows
+    Invoke-EquipmentRentalLifecycle.ps1  Live Minimal lifecycle: provision, verify, re-run, interrupt, clean up
   artifacts/               Generated output and solution exports (git-ignored)
 ```
 
@@ -129,8 +140,11 @@ Invoke-Pester -Path ./samples/EquipmentRental/tests
 
 The tests cover deterministic IDs (including an RFC 9562 test vector), byte-identical regeneration under a
 different culture, the committed manifests, referential integrity, key uniqueness, calculations, status and date
-invariants, dataset transitions, ownership classification and validation of invalid core data. They take about
-30 seconds. Large is verified separately because it takes about 45 seconds:
+invariants, dataset transitions, ownership classification and validation of invalid core data. The provisioning
+tests cover settings, explicit PSDataverse selection, write payloads, plans, stage order, Demo ↔ Minimal
+transitions, failure accounting with mocked PSDataverse commands, the fixture stamp and manifest verification,
+using environments simulated from generated rows. Together they take about 50 seconds. Large is verified
+separately because it takes about 45 seconds:
 
 ```powershell
 pwsh ./samples/EquipmentRental/tests/Measure-EquipmentRentalData.ps1
@@ -192,3 +206,127 @@ schema changes, update `scripts/EquipmentRental.Data.psm1` to match and run `Tes
 `tests/Invoke-EquipmentRentalSpike.ps1` checks the assumptions that data provisioning relies on, such as upserts
 with deterministic IDs, `overriddencreatedon`, state changes, calculated columns and cascades. It writes only
 temporary rows whose keys contain `SPIKE` and deletes them again.
+
+## Provisioning data
+
+Provisioning writes a generated dataset into an environment that has the `EquipmentRental` solution, and only
+ever touches **fixture rows**: rows whose ID is the deterministic ID of their natural key. Every other row, including
+existing accounts and contacts, is left alone.
+
+```powershell
+$target = @{ EnvironmentUrl = 'https://<org>.crm.dynamics.com/'; OrganizationId = '<organization id>'; PSDataverseModulePath = '<path to PSDataverse.psd1 or its folder>' }
+
+# Dry run: generate, verify the target, scan and print the plan and stages. Sends GET requests only.
+./samples/EquipmentRental/scripts/Publish-EquipmentRentalData.ps1 @target -Dataset minimal -WhatIf
+
+# Provision and verify. Re-running converges and writes nothing when the environment already matches.
+./samples/EquipmentRental/scripts/Publish-EquipmentRentalData.ps1 @target -Dataset minimal -Confirm:$false -ReportPath ./run.json
+
+# Read-only verification: rows, lookups, states, pairs, createdon, manifest aggregates and the stamp.
+./samples/EquipmentRental/scripts/Test-EquipmentRentalData.ps1 @target -Dataset minimal
+
+# Remove every fixture row and pair, and the stamp (dry run with -WhatIf).
+./samples/EquipmentRental/scripts/Remove-EquipmentRentalData.ps1 @target -Confirm:$false
+```
+
+What a run does:
+
+1. **Generate** the dataset offline and refuse to continue unless it matches the committed manifest.
+2. **Select PSDataverse explicitly.** `-PSDataverseModulePath` loads that build; `-UseInstalledPSDataverse` uses the
+   installed module. There is no fallback. The run reports the version and checks, from command metadata, that the
+   build has the capabilities the settings need (for example a pipeline-bound `Invoke-DataverseUpsertMultiple`).
+   Use a new PowerShell process to switch builds.
+3. **Verify the target**: organization ID and URL, the `XrmTools` publisher, the `EquipmentRental` solution and the
+   `xrmt_FixtureStamp` environment variable definition. Navigation properties are read from live metadata.
+4. **Guard** (read-only). Scan the sample tables and classify every candidate row as Fixture, Conflict or Foreign.
+   A conflict (a row using a fixture key or ID that is not a fixture row) stops the run. If rows would be removed,
+   every 1:N and N:N relationship of those tables is queried (about 340 relationships for accounts and contacts).
+   A row outside the fixture that references one of them stops the run, and so does a query that fails or a result
+   that does not fit in one page. Nothing is skipped. The only exceptions are rows Dataverse creates and maintains
+   itself, each checked by value:
+   - Fixed addresses 1–3 (`customeraddress`) created by the provisioning identity.
+   - Activity feed auto-posts (`post` with source Auto Post) on a removed row's wall. Comments and likes on those
+     posts still block.
+   - Recycle-bin entries (`deleteditemreference`) created by the provisioning identity.
+   - The feed index of a removed row (`postregarding`), and post roles (`postrole`) whose post is an auto-post on a
+     removed row's wall.
+
+   `postregarding`, `postrole` and `subscriptionmanuallytrackedobject` refuse direct queries, so they are checked
+   with a FetchXML join from the account or contact. Any Outlook tracking row
+   (`subscriptionmanuallytrackedobject`), mention, manual post, extra address, activity, note or other user's
+   recycle-bin entry blocks the delete.
+5. **Write in dependency order**, streaming rows from the dataset files:
+   - Categories (parents first), locations, tags, accounts, contacts (parents first) and equipment.
+   - Account primary contacts, then equipment–tag associations (only missing pairs).
+   - Rentals, then rental lines.
+   - Lookups that must become empty (`DELETE …/$ref`), then inactive states.
+   - Removed pairs and rows, children first.
+
+   Dataverse rejects inactive states and null `@odata.bind` values in upserts, so neither is ever sent there.
+   `overriddencreatedon` is sent on create only, and calculated columns are never written.
+6. **Verify, then stamp.** Re-scan, and compare with the dataset and the manifest. The `xrmt_FixtureStamp` value
+   is marked `incomplete` before the first write and `complete` only after verification passes.
+
+**Recovery.** A failed stage stops the run, and so does an interruption. Rerunning the same command then
+re-reads the target and finishes the remaining work: every write is an ID-addressed upsert, a diffed association
+or a fixture-owned delete. Items whose outcome is unknown (timeouts, cancellation) are reported as ambiguous and
+resolved by that re-read. They are never blindly re-sent. The stamp stays `incomplete` until a run verifies.
+
+**Cleanup** is fixture-scoped. It sets the stamp to `removing`, deletes fixture rows children first, counts rows
+that are already gone as removed, verifies that none remain and then deletes the stamp value. It never uses
+`Clear-DataverseTable` or `BulkDelete`.
+
+### Settings
+
+Transport, chunk size and concurrency can be set per table and operation in a JSON file passed with
+`-SettingsPath`. Table settings override `defaults`, which override the built-in values below:
+
+```json
+{
+  "defaults": { "Upsert": { "ChunkSize": 200 } },
+  "tables": {
+    "xrmt_rentalline": { "Upsert": { "Transport": "Batch", "ChunkSize": 50, "MaxDop": 2 } },
+    "xrmt_equipment_tag": { "Associate": { "ChunkSize": 25 } }
+  }
+}
+```
+
+| Operation | Default | Transports | Used for |
+| --- | --- | --- | --- |
+| `Upsert` | `UpsertMultiple`, 100, 4 | `UpsertMultiple`, `Batch`, `Request` | Creating and updating rows |
+| `Update` | `Batch`, 50, 4 | `UpdateMultiple`, `Batch`, `Request` | Primary contacts and inactive states |
+| `ClearLookup` | `Batch`, 50, 4 | `Batch`, `Request` | `DELETE …/$ref` |
+| `Associate` | `Batch`, 50, 4 | `Batch`, `Request` | Equipment–tag pairs |
+| `Disassociate` | `Request`, 1, 4 | `Batch`, `Request` | Removed pairs |
+| `Delete` | `Request`, 1, 4 | `Batch`, `Request` | Removed rows |
+| `Read` | `Request`, 50, 8 | `Request` | IDs per query in the scan and the foreign-reference check |
+
+`UpsertMultiple` and `UpdateMultiple` stream rows into PSDataverse's bulk commands. `Batch` sends `$batch` change
+sets of `ChunkSize` operations through `Invoke-DataverseRequest`, and `Request` sends individual requests.
+Deletes default to individual requests, because inside a change set one row that is already gone would roll back
+the whole set. Chunking, concurrency and throttling are PSDataverse's; the scripts add no retry loop of their own.
+
+### Lifecycle check
+
+`tests/Invoke-EquipmentRentalLifecycle.ps1` exercises the whole lifecycle against an empty fixture:
+
+1. Dry run.
+2. Provision.
+3. Verify.
+4. Idempotent re-run, plus a repaired drifted row.
+5. An interrupted run (the process is stopped mid-provisioning) and its recovery.
+6. Cleanup.
+7. Reprovisioning.
+
+It also checks that non-fixture accounts and contacts, foreign custom-table rows and solutions are unchanged.
+Each step runs in its own process and writes a log and a JSON report under `artifacts/lifecycle/<timestamp>`. The
+harness stops at the first failed phase and must start from an empty fixture; if Minimal is already provisioned,
+run `Remove-EquipmentRentalData.ps1` first. It leaves Minimal provisioned.
+
+```powershell
+./samples/EquipmentRental/tests/Invoke-EquipmentRentalLifecycle.ps1 -EnvironmentUrl '<url>' -OrganizationId '<id>' -PSDataverseModulePath '<path>'
+```
+
+Typical Minimal timings in the development sandbox are about 27 s to provision (178 writes, of which about 15 s
+is writing), 7 s to verify or re-run with nothing to do, and 45–50 s to clean up (21 s of which is the
+foreign-reference check).

@@ -11,7 +11,8 @@
       3. Six custom tables, their columns, relationships (including the customer lookup and the N:N),
          calculated columns and status reasons.
       4. Two custom columns on the standard account table.
-      5. Alternate keys, waiting until every key index is Active.
+      5. The JSON environment variable xrmt_FixtureStamp (definition only; provisioning writes its value).
+      6. Alternate keys, waiting until every key index is Active.
 
     Every component is created with the MSCRM.SolutionUniqueName header, so it lands in the solution. Existing
     components are never altered or deleted; re-running the script only fills gaps. After the first run the
@@ -489,6 +490,14 @@ $keys = @(
     @{ Entity = 'xrmt_rentalline'; Schema = 'xrmt_rental_line_key'; Display = 'Rental and Line Number'; Attributes = @('xrmt_rentalid', 'xrmt_linenumber') }
 )
 
+# Type 100000003 = JSON.
+$stampDefinition = [ordered]@{
+    schemaname  = 'xrmt_FixtureStamp'
+    displayname = 'Equipment Rental Fixture Stamp'
+    description = 'Written by the Equipment Rental provisioning scripts: which dataset is provisioned and whether provisioning completed and was verified. Read-only tests fail closed unless the stamp is complete. Do not edit.'
+    type        = 100000003
+}
+
 #endregion
 
 #region Execution
@@ -677,6 +686,15 @@ foreach ($column in $accountColumns) {
         Invoke-Create "column account.$($column.SchemaName.ToLowerInvariant())" {
             Invoke-ErWebApi $target "EntityDefinitions(LogicalName='account')/Attributes" -Method POST -Body $column -SolutionUniqueName $SolutionUniqueName | Out-Null
         }
+    }
+}
+
+# Fixture stamp (design: Generation -> streaming apply, step 5). Only the definition is part of the solution; the
+# provisioning scripts write the value, which stays outside solution source.
+$stampDefinitions = @((Invoke-ErWebApi $target "environmentvariabledefinitions?`$select=environmentvariabledefinitionid&`$filter=schemaname eq '$($stampDefinition.schemaname)'").value)
+if (-not $stampDefinitions) {
+    Invoke-Create "environment variable $($stampDefinition.schemaname)" {
+        Invoke-ErWebApi $target 'environmentvariabledefinitions' -Method POST -Body $stampDefinition -SolutionUniqueName $SolutionUniqueName | Out-Null
     }
 }
 

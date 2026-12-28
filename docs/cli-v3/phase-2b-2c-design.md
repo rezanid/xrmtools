@@ -1,6 +1,6 @@
 # Phase 2B.2C — Equipment Rental reference application and deterministic fixtures (design)
 
-Status: **approved with adjustments; milestone 1 (offline data generation) and milestone 3 (schema and solution lifecycle) implemented.** No production code was changed. Milestone 3 created the `EquipmentRental` solution in the sandbox; no dataset has been provisioned.
+Status: **approved with adjustments; milestone 1 (offline data generation), milestone 3 (schema and solution lifecycle) and milestone 4A (Minimal provisioning and lifecycle) implemented.** No production code was changed. The sandbox holds the `EquipmentRental` solution and the Minimal dataset; Demo, Standard and Large have not been provisioned.
 
 Adjustments made at approval:
 
@@ -585,7 +585,7 @@ No new test infrastructure; extend `src/XrmTools.Cli/LiveTests`:
 | 1. Approval | Decisions below resolved | None | **Done** |
 | 2. Generator and core data (offline) | `scripts/EquipmentRental.Data.psm1`, `New-EquipmentRentalData.ps1`, `data/core`, `datasets.json`, manifests, Pester tests, measurement script | None | **Done.** See [Milestone 1](#milestone-1-offline-generation) |
 | 3. Schema and spike | Solution in sandbox, cloned to `solution/src`; cdsproj builds offline; deploy script with target verification. **Spike:** create and update state, `overriddencreatedon`, UpsertMultiple with client IDs on account/contact/custom tables, N:N duplicate behavior, PAC secret handling | Solution import; spike rows in throwaway records, deleted afterwards | Import idempotent; key indexes active; spike findings documented; choice values in `EquipmentRental.Data.psm1` confirmed against the real schema. **Done.** See [Milestone 3](#milestone-3-schema-and-solution-lifecycle) |
-| 4. Provisioning (Minimal, Demo) | `Publish-`/`Test-`/`Remove-EquipmentRentalData.ps1`: guard, ownership and foreign-reference checks, upsert, transitions, verify, stamp, on PSDataverse's streaming bulk operations | Minimal and Demo data | Re-run is a no-op; interrupted run converges on re-run; Demo ↔ Minimal transitions verified; Foreign rows untouched; secrets never logged. **Requires** the upstream PSDataverse streaming and retry release (minimum version decided then) |
+| 4. Provisioning (Minimal, Demo) | `Publish-`/`Test-`/`Remove-EquipmentRentalData.ps1`: guard, ownership and foreign-reference checks, upsert, transitions, verify, stamp, on PSDataverse's streaming bulk operations | Minimal and Demo data | Re-run is a no-op; interrupted run converges on re-run; Demo ↔ Minimal transitions verified; Foreign rows untouched; secrets never logged. **Minimal done (4A)** on PSDataverse 2.0.0-rc2; see [Milestone 4A](#milestone-4a-minimal-provisioning-and-lifecycle). Demo and live transitions pending (4B) |
 | 5. Live fixture tests | `EquipmentRentalFixture`, fixture tests, verifier `-LiveFixture` | None (read-only) | Fail-closed on stamp mismatch; deterministic results; timings recorded |
 | 6. Scale | Standard provisioning and measurement; capacity report; Large only after D5 | Standard (and possibly Large) | Throughput, peak memory, 429 behavior and storage documented; paging and aggregate-limit tests pass |
 | Later | Plugins, Custom APIs, web resources, model-driven app, MCP scenarios on the same solution | Phase-specific | Per roadmap phases 4–7 |
@@ -764,9 +764,159 @@ The verifier found one real defect after the schema was first created. **`Create
 - **No maker-portal authoring and no `pac solution clone`.** The schema was created by script, so it is reproducible and reviewable before export. PAC is used offline only (see [Solution lifecycle](#solution-lifecycle)). Maker-portal edits followed by a sync remain possible.
 - **Read-only role not shipped (D6).** The `Equipment Rental Reader` role and the second application user need an app registration. They are deferred to the live fixture milestone.
 - **Live checks are opt-in only.** `Test-EquipmentRentalSchema.ps1` and the spike are not yet part of `tools/Verify-XrmTools.ps1 -IncludeLiveTests`. Integration belongs to milestone 5, the live fixture tests.
-- **UpsertMultiple with inactive state on create** is untested; the provisioning milestone must confirm it.
+- **UpsertMultiple with inactive state on create** is untested; the provisioning milestone must confirm it. *Milestone 4A: rejected as well, for the whole chunk; see below.*
 - **`DIFFINDAYS` time zone.** UTC calendar-day semantics were verified for the application user only. An interactive user with a different time-zone setting might see other values for rentals outside the generator's UTC window. The generator never produces such rentals.
 - **No solution versioning convention yet.** The solution stays at 1.0.0.0. A convention for versioning schema changes should be decided with the next schema change.
+
+## Milestone 4A: Minimal provisioning and lifecycle
+
+Minimal is provisioned in the sandbox with PSDataverse, verified against its committed manifest and left in place
+with a complete fixture stamp. The full lifecycle passed live: dry run, provision, verify, idempotent re-run, drift
+repair, interrupted run and recovery, scoped cleanup and reprovisioning. Demo, Standard and Large were not
+provisioned, and no production code changed.
+
+### Deliverables
+
+| File | Purpose |
+| --- | --- |
+| `scripts/EquipmentRental.Provisioning.psm1` | Engine: settings, model from live metadata, streaming row reader, live scan, plan, stages, write executor, foreign-reference check, stamp and verification |
+| `scripts/Publish-EquipmentRentalData.ps1` | Generate, guard, apply, verify and stamp. `-WhatIf` is a GET-only dry run |
+| `scripts/Test-EquipmentRentalData.ps1` | Read-only verification against the dataset, the manifest and the stamp |
+| `scripts/Remove-EquipmentRentalData.ps1` | Fixture-scoped cleanup, with a dry run |
+| `tests/EquipmentRental.Provisioning.Tests.ps1` | 78 offline tests with mocked PSDataverse commands |
+| `tests/Invoke-EquipmentRentalLifecycle.ps1` | Live lifecycle harness: one process per step, logs and JSON reports, snapshot of unrelated data |
+| `solution/src/environmentvariabledefinitions/xrmt_FixtureStamp` | Stamp definition, part of the solution |
+
+`EquipmentRental.Target.psm1` selects PSDataverse, `New-EquipmentRentalSchema.ps1` creates the stamp definition,
+`Test-EquipmentRentalSchema.ps1` checks it (342 checks) and the spike gained write-path checks.
+
+### Decisions in the implementation
+
+- **Explicit PSDataverse selection.** `-PSDataverseModulePath` imports exactly that build, or `-UseInstalledPSDataverse` uses the installed module. Anything else is an error; there is no fallback.
+  - The version is read from the module manifest, because the loaded binary module reports 1.0.0.0.
+  - Capabilities are checked from command metadata against what the settings need. Examples: a pipeline-bound `InputRow` with `ChunkSize` and `MaxDop` on `Invoke-DataverseUpsertMultiple`, and `-BatchSize` on `Invoke-DataverseRequest`.
+  - The installed 2.0.0 (rc1) has no streaming bulk commands. It works only with a settings file that selects `Batch` or `Request` transports.
+- **Settings** set transport, chunk size and concurrency per table and operation. Precedence is table, then `defaults`, then built-in. Unknown keys and unsupported transports are rejected. Retries, throttling and chunking stay in PSDataverse.
+- **Stages** are derived from the plan, and only missing or different work is planned.
+  1. Upserts in dependency order, with self-references split by level.
+  2. The deferred account primary contacts.
+  3. Missing N:N pairs.
+  4. Rentals, then rental lines.
+  5. `DELETE …/$ref` for lookups that must become empty.
+  6. Inactive states.
+  7. Disassociations, then deletes, children first.
+
+  Empty Minimal plans 178 writes: 129 rows, 22 states, 4 primary contacts and 23 pairs. Cleanup plans 152: 129 rows and 23 pairs.
+- **Payloads.**
+  - Polymorphic lookups bind through the navigation property of the referenced table, read from live metadata.
+  - Inactive states and null binds are never sent in upserts.
+  - `overriddencreatedon` is sent on create only, and calculated columns are never written.
+- **Outcome accounting.**
+  - Bulk transports trust silence only when every error mapped to rows and no terminating error occurred.
+  - `Batch` and `Request` transports confirm each item by ContentId.
+  - "Not found" counts as success for deletes and disassociations.
+  - Anything unconfirmed is **ambiguous**. Ambiguous items are never re-sent blindly; the run stops, and the next run re-reads the target.
+- **Fixture stamp.** The run marks the stamp `incomplete` before the first write and `complete` only after verification. Cleanup marks it `removing` and deletes the value last. A run that plans 0 writes against a current stamp only verifies and reports `unchanged`, without writing.
+- **`-WhatIf`** is captured as the dry-run flag and then cleared, because it otherwise propagates into module commands. Writes require both a non-dry run and `ShouldProcess`.
+
+### Live findings and fixes
+
+| Finding | Effect | Resolution |
+| --- | --- | --- |
+| **Whole numbers parsed as `[decimal]` serialize as `128810000.0` in PSDataverse's bulk commands.** Dataverse rejects that literal for Int32 and choice columns (`0x80048d19`). A single PATCH of the same body succeeds. | First provisioning attempt: categories created, locations rejected, run stopped with the stamp `incomplete` | The reader keeps integral JSON numbers as `[int]`/`[long]` and fractions as exact `[decimal]`. Regression test added. The partial fixture was then removed with the cleanup script. |
+| Payload errors were truncated before the useful part, and the inner OData message names the offending literal | Diagnosis needed a manual probe | `Format-EquipmentRentalError` drops the help link and appends the first inner exception message. Test added. |
+| **`Invoke-DataverseRequest -AutoPaginate` emits bare page objects without ContentId**, unordered under `MaxDop` | Foreign-reference results could not be matched to their queries | Pages of 5000 without `-AutoPaginate`; a rare `@odata.nextLink` is followed sequentially for its own query |
+| **Dataverse creates rows that reference fixture accounts and contacts.** Fixed addresses (`customeraddress` 1–3; contacts have three) and activity feed auto-posts (`post`). Deleting fixture rows also leaves recycle-bin `deleteditemreference` rows for the same deterministic IDs. | The first real cleanup stopped, as designed, with 55 references | Narrow, value-checked allowances bound to the removed rows and the provisioning identity: address numbers 1–3 created by that identity, auto-posts (source Auto Post), and recycle-bin entries created by that identity. They are counted in the report. Manual posts, comments and likes on fixture-wall posts, other addresses, activities, notes and other users' recycle-bin entries still block. |
+| System N:N intersect tables (`listmember`, `bulkoperationlog`) expose their keys as lookups (`_listid_value`) | 6 queries failed (`0x80060888`), so cleanup failed closed | Intersect attribute types are read from metadata, and lookups are selected as `_<attribute>_value` |
+| `postregarding`, `postrole` and `subscriptionmanuallytrackedobject` refuse RetrieveMultiple (`0x80040800`), with OData and FetchXML alike. A FetchXML **link-entity join** from `account` or `contact` to these tables is accepted. | 5 queries failed, so cleanup failed closed. A first revision skipped these tables, which was not an approved exception. | Checked through joins (`<fetch count="5000">` on the removed table, inner link to the internal table). Allowed: `postregarding` of a removed row (its own feed index), and `postrole` whose post is an auto-post regarding a removed row. Mentions from any other post and every Outlook tracking row (`subscriptionmanuallytrackedobject`) block. A join result with `morerecords` fails closed. Nothing is skipped. |
+| **UpsertMultiple with an inactive state** is rejected like a single create, and the failure covers the whole chunk (`DVERR-1020` with input rows) | Confirms the two-step design | Inactive states are only set in the State stage |
+
+### Lifecycle results
+
+Run `20261228-145538`, PSDataverse 2.0.0-rc2 (staged build, explicit path), with the fail-closed foreign-reference check: **28 checks, 0 failed.** (The earlier run `20261228-141119`, made with skipped internal tables, also passed 28 checks.)
+
+| Step | Result | Time |
+| --- | --- | ---: |
+| 0. Pre-check | Fixture, pairs and stamp absent | about 7 s |
+| 1. Dry run | 178 planned writes, no stamp written | 7.5 s |
+| 2. Provision | `provisioned`, verified, stamp `complete` | 26.6 s |
+| 3. Verify | Test passes against the manifest | 7.4 s |
+| 4. Re-run | `unchanged`: 0 planned writes, no write stage, stamp not rewritten | 7.4 s |
+| 4b. Drift | An edited rental is detected by Test; Publish repairs exactly 1 row; Test passes | 7.5 + 12.2 + 7.3 s |
+| 5. Interrupt and recover | Process killed when the rental upsert stage started. Stamp `incomplete`, Test fails closed, re-run converges with the 100 remaining writes (25 rentals, 53 lines, 22 states), Test passes | 18.6 + 14.4 s |
+| 6. Cleanup | Dry run plans 152; cleanup removes the fixture and the stamp, and verifies; unrelated data unchanged | 27.2 + 49.9 s |
+| 7. Reprovision | `provisioned`; Test passes; unrelated data unchanged; **Minimal left in place** | 25.8 s |
+
+The unrelated-data snapshot covers 880 records: non-fixture rows of the 8 sample tables (including the 2 pre-existing contacts) with `modifiedon`, every solution with version and `modifiedon`, and the `XrmToolsIntegration` component count. It was identical before and after.
+
+### Performance (Minimal)
+
+Run `20261228-145538`. Totals are whole-process times as measured by the harness.
+
+| Phase | Provision | Reprovision | Recovery | Re-run (unchanged) |
+| --- | ---: | ---: | ---: | ---: |
+| Generate and check manifest (local) | 293 ms | 312 ms | 285 ms | 293 ms |
+| Connect, target, solution, metadata | 3,805 ms | 3,955 ms | 3,793 ms | 3,987 ms |
+| Scan (11 GET requests) | 2,210 ms | 2,395 ms | 2,290 ms | 2,501 ms |
+| Apply | 15,152 ms | 14,574 ms | 3,766 ms | — |
+| Verification scan | 2,816 ms | 2,438 ms | 2,325 ms | — |
+| **Total** | **26.6 s** | **25.8 s** | **14.4 s** | **7.4 s** |
+
+Per-stage results from the reprovision run (all items confirmed; no rejected, ambiguous or not-found items):
+
+| Stage | Rows | Transport | Time | Rows/s |
+| --- | ---: | --- | ---: | ---: |
+| Upsert categories (3 levels) | 8 | UpsertMultiple | 1,016 ms | 7.9 |
+| Upsert locations, tags | 10 | UpsertMultiple | 918 ms | 10.9 |
+| Upsert accounts | 5 | UpsertMultiple | 1,384 ms | 3.6 |
+| Upsert contacts (2 levels) | 8 | UpsertMultiple | 1,750 ms | 4.6 |
+| Upsert equipment | 20 | UpsertMultiple | 693 ms | 28.9 |
+| Deferred primary contacts | 4 | Batch | 577 ms | 6.9 |
+| Associate equipment–tag | 23 | Batch | 4,022 ms | 5.7 |
+| Upsert rentals | 25 | UpsertMultiple | 924 ms | 27.1 |
+| Upsert rental lines | 53 | UpsertMultiple | 1,393 ms | 38.0 |
+| States (account, contact, equipment, rentals) | 22 | Batch | 1,836 ms | 12.0 |
+
+Cleanup (`6-cleanup`, 49.9 s in total):
+- Foreign-reference check: 341 relationships and 353 queries (346 direct or joined, plus the comment and like checks on fixture-wall posts) in 20.6 s. The joins add no measurable time compared with the earlier skipping revision (about 21 s).
+- Disassociations: 23 in 3.1 s.
+- Deletes: 129 rows in about 16 s, about 8 rows/s with single requests at concurrency 4.
+
+Observations:
+- Fixed overhead (connect plus scan) is about 6 s per run. At Minimal size, account and contact stages are dominated by per-request latency and server-side work. The state stage varies between runs (1.8–3.5 s); one inactive contact has taken up to 2 s to deactivate.
+- The `Batch` association of 23 pairs is the slowest write stage. Larger datasets should measure `Request` with higher concurrency for associations.
+- The foreign-reference check dominates cleanup: every account and contact relationship is probed. Standard (about 2,000 accounts and contacts) would need about 14,000 queries at 50 IDs per query. Before Standard, the check needs to skip relationships whose referencing table is empty, or use larger ID chunks.
+
+### Sandbox modifications in milestone 4A
+
+- Added the `xrmt_FixtureStamp` environment variable definition (String) to the `EquipmentRental` solution, followed by a scoped `PublishXml` of that definition only. No global publish was run.
+- Spike and probe rows (`SPIKE` keys, temporary locations with `SP-` codes) were created and deleted. None remain.
+- Minimal data was written and removed repeatedly, with fixture-scoped cleanup only:
+  1. A partial first attempt (8 categories) was removed with the cleanup script.
+  2. A lifecycle run that stopped at cleanup left Minimal provisioned; it was then removed manually.
+  3. A lifecycle run (`20261228-141119`) provisioned, cleaned up (steps 5 and 6), recovered and reprovisioned it.
+  4. For the fail-closed revision, read-only probes inspected `post`, `postrole`, `postregarding`, `subscriptionmanuallytrackedobject` and `deleteditemreference`. Minimal was then removed with the scoped cleanup, and the final lifecycle run (`20261228-145538`) repeated the full sequence.
+
+  Minimal's 129 rows and 23 pairs remain, with a `complete` stamp value.
+  - Dataverse created and removed the dependent addresses and auto-posts with those rows.
+  - Each cleanup left recycle-bin entries (`deleteditemreference`) for the fixture IDs.
+- `XrmToolsIntegration`, other solutions, the 2 pre-existing contacts and all other non-fixture records are unchanged (snapshot comparison).
+- A temporary export confirmed that the stamp **value** is not part of the solution. The unpacked export is identical to `solution/src`.
+
+### Limitations and open items
+
+- **Allowance rules for system-maintained rows.** These rules refine "rows referenced by unrelated data". Each is value-checked and bound to the removed rows or the provisioning identity, and nothing is skipped: any row that matches no rule blocks cleanup. They remain a policy choice, open to review:
+  - Fixed addresses 1–3 created by the provisioning identity.
+  - Auto-posts, their feed index (`postregarding`) and their own post roles. Comments and likes on those posts block.
+  - Recycle-bin entries created by the provisioning identity.
+
+  Assumptions: `postregarding` is the removed row's own feed index (one row per regarding record, cascade-deleted with it), and a fixture-wall auto-post is created by SYSTEM, so the post rule cannot require the provisioning identity. Fixture-wall auto-posts are found with a page of 5,000; more fails closed.
+- **No write retries.** PSDataverse never retries writes, and the scripts add none. A throttled or timed-out write is reported as rejected or ambiguous, and a re-run converges. Throttling behavior at volume is a milestone 6 measurement.
+- **`createdon` drift cannot be repaired.** `overriddencreatedon` applies on create only. Verify reports it; fixing it requires removing and reprovisioning.
+- **Transitions are tested offline only.** Demo ↔ Minimal plans are covered by Pester; live transitions belong to milestone 4B. Large cleanup with `BulkDelete` (D8) is not implemented.
+- **Recycle-bin entries accumulate** with every cleanup in environments that have the recycle bin enabled. They are harmless to provisioning, but they are environment data the scripts do not remove.
+- **The lifecycle harness snapshot** reads entire sample and account/contact tables. That suits this sandbox, not a large organization.
+- **Minimum PSDataverse version** is still deferred (D10). 2.0.0-rc2 has every capability the default settings need.
 
 ## Decisions
 
