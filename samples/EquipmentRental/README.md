@@ -5,16 +5,24 @@ performance testing, documentation, tutorials and demonstrations. A rental compa
 several locations to business (Account) and private (Contact) customers. Each rental has one or more lines, and
 equipment is grouped into a category hierarchy and labelled with tags.
 
-This milestone contains the **offline data generator** only. The Dataverse solution, provisioning with
-PSDataverse and the live test integration follow in later milestones; see
-[`docs/cli-v3/phase-2b-2c-design.md`](../../docs/cli-v3/phase-2b-2c-design.md).
+The sample has two independent halves:
 
-Generation is pure PowerShell. It needs no Dataverse connection, credentials, .NET SDK or extra modules.
+- The **offline data generator** is pure PowerShell. It needs no Dataverse connection, credentials, .NET SDK or extra
+  modules.
+- The **Dataverse solution** `EquipmentRental` (publisher `XrmTools`, prefix `xrmt`) is source-controlled under
+  `solution/` and builds offline. Scripts create, export, deploy and verify it in an environment.
+
+Provisioning datasets with PSDataverse and the live test integration follow in later milestones; see
+[`docs/cli-v3/phase-2b-2c-design.md`](../../docs/cli-v3/phase-2b-2c-design.md).
 
 ## Requirements
 
 - PowerShell 7.5 or later.
 - Pester 5 to run the tests: `Install-PSResource Pester -Scope CurrentUser`.
+- For the solution only:
+  - .NET SDK, to build `solution/EquipmentRental.cdsproj`.
+  - PAC CLI (`dotnet tool install --global Microsoft.PowerApps.CLI.Tool`), used offline by the sync script to unpack exports.
+  - PSDataverse 2.0 or later, for the scripts that talk to Dataverse.
 
 ## Layout
 
@@ -27,10 +35,19 @@ samples/EquipmentRental/
   scripts/
     EquipmentRental.Data.psm1    Generator, transition planner and ownership classifier
     New-EquipmentRentalData.ps1  Command-line entry point
+    EquipmentRental.Target.psm1  Fail-closed target verification and Web API helper
+    New-EquipmentRentalSchema.ps1       Idempotent schema bootstrap (metadata Web API)
+    Sync-EquipmentRentalSolution.ps1    Export from an environment and unpack into solution/src
+    Deploy-EquipmentRentalSolution.ps1  Build and import into an environment
+  solution/
+    EquipmentRental.cdsproj   Builds the unmanaged and managed solution packages
+    src/                      Unpacked solution: the reviewed source of truth for the schema
   tests/
     EquipmentRental.Data.Tests.ps1    Pester tests
     Measure-EquipmentRentalData.ps1   Time and memory measurements
-  artifacts/               Generated output (git-ignored)
+    Test-EquipmentRentalSchema.ps1    Read-only check of live metadata against the generator
+    Invoke-EquipmentRentalSpike.ps1   Checks provisioning assumptions with temporary rows
+  artifacts/               Generated output and solution exports (git-ignored)
 ```
 
 ## Generating data
@@ -121,3 +138,57 @@ pwsh ./samples/EquipmentRental/tests/Measure-EquipmentRentalData.ps1
 
 The measurement script runs each dataset in a fresh process, checks the output against its manifest and reports
 median time, throughput, peak working set and allocations.
+
+## Dataverse solution
+
+The solution builds offline, with no credentials:
+
+```powershell
+dotnet build ./samples/EquipmentRental/solution/EquipmentRental.cdsproj -c Release
+# -> solution/bin/Release/EquipmentRental.zip and EquipmentRental_managed.zip
+```
+
+### Targeting an environment
+
+Every script that talks to Dataverse needs the environment URL and the expected organization ID. It stops before
+doing anything when either does not match the environment it reaches. Supply them as parameters
+(`-EnvironmentUrl`, `-OrganizationId`) or as the user-scope variables `XRMTOOLS_TEST_URL` and
+`XRMTOOLS_TEST_ORGANIZATION_ID`. Nothing environment-specific is stored in the repository.
+
+The scripts authenticate as an application user from `XRMTOOLS_TEST_CLIENT_ID`, `XRMTOOLS_TEST_TENANT_ID` and
+`XRMTOOLS_TEST_CLIENT_SECRET`, read from the process or user environment. They use a private PSDataverse connection
+and never print, persist or pass the secret on a command line. Scripts that write to Dataverse support `-WhatIf`
+and ask for confirmation unless `-Confirm:$false` is given. The publisher `XrmTools` (prefix `xrmt`, choice value
+prefix 12881) must already exist in the environment.
+
+```powershell
+$target = @{ EnvironmentUrl = 'https://<org>.crm.dynamics.com/'; OrganizationId = '<organization id>' }
+
+# Import the source-controlled solution (builds first), publish its tables and wait for alternate keys
+./samples/EquipmentRental/scripts/Deploy-EquipmentRentalSolution.ps1 @target
+
+# Read-only: compare live metadata with the generator and the design (exit code 1 on any difference)
+./samples/EquipmentRental/tests/Test-EquipmentRentalSchema.ps1 @target
+```
+
+### Changing the schema
+
+The schema is edited in a development environment and brought back into source control:
+
+```powershell
+# Create or update the schema through the metadata Web API. Idempotent; -WhatIf lists what would change.
+./samples/EquipmentRental/scripts/New-EquipmentRentalSchema.ps1 @target
+
+# Export the solution and unpack it into solution/src for review
+./samples/EquipmentRental/scripts/Sync-EquipmentRentalSolution.ps1 @target
+
+# Or unpack elsewhere, to compare an environment with source control
+./samples/EquipmentRental/scripts/Sync-EquipmentRentalSolution.ps1 @target -OutputFolder $env:TEMP/er-check
+```
+
+Changes may also be made in the maker portal, inside the `EquipmentRental` solution, and then synced. When the
+schema changes, update `scripts/EquipmentRental.Data.psm1` to match and run `Test-EquipmentRentalSchema.ps1`.
+
+`tests/Invoke-EquipmentRentalSpike.ps1` checks the assumptions that data provisioning relies on, such as upserts
+with deterministic IDs, `overriddencreatedon`, state changes, calculated columns and cascades. It writes only
+temporary rows whose keys contain `SPIKE` and deletes them again.

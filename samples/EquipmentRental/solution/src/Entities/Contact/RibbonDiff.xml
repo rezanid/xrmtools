@@ -1,0 +1,525 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<RibbonDiffXml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <CustomActions />
+  <Templates>
+    <RibbonTemplates Id="Mscrm.Templates"></RibbonTemplates>
+  </Templates>
+  <CommandDefinitions />
+  <RuleDefinitions>
+    <TabDisplayRules />
+    <DisplayRules />
+    <EnableRules />
+  </RuleDefinitions>
+  <LocLabels>
+    <LocLabel Id="Microsoft.PowerPages.Contact.CreateInvitation.Button.ToolTipDescription">
+      <Titles>
+        <Title description="Create an invitation to a portal." languagecode="1033" />
+        <Title description="قم بإنشاء دعوة لمدخل." languagecode="1025" />
+        <Title description="Създаване на покана за портал." languagecode="1026" />
+        <Title description="Crea una invitació a un portal." languagecode="1027" />
+        <Title description="Umožňuje vytvořit pozvánku na portál." languagecode="1029" />
+        <Title description="Opret en invitation til en portal." languagecode="1030" />
+        <Title description="Eine Einladung für ein Portal erstellen." languagecode="1031" />
+        <Title description="Δημιουργήστε μια πρόσκληση σε μια πύλη." languagecode="1032" />
+        <Title description="Cree una invitación para un portal." languagecode="3082" />
+        <Title description="Loo kutse portaali." languagecode="1061" />
+        <Title description="Sortu atari baterako gonbidapena." languagecode="1069" />
+        <Title description="Luo portaalikutsu." languagecode="1035" />
+        <Title description="Créer une invitation à un portail." languagecode="1036" />
+        <Title description="Cree un convite a un portal." languagecode="1110" />
+        <Title description="צור הזמנה לפורטל." languagecode="1037" />
+        <Title description="पोर्टल पर आमंत्रण बनाएँ." languagecode="1081" />
+        <Title description="Izradi pozivnicu na portal." languagecode="1050" />
+        <Title description="Készítsen egy portálra szóló meghívót." languagecode="1038" />
+        <Title description="Buat undangan ke portal." languagecode="1057" />
+        <Title description="Crea un invito a un portale." languagecode="1040" />
+        <Title description="ポータルへの招待状を作成します。" languagecode="1041" />
+        <Title description="Порталға шақыруды жасау." languagecode="1087" />
+        <Title description="포털에 대한 초대장을 만듭니다." languagecode="1042" />
+        <Title description="Kurti kvietimą į portalą." languagecode="1063" />
+        <Title description="Izveidojiet uzaicinājumu portālam." languagecode="1062" />
+        <Title description="Cipta jemputan pada portal." languagecode="1086" />
+        <Title description="Opprett en invitasjon til en portal." languagecode="1044" />
+        <Title description="Een uitnodiging voor een portal maken." languagecode="1043" />
+        <Title description="Utwórz zaproszenie do portalu." languagecode="1045" />
+        <Title description="Cria um convite para um portal." languagecode="1046" />
+        <Title description="Criar um convite para um portal." languagecode="2070" />
+        <Title description="Creați o invitație la un portal." languagecode="1048" />
+        <Title description="Создание приглашения на портал." languagecode="1049" />
+        <Title description="Vytvorte pozvánku na portál." languagecode="1051" />
+        <Title description="Ustvarite povabilo k pridružitvi na portal." languagecode="1060" />
+        <Title description="Креирајте позивницу за портал." languagecode="3098" />
+        <Title description="Креирајте позивницу за портал." languagecode="10266" />
+        <Title description="Kreirajte pozivnicu za portal." languagecode="2074" />
+        <Title description="Kreirajte pozivnicu za portal." languagecode="9242" />
+        <Title description="Skapa en inbjudan till en portal." languagecode="1053" />
+        <Title description="สร้างคำเชิญไปยังพอร์ทัล" languagecode="1054" />
+        <Title description="Bir portal daveti oluşturun." languagecode="1055" />
+        <Title description="Створити запрошення до порталу." languagecode="1058" />
+        <Title description="Tạo lời mời tới một cổng thông tin." languagecode="1066" />
+        <Title description="创建门户访问邀请。" languagecode="2052" />
+        <Title description="建立入口網站邀請。" languagecode="3076" />
+        <Title description="建立入口網站邀請。" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Form.ChangePassword.Button.Alt">
+      <Titles>
+        <Title description="Change Password" languagecode="1033" />
+        <Title description="تغيير كلمة المرور" languagecode="1025" />
+        <Title description="Промяна на парола" languagecode="1026" />
+        <Title description="Canvia la contrasenya" languagecode="1027" />
+        <Title description="Změnit heslo" languagecode="1029" />
+        <Title description="Skift adgangskode" languagecode="1030" />
+        <Title description="Kennwort ändern" languagecode="1031" />
+        <Title description="Αλλαγή κωδικού πρόσβασης" languagecode="1032" />
+        <Title description="Cambiar contraseña" languagecode="3082" />
+        <Title description="Vaheta parool" languagecode="1061" />
+        <Title description="Aldatu pasahitza" languagecode="1069" />
+        <Title description="Vaihda salasana" languagecode="1035" />
+        <Title description="Modifier le mot de passe" languagecode="1036" />
+        <Title description="Modificar contrasinal" languagecode="1110" />
+        <Title description="שנה את הסיסמה" languagecode="1037" />
+        <Title description="पासवर्ड बदलें" languagecode="1081" />
+        <Title description="Promijeni lozinku" languagecode="1050" />
+        <Title description="Jelszó módosítása" languagecode="1038" />
+        <Title description="Ubah Kata Sandi" languagecode="1057" />
+        <Title description="Modifica password" languagecode="1040" />
+        <Title description="パスワードの変更" languagecode="1041" />
+        <Title description="Құпиясөзді өзгерту" languagecode="1087" />
+        <Title description="암호 변경" languagecode="1042" />
+        <Title description="Keisti slaptažodį" languagecode="1063" />
+        <Title description="Nomainīt paroli" languagecode="1062" />
+        <Title description="Ubah Kata Laluan" languagecode="1086" />
+        <Title description="Endre passord" languagecode="1044" />
+        <Title description="Wachtwoord wijzigen" languagecode="1043" />
+        <Title description="Zmień hasło" languagecode="1045" />
+        <Title description="Alterar Senha" languagecode="1046" />
+        <Title description="Alterar Palavra-passe" languagecode="2070" />
+        <Title description="Schimbați parola" languagecode="1048" />
+        <Title description="Изменить пароль" languagecode="1049" />
+        <Title description="Zmeniť heslo" languagecode="1051" />
+        <Title description="Sprememba gesla" languagecode="1060" />
+        <Title description="Промени лозинку" languagecode="3098" />
+        <Title description="Промени лозинку" languagecode="10266" />
+        <Title description="Promeni lozinku" languagecode="2074" />
+        <Title description="Promeni lozinku" languagecode="9242" />
+        <Title description="Ändra lösenord" languagecode="1053" />
+        <Title description="เปลี่ยนรหัสผ่าน" languagecode="1054" />
+        <Title description="Parolayı Değiştir" languagecode="1055" />
+        <Title description="Змінити пароль" languagecode="1058" />
+        <Title description="Đổi mật khẩu" languagecode="1066" />
+        <Title description="更改密码" languagecode="2052" />
+        <Title description="變更密碼" languagecode="3076" />
+        <Title description="變更密碼" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Form.ChangePassword.Button.LabelText">
+      <Titles>
+        <Title description="Change Password" languagecode="1033" />
+        <Title description="تغيير كلمة المرور" languagecode="1025" />
+        <Title description="Промяна на парола" languagecode="1026" />
+        <Title description="Canvia la contrasenya" languagecode="1027" />
+        <Title description="Změnit heslo" languagecode="1029" />
+        <Title description="Skift adgangskode" languagecode="1030" />
+        <Title description="Kennwort ändern" languagecode="1031" />
+        <Title description="Αλλαγή κωδικού πρόσβασης" languagecode="1032" />
+        <Title description="Cambiar contraseña" languagecode="3082" />
+        <Title description="Vaheta parool" languagecode="1061" />
+        <Title description="Aldatu pasahitza" languagecode="1069" />
+        <Title description="Vaihda salasana" languagecode="1035" />
+        <Title description="Modifier le mot de passe" languagecode="1036" />
+        <Title description="Modificar contrasinal" languagecode="1110" />
+        <Title description="שנה את הסיסמה" languagecode="1037" />
+        <Title description="पासवर्ड बदलें" languagecode="1081" />
+        <Title description="Promijeni lozinku" languagecode="1050" />
+        <Title description="Jelszó módosítása" languagecode="1038" />
+        <Title description="Ubah Kata Sandi" languagecode="1057" />
+        <Title description="Modifica password" languagecode="1040" />
+        <Title description="パスワードの変更" languagecode="1041" />
+        <Title description="Құпиясөзді өзгерту" languagecode="1087" />
+        <Title description="암호 변경" languagecode="1042" />
+        <Title description="Keisti slaptažodį" languagecode="1063" />
+        <Title description="Nomainīt paroli" languagecode="1062" />
+        <Title description="Ubah Kata Laluan" languagecode="1086" />
+        <Title description="Endre passord" languagecode="1044" />
+        <Title description="Wachtwoord wijzigen" languagecode="1043" />
+        <Title description="Zmień hasło" languagecode="1045" />
+        <Title description="Alterar Senha" languagecode="1046" />
+        <Title description="Alterar Palavra-passe" languagecode="2070" />
+        <Title description="Schimbați parola" languagecode="1048" />
+        <Title description="Изменить пароль" languagecode="1049" />
+        <Title description="Zmeniť heslo" languagecode="1051" />
+        <Title description="Sprememba gesla" languagecode="1060" />
+        <Title description="Промени лозинку" languagecode="3098" />
+        <Title description="Промени лозинку" languagecode="10266" />
+        <Title description="Promeni lozinku" languagecode="2074" />
+        <Title description="Promeni lozinku" languagecode="9242" />
+        <Title description="Ändra lösenord" languagecode="1053" />
+        <Title description="เปลี่ยนรหัสผ่าน" languagecode="1054" />
+        <Title description="Parolayı Değiştir" languagecode="1055" />
+        <Title description="Змінити пароль" languagecode="1058" />
+        <Title description="Đổi mật khẩu" languagecode="1066" />
+        <Title description="更改密码" languagecode="2052" />
+        <Title description="變更密碼" languagecode="3076" />
+        <Title description="變更密碼" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Form.ChangePassword.Button.ToolTipDescription">
+      <Titles>
+        <Title description="Specify a new password for the contact." languagecode="1033" />
+        <Title description="حدد كلمة مرور جديدة لجهة الاتصال." languagecode="1025" />
+        <Title description="Определя нова парола за контакта." languagecode="1026" />
+        <Title description="Especifiqueu una contrasenya nova per al contacte." languagecode="1027" />
+        <Title description="Umožňuje zadat nové heslo pro daný kontakt." languagecode="1029" />
+        <Title description="Angiv en ny adgangskode for kontakten." languagecode="1030" />
+        <Title description="Ein neues Kennwort für den Kontakt eingeben." languagecode="1031" />
+        <Title description="Καθορίστε έναν νέο κωδικό πρόσβασης για την επαφή." languagecode="1032" />
+        <Title description="Especifique una contraseña nueva para el contacto." languagecode="3082" />
+        <Title description="Määra kontaktile uus parool." languagecode="1061" />
+        <Title description="Zehaztu pasahitz berri bat kontaktuarentzat." languagecode="1069" />
+        <Title description="Määritä yhteyshenkilölle uusi salasana." languagecode="1035" />
+        <Title description="Spécifiez un nouveau mot de passe pour le contact." languagecode="1036" />
+        <Title description="Especifique un contrasinal novo para o contacto." languagecode="1110" />
+        <Title description="ציין סיסמה חדשה עבור איש הקשר." languagecode="1037" />
+        <Title description="संपर्क के लिए नया पासवर्ड निर्दिष्ट करें." languagecode="1081" />
+        <Title description="Navedite novu lozinku kontakta." languagecode="1050" />
+        <Title description="Adja meg a kapcsolattartó új jelszavát." languagecode="1038" />
+        <Title description="Tentukan sandi baru untuk kontak." languagecode="1057" />
+        <Title description="Specifica una nuova password per il contatto." languagecode="1040" />
+        <Title description="取引先担当者の新しいパスワードを指定します。" languagecode="1041" />
+        <Title description="Осы контактінің жаңа құпиясөзін көрсетіңіз." languagecode="1087" />
+        <Title description="연락처의 새 암호를 지정합니다." languagecode="1042" />
+        <Title description="Nurodykite naują kontakto slaptažodį." languagecode="1063" />
+        <Title description="Norādiet jaunu paroli kontaktpersonai." languagecode="1062" />
+        <Title description="Tentukan kata laluan baharu untuk kenalan." languagecode="1086" />
+        <Title description="Angi et nytt passord for kontakten." languagecode="1044" />
+        <Title description="Geef een nieuw wachtwoord op voor de contactpersoon." languagecode="1043" />
+        <Title description="Określ nowe hasło dla kontaktu." languagecode="1045" />
+        <Title description="Especifique uma nova senha para o contato." languagecode="1046" />
+        <Title description="Especificar uma nova palavra-passe para o contacto." languagecode="2070" />
+        <Title description="Specificați o parolă nouă pentru persoana de contact." languagecode="1048" />
+        <Title description="Указать новый пароль для контакта." languagecode="1049" />
+        <Title description="Zadajte nové heslo pre kontakt." languagecode="1051" />
+        <Title description="Določite novo geslo za stik." languagecode="1060" />
+        <Title description="Наведите нову лозинку за контакт." languagecode="3098" />
+        <Title description="Наведите нову лозинку за контакт." languagecode="10266" />
+        <Title description="Navedite novu lozinku za kontakt." languagecode="2074" />
+        <Title description="Navedite novu lozinku za kontakt." languagecode="9242" />
+        <Title description="Ange ett nytt lösenord för kontakten." languagecode="1053" />
+        <Title description="ระบุรหัสผ่านใหม่สำหรับผู้ติดต่อ" languagecode="1054" />
+        <Title description="İlgili kişi için yeni bir parola belirtin." languagecode="1055" />
+        <Title description="Вкажіть новий пароль для контактної особи." languagecode="1058" />
+        <Title description="Chỉ định một mật khẩu mới cho người liên hệ." languagecode="1066" />
+        <Title description="为联系人指定新密码。" languagecode="2052" />
+        <Title description="指定連絡人的新密碼。" languagecode="3076" />
+        <Title description="指定連絡人的新密碼。" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Form.ChangePassword.Button.ToolTipTitle">
+      <Titles>
+        <Title description="Change Password" languagecode="1033" />
+        <Title description="تغيير كلمة المرور" languagecode="1025" />
+        <Title description="Промяна на парола" languagecode="1026" />
+        <Title description="Canvia la contrasenya" languagecode="1027" />
+        <Title description="Změnit heslo" languagecode="1029" />
+        <Title description="Skift adgangskode" languagecode="1030" />
+        <Title description="Kennwort ändern" languagecode="1031" />
+        <Title description="Αλλαγή κωδικού πρόσβασης" languagecode="1032" />
+        <Title description="Cambiar contraseña" languagecode="3082" />
+        <Title description="Vaheta parool" languagecode="1061" />
+        <Title description="Aldatu pasahitza" languagecode="1069" />
+        <Title description="Vaihda salasana" languagecode="1035" />
+        <Title description="Modifier le mot de passe" languagecode="1036" />
+        <Title description="Modificar contrasinal" languagecode="1110" />
+        <Title description="שנה את הסיסמה" languagecode="1037" />
+        <Title description="पासवर्ड बदलें" languagecode="1081" />
+        <Title description="Promijeni lozinku" languagecode="1050" />
+        <Title description="Jelszó módosítása" languagecode="1038" />
+        <Title description="Ubah Kata Sandi" languagecode="1057" />
+        <Title description="Modifica password" languagecode="1040" />
+        <Title description="パスワードの変更" languagecode="1041" />
+        <Title description="Құпиясөзді өзгерту" languagecode="1087" />
+        <Title description="암호 변경" languagecode="1042" />
+        <Title description="Keisti slaptažodį" languagecode="1063" />
+        <Title description="Nomainīt paroli" languagecode="1062" />
+        <Title description="Ubah Kata Laluan" languagecode="1086" />
+        <Title description="Endre passord" languagecode="1044" />
+        <Title description="Wachtwoord wijzigen" languagecode="1043" />
+        <Title description="Zmień hasło" languagecode="1045" />
+        <Title description="Alterar Senha" languagecode="1046" />
+        <Title description="Alterar Palavra-passe" languagecode="2070" />
+        <Title description="Schimbați parola" languagecode="1048" />
+        <Title description="Изменить пароль" languagecode="1049" />
+        <Title description="Zmeniť heslo" languagecode="1051" />
+        <Title description="Sprememba gesla" languagecode="1060" />
+        <Title description="Промени лозинку" languagecode="3098" />
+        <Title description="Промени лозинку" languagecode="10266" />
+        <Title description="Promeni lozinku" languagecode="2074" />
+        <Title description="Promeni lozinku" languagecode="9242" />
+        <Title description="Ändra lösenord" languagecode="1053" />
+        <Title description="เปลี่ยนรหัสผ่าน" languagecode="1054" />
+        <Title description="Parolayı Değiştir" languagecode="1055" />
+        <Title description="Змінити пароль" languagecode="1058" />
+        <Title description="Đổi mật khẩu" languagecode="1066" />
+        <Title description="更改密码" languagecode="2052" />
+        <Title description="變更密碼" languagecode="3076" />
+        <Title description="變更密碼" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Form.CreateInvitation.Button.ToolTipDescription">
+      <Titles>
+        <Title description="Create an invitation to a portal." languagecode="1033" />
+        <Title description="قم بإنشاء دعوة لمدخل." languagecode="1025" />
+        <Title description="Създаване на покана за портал." languagecode="1026" />
+        <Title description="Crea una invitació a un portal." languagecode="1027" />
+        <Title description="Umožňuje vytvořit pozvánku na portál." languagecode="1029" />
+        <Title description="Opret en invitation til en portal." languagecode="1030" />
+        <Title description="Eine Einladung für ein Portal erstellen." languagecode="1031" />
+        <Title description="Δημιουργήστε μια πρόσκληση σε μια πύλη." languagecode="1032" />
+        <Title description="Cree una invitación para un portal." languagecode="3082" />
+        <Title description="Loo kutse portaali." languagecode="1061" />
+        <Title description="Sortu atari baterako gonbidapena." languagecode="1069" />
+        <Title description="Luo portaalikutsu." languagecode="1035" />
+        <Title description="Créer une invitation à un portail." languagecode="1036" />
+        <Title description="Cree un convite a un portal." languagecode="1110" />
+        <Title description="צור הזמנה לפורטל." languagecode="1037" />
+        <Title description="पोर्टल पर आमंत्रण बनाएँ." languagecode="1081" />
+        <Title description="Izradi pozivnicu na portal." languagecode="1050" />
+        <Title description="Készítsen egy portálra szóló meghívót." languagecode="1038" />
+        <Title description="Buat undangan ke portal." languagecode="1057" />
+        <Title description="Crea un invito a un portale." languagecode="1040" />
+        <Title description="ポータルへの招待状を作成します。" languagecode="1041" />
+        <Title description="Порталға шақыруды жасау." languagecode="1087" />
+        <Title description="포털에 대한 초대장을 만듭니다." languagecode="1042" />
+        <Title description="Kurti kvietimą į portalą." languagecode="1063" />
+        <Title description="Izveidojiet uzaicinājumu portālam." languagecode="1062" />
+        <Title description="Cipta jemputan pada portal." languagecode="1086" />
+        <Title description="Opprett en invitasjon til en portal." languagecode="1044" />
+        <Title description="Een uitnodiging voor een portal maken." languagecode="1043" />
+        <Title description="Utwórz zaproszenie do portalu." languagecode="1045" />
+        <Title description="Cria um convite para um portal." languagecode="1046" />
+        <Title description="Criar um convite para um portal." languagecode="2070" />
+        <Title description="Creați o invitație la un portal." languagecode="1048" />
+        <Title description="Создание приглашения на портал." languagecode="1049" />
+        <Title description="Vytvorte pozvánku na portál." languagecode="1051" />
+        <Title description="Ustvarite povabilo k pridružitvi na portal." languagecode="1060" />
+        <Title description="Креирајте позивницу за портал." languagecode="3098" />
+        <Title description="Креирајте позивницу за портал." languagecode="10266" />
+        <Title description="Kreirajte pozivnicu za portal." languagecode="2074" />
+        <Title description="Kreirajte pozivnicu za portal." languagecode="9242" />
+        <Title description="Skapa en inbjudan till en portal." languagecode="1053" />
+        <Title description="สร้างคำเชิญไปยังพอร์ทัล" languagecode="1054" />
+        <Title description="Bir portal daveti oluşturun." languagecode="1055" />
+        <Title description="Створити запрошення до порталу." languagecode="1058" />
+        <Title description="Tạo lời mời tới một cổng thông tin." languagecode="1066" />
+        <Title description="创建门户访问邀请。" languagecode="2052" />
+        <Title description="建立入口網站邀請。" languagecode="3076" />
+        <Title description="建立入口網站邀請。" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Homepage.ChangePassword.Button.Alt">
+      <Titles>
+        <Title description="Change Password" languagecode="1033" />
+        <Title description="تغيير كلمة المرور" languagecode="1025" />
+        <Title description="Промяна на парола" languagecode="1026" />
+        <Title description="Canvia la contrasenya" languagecode="1027" />
+        <Title description="Změnit heslo" languagecode="1029" />
+        <Title description="Skift adgangskode" languagecode="1030" />
+        <Title description="Kennwort ändern" languagecode="1031" />
+        <Title description="Αλλαγή κωδικού πρόσβασης" languagecode="1032" />
+        <Title description="Cambiar contraseña" languagecode="3082" />
+        <Title description="Vaheta parool" languagecode="1061" />
+        <Title description="Aldatu pasahitza" languagecode="1069" />
+        <Title description="Vaihda salasana" languagecode="1035" />
+        <Title description="Modifier le mot de passe" languagecode="1036" />
+        <Title description="Modificar contrasinal" languagecode="1110" />
+        <Title description="שנה את הסיסמה" languagecode="1037" />
+        <Title description="पासवर्ड बदलें" languagecode="1081" />
+        <Title description="Promijeni lozinku" languagecode="1050" />
+        <Title description="Jelszó módosítása" languagecode="1038" />
+        <Title description="Ubah Kata Sandi" languagecode="1057" />
+        <Title description="Modifica password" languagecode="1040" />
+        <Title description="パスワードの変更" languagecode="1041" />
+        <Title description="Құпиясөзді өзгерту" languagecode="1087" />
+        <Title description="암호 변경" languagecode="1042" />
+        <Title description="Keisti slaptažodį" languagecode="1063" />
+        <Title description="Nomainīt paroli" languagecode="1062" />
+        <Title description="Ubah Kata Laluan" languagecode="1086" />
+        <Title description="Endre passord" languagecode="1044" />
+        <Title description="Wachtwoord wijzigen" languagecode="1043" />
+        <Title description="Zmień hasło" languagecode="1045" />
+        <Title description="Alterar Senha" languagecode="1046" />
+        <Title description="Alterar Palavra-passe" languagecode="2070" />
+        <Title description="Schimbați parola" languagecode="1048" />
+        <Title description="Изменить пароль" languagecode="1049" />
+        <Title description="Zmeniť heslo" languagecode="1051" />
+        <Title description="Sprememba gesla" languagecode="1060" />
+        <Title description="Промени лозинку" languagecode="3098" />
+        <Title description="Промени лозинку" languagecode="10266" />
+        <Title description="Promeni lozinku" languagecode="2074" />
+        <Title description="Promeni lozinku" languagecode="9242" />
+        <Title description="Ändra lösenord" languagecode="1053" />
+        <Title description="เปลี่ยนรหัสผ่าน" languagecode="1054" />
+        <Title description="Parolayı Değiştir" languagecode="1055" />
+        <Title description="Змінити пароль" languagecode="1058" />
+        <Title description="Đổi mật khẩu" languagecode="1066" />
+        <Title description="更改密码" languagecode="2052" />
+        <Title description="變更密碼" languagecode="3076" />
+        <Title description="變更密碼" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Homepage.ChangePassword.Button.LabelText">
+      <Titles>
+        <Title description="Change Password" languagecode="1033" />
+        <Title description="تغيير كلمة المرور" languagecode="1025" />
+        <Title description="Промяна на парола" languagecode="1026" />
+        <Title description="Canvia la contrasenya" languagecode="1027" />
+        <Title description="Změnit heslo" languagecode="1029" />
+        <Title description="Skift adgangskode" languagecode="1030" />
+        <Title description="Kennwort ändern" languagecode="1031" />
+        <Title description="Αλλαγή κωδικού πρόσβασης" languagecode="1032" />
+        <Title description="Cambiar contraseña" languagecode="3082" />
+        <Title description="Vaheta parool" languagecode="1061" />
+        <Title description="Aldatu pasahitza" languagecode="1069" />
+        <Title description="Vaihda salasana" languagecode="1035" />
+        <Title description="Modifier le mot de passe" languagecode="1036" />
+        <Title description="Modificar contrasinal" languagecode="1110" />
+        <Title description="שנה את הסיסמה" languagecode="1037" />
+        <Title description="पासवर्ड बदलें" languagecode="1081" />
+        <Title description="Promijeni lozinku" languagecode="1050" />
+        <Title description="Jelszó módosítása" languagecode="1038" />
+        <Title description="Ubah Kata Sandi" languagecode="1057" />
+        <Title description="Modifica password" languagecode="1040" />
+        <Title description="パスワードの変更" languagecode="1041" />
+        <Title description="Құпиясөзді өзгерту" languagecode="1087" />
+        <Title description="암호 변경" languagecode="1042" />
+        <Title description="Keisti slaptažodį" languagecode="1063" />
+        <Title description="Nomainīt paroli" languagecode="1062" />
+        <Title description="Ubah Kata Laluan" languagecode="1086" />
+        <Title description="Endre passord" languagecode="1044" />
+        <Title description="Wachtwoord wijzigen" languagecode="1043" />
+        <Title description="Zmień hasło" languagecode="1045" />
+        <Title description="Alterar Senha" languagecode="1046" />
+        <Title description="Alterar Palavra-passe" languagecode="2070" />
+        <Title description="Schimbați parola" languagecode="1048" />
+        <Title description="Изменить пароль" languagecode="1049" />
+        <Title description="Zmeniť heslo" languagecode="1051" />
+        <Title description="Sprememba gesla" languagecode="1060" />
+        <Title description="Промени лозинку" languagecode="3098" />
+        <Title description="Промени лозинку" languagecode="10266" />
+        <Title description="Promeni lozinku" languagecode="2074" />
+        <Title description="Promeni lozinku" languagecode="9242" />
+        <Title description="Ändra lösenord" languagecode="1053" />
+        <Title description="เปลี่ยนรหัสผ่าน" languagecode="1054" />
+        <Title description="Parolayı Değiştir" languagecode="1055" />
+        <Title description="Змінити пароль" languagecode="1058" />
+        <Title description="Đổi mật khẩu" languagecode="1066" />
+        <Title description="更改密码" languagecode="2052" />
+        <Title description="變更密碼" languagecode="3076" />
+        <Title description="變更密碼" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Homepage.ChangePassword.Button.ToolTipDescription">
+      <Titles>
+        <Title description="Specify a new password for the contact." languagecode="1033" />
+        <Title description="حدد كلمة مرور جديدة لجهة الاتصال." languagecode="1025" />
+        <Title description="Определя нова парола за контакта." languagecode="1026" />
+        <Title description="Especifiqueu una contrasenya nova per al contacte." languagecode="1027" />
+        <Title description="Umožňuje zadat nové heslo pro daný kontakt." languagecode="1029" />
+        <Title description="Angiv en ny adgangskode for kontakten." languagecode="1030" />
+        <Title description="Ein neues Kennwort für den Kontakt eingeben." languagecode="1031" />
+        <Title description="Καθορίστε έναν νέο κωδικό πρόσβασης για την επαφή." languagecode="1032" />
+        <Title description="Especifique una contraseña nueva para el contacto." languagecode="3082" />
+        <Title description="Määra kontaktile uus parool." languagecode="1061" />
+        <Title description="Zehaztu pasahitz berri bat kontaktuarentzat." languagecode="1069" />
+        <Title description="Määritä yhteyshenkilölle uusi salasana." languagecode="1035" />
+        <Title description="Spécifiez un nouveau mot de passe pour le contact." languagecode="1036" />
+        <Title description="Especifique un contrasinal novo para o contacto." languagecode="1110" />
+        <Title description="ציין סיסמה חדשה עבור איש הקשר." languagecode="1037" />
+        <Title description="संपर्क के लिए नया पासवर्ड निर्दिष्ट करें." languagecode="1081" />
+        <Title description="Navedite novu lozinku kontakta." languagecode="1050" />
+        <Title description="Adja meg a kapcsolattartó új jelszavát." languagecode="1038" />
+        <Title description="Tentukan sandi baru untuk kontak." languagecode="1057" />
+        <Title description="Specifica una nuova password per il contatto." languagecode="1040" />
+        <Title description="取引先担当者の新しいパスワードを指定します。" languagecode="1041" />
+        <Title description="Осы контактінің жаңа құпиясөзін көрсетіңіз." languagecode="1087" />
+        <Title description="연락처의 새 암호를 지정합니다." languagecode="1042" />
+        <Title description="Nurodykite naują kontakto slaptažodį." languagecode="1063" />
+        <Title description="Norādiet jaunu paroli kontaktpersonai." languagecode="1062" />
+        <Title description="Tentukan kata laluan baharu untuk kenalan." languagecode="1086" />
+        <Title description="Angi et nytt passord for kontakten." languagecode="1044" />
+        <Title description="Geef een nieuw wachtwoord op voor de contactpersoon." languagecode="1043" />
+        <Title description="Określ nowe hasło dla kontaktu." languagecode="1045" />
+        <Title description="Especifique uma nova senha para o contato." languagecode="1046" />
+        <Title description="Especificar uma nova palavra-passe para o contacto." languagecode="2070" />
+        <Title description="Specificați o parolă nouă pentru persoana de contact." languagecode="1048" />
+        <Title description="Указать новый пароль для контакта." languagecode="1049" />
+        <Title description="Zadajte nové heslo pre kontakt." languagecode="1051" />
+        <Title description="Določite novo geslo za stik." languagecode="1060" />
+        <Title description="Наведите нову лозинку за контакт." languagecode="3098" />
+        <Title description="Наведите нову лозинку за контакт." languagecode="10266" />
+        <Title description="Navedite novu lozinku za kontakt." languagecode="2074" />
+        <Title description="Navedite novu lozinku za kontakt." languagecode="9242" />
+        <Title description="Ange ett nytt lösenord för kontakten." languagecode="1053" />
+        <Title description="ระบุรหัสผ่านใหม่สำหรับผู้ติดต่อ" languagecode="1054" />
+        <Title description="İlgili kişi için yeni bir parola belirtin." languagecode="1055" />
+        <Title description="Вкажіть новий пароль для контактної особи." languagecode="1058" />
+        <Title description="Chỉ định một mật khẩu mới cho người liên hệ." languagecode="1066" />
+        <Title description="为联系人指定新密码。" languagecode="2052" />
+        <Title description="指定連絡人的新密碼。" languagecode="3076" />
+        <Title description="指定連絡人的新密碼。" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+    <LocLabel Id="Microsoft.PowerPages.Contact.Homepage.ChangePassword.Button.ToolTipTitle">
+      <Titles>
+        <Title description="Change Password" languagecode="1033" />
+        <Title description="تغيير كلمة المرور" languagecode="1025" />
+        <Title description="Промяна на парола" languagecode="1026" />
+        <Title description="Canvia la contrasenya" languagecode="1027" />
+        <Title description="Změnit heslo" languagecode="1029" />
+        <Title description="Skift adgangskode" languagecode="1030" />
+        <Title description="Kennwort ändern" languagecode="1031" />
+        <Title description="Αλλαγή κωδικού πρόσβασης" languagecode="1032" />
+        <Title description="Cambiar contraseña" languagecode="3082" />
+        <Title description="Vaheta parool" languagecode="1061" />
+        <Title description="Aldatu pasahitza" languagecode="1069" />
+        <Title description="Vaihda salasana" languagecode="1035" />
+        <Title description="Modifier le mot de passe" languagecode="1036" />
+        <Title description="Modificar contrasinal" languagecode="1110" />
+        <Title description="שנה את הסיסמה" languagecode="1037" />
+        <Title description="पासवर्ड बदलें" languagecode="1081" />
+        <Title description="Promijeni lozinku" languagecode="1050" />
+        <Title description="Jelszó módosítása" languagecode="1038" />
+        <Title description="Ubah Kata Sandi" languagecode="1057" />
+        <Title description="Modifica password" languagecode="1040" />
+        <Title description="パスワードの変更" languagecode="1041" />
+        <Title description="Құпиясөзді өзгерту" languagecode="1087" />
+        <Title description="암호 변경" languagecode="1042" />
+        <Title description="Keisti slaptažodį" languagecode="1063" />
+        <Title description="Nomainīt paroli" languagecode="1062" />
+        <Title description="Ubah Kata Laluan" languagecode="1086" />
+        <Title description="Endre passord" languagecode="1044" />
+        <Title description="Wachtwoord wijzigen" languagecode="1043" />
+        <Title description="Zmień hasło" languagecode="1045" />
+        <Title description="Alterar Senha" languagecode="1046" />
+        <Title description="Alterar Palavra-passe" languagecode="2070" />
+        <Title description="Schimbați parola" languagecode="1048" />
+        <Title description="Изменить пароль" languagecode="1049" />
+        <Title description="Zmeniť heslo" languagecode="1051" />
+        <Title description="Sprememba gesla" languagecode="1060" />
+        <Title description="Промени лозинку" languagecode="3098" />
+        <Title description="Промени лозинку" languagecode="10266" />
+        <Title description="Promeni lozinku" languagecode="2074" />
+        <Title description="Promeni lozinku" languagecode="9242" />
+        <Title description="Ändra lösenord" languagecode="1053" />
+        <Title description="เปลี่ยนรหัสผ่าน" languagecode="1054" />
+        <Title description="Parolayı Değiştir" languagecode="1055" />
+        <Title description="Змінити пароль" languagecode="1058" />
+        <Title description="Đổi mật khẩu" languagecode="1066" />
+        <Title description="更改密码" languagecode="2052" />
+        <Title description="變更密碼" languagecode="3076" />
+        <Title description="變更密碼" languagecode="1028" />
+      </Titles>
+    </LocLabel>
+  </LocLabels>
+</RibbonDiffXml>

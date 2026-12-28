@@ -1,0 +1,40 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<optionset Name="xrmt_conditiongrade" localizedName="Condition Grade" description="Physical condition of an equipment item, shared by equipment and rental return inspections." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <OptionSetType>picklist</OptionSetType>
+  <IsGlobal>1</IsGlobal>
+  <IntroducedVersion>1.0.0.0</IntroducedVersion>
+  <IsCustomizable>1</IsCustomizable>
+  <displaynames>
+    <displayname description="Condition Grade" languagecode="1033" />
+  </displaynames>
+  <Descriptions>
+    <Description description="Physical condition of an equipment item, shared by equipment and rental return inspections." languagecode="1033" />
+  </Descriptions>
+  <options>
+    <option value="128810000" ExternalValue="" IsHidden="0">
+      <labels>
+        <label description="New" languagecode="1033" />
+      </labels>
+    </option>
+    <option value="128810001" ExternalValue="" IsHidden="0">
+      <labels>
+        <label description="Excellent" languagecode="1033" />
+      </labels>
+    </option>
+    <option value="128810002" ExternalValue="" IsHidden="0">
+      <labels>
+        <label description="Good" languagecode="1033" />
+      </labels>
+    </option>
+    <option value="128810003" ExternalValue="" IsHidden="0">
+      <labels>
+        <label description="Fair" languagecode="1033" />
+      </labels>
+    </option>
+    <option value="128810009" ExternalValue="" IsHidden="0">
+      <labels>
+        <label description="Damaged" languagecode="1033" />
+      </labels>
+    </option>
+  </options>
+</optionset>

@@ -1,6 +1,6 @@
 # Phase 2B.2C — Equipment Rental reference application and deterministic fixtures (design)
 
-Status: **approved with adjustments; milestone 1 (offline data generation) implemented.** No production code, Dataverse data, schema or solutions were changed.
+Status: **approved with adjustments; milestone 1 (offline data generation) and milestone 3 (schema and solution lifecycle) implemented.** No production code was changed. Milestone 3 created the `EquipmentRental` solution in the sandbox; no dataset has been provisioned.
 
 Adjustments made at approval:
 
@@ -12,7 +12,7 @@ Adjustments made at approval:
 - Dataset transitions, including from a larger dataset to a smaller one, are defined; see [Dataset transitions](#dataset-transitions).
 - A Power Fx formula column joins the [future coverage roadmap](#future-coverage-roadmap).
 
-Milestone 1 results are in [Milestone 1: offline generation](#milestone-1-offline-generation).
+Milestone 1 results are in [Milestone 1: offline generation](#milestone-1-offline-generation). Milestone 3 results are in [Milestone 3: schema and solution lifecycle](#milestone-3-schema-and-solution-lifecycle).
 
 ## Summary
 
@@ -24,7 +24,7 @@ This document proposes a small, self-contained **Equipment Rental** Dataverse ap
 
 Its parts:
 
-- **Schema.** Two standard tables (account and contact) and six custom tables, with column types, relationship kinds, keys, choices and calculated values chosen to exercise Xrm Tools. It ships as source-controlled unpacked solution XML, built with `dotnet build` and deployed with PAC CLI.
+- **Schema.** Two standard tables (account and contact) and six custom tables, with column types, relationship kinds, keys, choices and calculated values chosen to exercise Xrm Tools. It ships as source-controlled unpacked solution XML, built offline with `dotnet build` and deployed through the Web API by a script that verifies the target first.
 - **Data.** Datasets are produced by a deterministic, streaming PowerShell generator, plus hand-curated core records that carry the edge cases. Each dataset has a committed manifest: counts, aggregates and checksums.
 - **Provisioning.** PowerShell scripts stream the generated rows through PSDataverse as idempotent upserts in dependency order, with deterministic IDs. Batching, parallelism and retry belong to PSDataverse. Re-running the scripts is the recovery mechanism.
 - **Testing.** The existing read-only live suite gains opt-in fixture tests that verify an environment *stamp* and assert against the committed manifests. Provisioning never runs inside a test process.
@@ -387,40 +387,43 @@ samples/EquipmentRental/
   scripts/
     EquipmentRental.Data.psm1       Generator, transition planner, ownership classifier (milestone 1)
     New-EquipmentRentalData.ps1     Generate, -Check against or -UpdateManifest the committed manifests (milestone 1)
-    EquipmentRental.Target.psm1     Target verification and PSDataverse connection (later)
-    Deploy-EquipmentRentalSolution.ps1  Build + pac solution import (verified target) (later)
-    Sync-EquipmentRentalSolution.ps1    pac solution export/unpack back into solution/src (later)
+    EquipmentRental.Target.psm1     Fail-closed target verification, PSDataverse connection, Web API helper (milestone 3)
+    New-EquipmentRentalSchema.ps1   Idempotent schema bootstrap through the metadata Web API (milestone 3)
+    Deploy-EquipmentRentalSolution.ps1  Build + ImportSolutionAsync + scoped publish + key wait (milestone 3)
+    Sync-EquipmentRentalSolution.ps1    ExportSolution + pac solution unpack into solution/src (milestone 3)
     Publish-EquipmentRentalData.ps1     Guard → upsert → remove → verify → stamp (PSDataverse) (later)
     Test-EquipmentRentalData.ps1        Read-only verification against a manifest (later)
     Remove-EquipmentRentalData.ps1      Fixture-scoped cleanup (later)
   tests/
     EquipmentRental.Data.Tests.ps1      Pester: determinism, integrity, calculations, transitions, ownership
     Measure-EquipmentRentalData.ps1     Time, throughput, peak memory and allocations per dataset
-  solution/                         (later)
+    Test-EquipmentRentalSchema.ps1      Read-only: live metadata against the generator and the design (milestone 3)
+    Invoke-EquipmentRentalSpike.ps1     Provisioning assumptions with temporary SPIKE rows, cleaned up (milestone 3)
+  solution/
     EquipmentRental.cdsproj         Microsoft.PowerApps.MSBuild.Solution; dotnet build → unmanaged + managed zip
-    src/                            Unpacked solution (pac solution clone/unpack), canonical source
-  EquipmentRental.slnx, global.json, Directory.Build.props   (later, with solution/) Independent build boundary
+    src/                            Unpacked solution (pac solution unpack --packagetype Both), canonical source
 ```
 
-- Generated NDJSON (`artifacts/data/<dataset>/`), packed solution zips and the local target file stay out of Git.
-- Only `data/core`, `datasets.json`, the manifests and the scripts are committed.
-- Data generation has no .NET project. The solution project arrives with the schema milestone and remains independent of `src/XrmTools.slnx`.
+- Generated NDJSON (`artifacts/data/<dataset>/`), exported and packed solution zips (`artifacts/solution`, `solution/bin`, `solution/obj`) stay out of Git. There is no local target file: scripts take the target from parameters or from user-scope variables.
+- Only `data/core`, `datasets.json`, the manifests, the scripts and `solution/` sources are committed.
+- Data generation has no .NET project. `solution/EquipmentRental.cdsproj` is the only project; it builds on its own (`dotnet build samples/EquipmentRental/solution/EquipmentRental.cdsproj`) and is independent of `src/XrmTools.slnx`. A separate `.slnx`, `global.json` or `Directory.Build.props` turned out to be unnecessary for a single project.
 - Future phases add `plugins/`, `customapis/` and `webresources/` beside `solution/` and register them into the same solution. That later work is how the sample becomes the code generation and registration fixture.
 
-## Solution lifecycle (PAC CLI)
+## Solution lifecycle
 
-- **Authoring.** Build the schema once in the sandbox through the maker portal, in a new unmanaged solution (see D1). Then run `pac solution clone`, which creates the cdsproj and unpacks the solution, into `samples/EquipmentRental/solution`.
-  - Iterate with `Sync-EquipmentRentalSolution.ps1`: `pac solution export` followed by `pac solution unpack --packagetype Unmanaged`.
-  - The unpacked XML is the reviewed source of truth.
-- **Build.** `dotnet build samples/EquipmentRental/EquipmentRental.slnx -c Release` produces the solution zip(s) offline, with no credentials.
+As designed, PAC CLI did everything. As implemented, **PAC runs offline only** (`unpack`, and the build through the cdsproj), and every environment operation goes through the Web API on the verified PSDataverse connection. PAC 2.14.1 accepts a client secret only as a command-line argument, which would be visible in the process list, and it persists auth profiles. That closes the former open item.
+
+- **Authoring.** `New-EquipmentRentalSchema.ps1` creates the schema through the metadata Web API in the unmanaged `EquipmentRental` solution, instead of maker-portal authoring followed by `pac solution clone`. The script is idempotent: every component is checked before it is created, so a re-run is both the update and the recovery path. It supports `-WhatIf`.
+- **Sync.** `Sync-EquipmentRentalSolution.ps1` exports unmanaged and managed packages (`ExportSolution`) and runs `pac solution unpack --packagetype Both` into `solution/src`. With `-OutputFolder` it unpacks elsewhere, so the environment can be diffed against source control. The unpacked XML is the reviewed source of truth.
+- **Build.** `dotnet build samples/EquipmentRental/solution/EquipmentRental.cdsproj -c Release` produces `EquipmentRental.zip` and `EquipmentRental_managed.zip` offline, with no credentials.
 - **Deploy.** `Deploy-EquipmentRentalSolution.ps1` runs these steps in order:
-  1. Verifies the target (below).
-  2. Runs `pac solution import --path <zip> --async --publish-changes`.
-  3. Waits until alternate key indexes are **Active**; key creation is an asynchronous index job.
-  4. Re-checks the solution version.
-  - A second import of the same version is a no-op.
-- **PAC authentication.** PAC keeps its own auth profiles. The deploy script creates a **temporary, uniquely named** PAC profile from the `XRMTOOLS_TEST_*` variables, then deletes it in `finally`. It never selects or alters the developer's existing PAC profiles.
-  - Open item: confirm PAC 2.14.1 can take the secret from an environment variable rather than the command line, where it would be visible in the process list. If not, use certificate authentication for PAC.
+  1. Builds the cdsproj.
+  2. Verifies the target and the publisher.
+  3. Refuses an unmanaged package over a managed solution, and the reverse.
+  4. Imports through `ImportSolutionAsync`, waits for the system job, and fails on any `result="failure"` in the import job.
+  5. Publishes only the solution's own tables and choices with `PublishXml`; never `PublishAllXml`, which would publish other makers' pending changes.
+  6. Waits until the alternate key indexes of the solution's own tables are **Active**.
+  - Reimporting the same version is safe.
 
 ## Provisioning design (PSDataverse)
 
@@ -581,7 +584,7 @@ No new test infrastructure; extend `src/XrmTools.Cli/LiveTests`:
 | --- | --- | --- | --- |
 | 1. Approval | Decisions below resolved | None | **Done** |
 | 2. Generator and core data (offline) | `scripts/EquipmentRental.Data.psm1`, `New-EquipmentRentalData.ps1`, `data/core`, `datasets.json`, manifests, Pester tests, measurement script | None | **Done.** See [Milestone 1](#milestone-1-offline-generation) |
-| 3. Schema and spike | Solution in sandbox, cloned to `solution/src`; cdsproj builds offline; deploy script with target verification. **Spike:** create and update state, `overriddencreatedon`, UpsertMultiple with client IDs on account/contact/custom tables, N:N duplicate behavior, PAC secret handling | Solution import; spike rows in throwaway records, deleted afterwards | Import idempotent; key indexes active; spike findings documented; choice values in `EquipmentRental.Data.psm1` confirmed against the real schema |
+| 3. Schema and spike | Solution in sandbox, cloned to `solution/src`; cdsproj builds offline; deploy script with target verification. **Spike:** create and update state, `overriddencreatedon`, UpsertMultiple with client IDs on account/contact/custom tables, N:N duplicate behavior, PAC secret handling | Solution import; spike rows in throwaway records, deleted afterwards | Import idempotent; key indexes active; spike findings documented; choice values in `EquipmentRental.Data.psm1` confirmed against the real schema. **Done.** See [Milestone 3](#milestone-3-schema-and-solution-lifecycle) |
 | 4. Provisioning (Minimal, Demo) | `Publish-`/`Test-`/`Remove-EquipmentRentalData.ps1`: guard, ownership and foreign-reference checks, upsert, transitions, verify, stamp, on PSDataverse's streaming bulk operations | Minimal and Demo data | Re-run is a no-op; interrupted run converges on re-run; Demo ↔ Minimal transitions verified; Foreign rows untouched; secrets never logged. **Requires** the upstream PSDataverse streaming and retry release (minimum version decided then) |
 | 5. Live fixture tests | `EquipmentRentalFixture`, fixture tests, verifier `-LiveFixture` | None (read-only) | Fail-closed on stamp mismatch; deterministic results; timings recorded |
 | 6. Scale | Standard provisioning and measurement; capacity report; Large only after D5 | Standard (and possibly Large) | Throughput, peak memory, 429 behavior and storage documented; paging and aggregate-limit tests pass |
@@ -648,11 +651,122 @@ Large is verified by the measurement script against its committed manifest. It i
 
 ### Limitations and open items
 
-- Custom choice and status reason values (128,810,000 and up) are proposals until the schema exists. Step 3 must confirm them and, if they differ, regenerate the manifests.
+- Custom choice and status reason values (128,810,000 and up) were proposals; milestone 3 confirmed them against the real schema, and the manifests did not change.
 - The generator requires PowerShell 7.5 or later (`ConvertFrom-Json -DateKind String`).
 - Ownership classification and transition planning are implemented and tested offline only. The foreign-reference check before deletion is designed but needs Dataverse queries, so it arrives with provisioning.
 - Pester 5 must be installed separately; Windows ships only Pester 3.4.
 - The generator is not integrated into `tools/Verify-XrmTools.ps1`. Adding the Pester run there is cheap (31 s) and could follow once the sample is reviewed.
+
+## Milestone 3: schema and solution lifecycle
+
+Implemented against the sandbox `sand-us-01` (`https://sand-us-dyn-01.crm.dynamics.com/`, organization `7a436fda-394e-f111-b31d-000d3a5cc332`), using the application user from the `XRMTOOLS_TEST_*` variables. No dataset was provisioned and no production code changed.
+
+### Safeguards
+
+- **Fail-closed target identity.** `EquipmentRental.Target.psm1` opens a uniquely named PSDataverse connection with `-NoDefault`, so nothing can fall back to a developer's default connection. It then checks two things before any other request: the `WhoAmI` organization ID, and `RetrieveCurrentOrganization` (organization ID and web application host). Both a wrong organization ID and a wrong URL were tried and stop the scripts.
+- **Publisher check.** The `XrmTools` publisher must have prefix `xrmt` and choice value prefix 12881.
+- **Solution scope.** Every component is created with the `MSCRM.SolutionUniqueName` header, so it lands in the `EquipmentRental` solution.
+- **No global publishing.** Publishing is always a `PublishXml` limited to the sample's own tables and choice.
+- **Confirmation.** Writing scripts support `-WhatIf` and require confirmation (`ConfirmImpact = High`).
+- **No secrets exposed.** Secrets are never printed, persisted or passed on a command line. Error messages carry Dataverse's message only, never request headers or bodies.
+- **Environment configuration stays outside Git.** The URL and organization ID come from parameters or the user-scope variables `XRMTOOLS_TEST_URL` and `XRMTOOLS_TEST_ORGANIZATION_ID` (D7).
+
+### What was created in the sandbox
+
+Everything is in the unmanaged solution `EquipmentRental` 1.0.0.0, publisher `XrmTools`:
+
+- **Global choice `xrmt_conditiongrade`.**
+- **Six custom tables**, with their default forms and views:
+  - `xrmt_equipmentcategory`, `xrmt_location` and `xrmt_tag` are organization-owned.
+  - `xrmt_equipment`, `xrmt_rental` and `xrmt_rentalline` are user-owned.
+- **Columns** as in [Columns](#columns), plus `account.xrmt_customertier` and `account.xrmt_region`.
+- **1:N relationships**, with the cascades in [Relationships and cascades](#relationships-and-cascades):
+  - Eight ordinary 1:N relationships, including the hierarchical self-relationship on categories.
+  - The `xrmt_customerid` customer lookup, backed by two relationships.
+- **The N:N relationship `xrmt_equipment_tag`.**
+- **Calculated columns** `xrmt_rentalline.xrmt_days` and `xrmt_linetotal`.
+- **Status reasons:**
+  - Equipment: Available, On rent, In maintenance, Retired.
+  - Rental: Draft, Reserved, On rent, Returned, Cancelled.
+- **Six alternate keys**, all **Active**. The rental line key is composite: rental plus line number.
+- **Account and contact** are in the solution as **shell-only root components** (behavior 2), so the solution carries only the sample's account columns and relationships, not the standard tables' metadata.
+
+Changes to other components in the sandbox:
+
+- `XrmToolsIntegration` still has no components.
+- No business data was created, apart from the temporary spike rows. All spike rows were deleted, and the custom tables contain 0 rows.
+
+### Reconciliation with the generator
+
+`tests/Test-EquipmentRentalSchema.ps1` reads the generator's own table, choice and status definitions from `EquipmentRental.Data.psm1`, so the generator stays the single source of truth. It compares them with live metadata.
+
+- **Generator checks.** For each of the 94 columns the generator writes, it checks existence, type, that the column is writable and not calculated, maximum length, decimal precision, lookup targets, and choice values with labels. It also checks status reasons with their states, entity set names, and the N:N intersect.
+- **Design checks.** Ownership, date behavior and format, calculated columns, relationship cascades, the hierarchical flag, required levels of custom columns, alternate-key attributes and index status.
+
+Result: **340 checks, 0 differences**, 91 GET requests, about 19 s.
+
+All proposed choice and status values were used exactly. The **manifests did not change**, and the Pester suite still passes.
+
+The verifier found one real defect after the schema was first created. **`CreateEntity` ignores `MaxLength` and `RequiredLevel` of the primary-name column**: all six primary columns were created with 850 characters and as optional. The schema script now corrects them with an attribute update (`PUT` with `MSCRM.MergeLabels`) when they differ. Their lengths are 100, 100, 50, 200, 20 and 100, and they are required. Shortening the columns was accepted while alternate keys on two of them were Active, and the keys stayed Active.
+
+### Spike results
+
+`tests/Invoke-EquipmentRentalSpike.ps1` wrote only rows whose natural keys contain `SPIKE`, with fixture IDs `UUIDv5("<table>:<key>")`. It deleted them in a `finally` block and verified that none remained. All 37 checks passed in about 49 s.
+
+| Assumption | Result | Consequence for provisioning |
+| --- | --- | --- |
+| Upsert by deterministic ID (PATCH) creates; an identical second upsert succeeds | Yes (204 both times) | Re-run is a no-op, as designed |
+| `overriddencreatedon` on an upsert that creates | Honored. On a later update it is ignored and `createdon` is unchanged | Created dates are deterministic on first provisioning |
+| UpsertMultiple with client IDs: custom table, account, contact with parent account | Works; `overriddencreatedon` honored; second run takes the update path | Bulk upsert is usable for every table, standard ones included |
+| **Inactive `statecode` in the create payload** | **Rejected** (`0x80048408`, "not a valid status code for state code Active") | **Inactive rows need two steps on first creation: create active, then update the state.** Re-upserting an existing inactive row with the same state succeeds, so re-runs stay single-step. Not yet tested: whether UpsertMultiple behaves the same. |
+| Active custom status reason (On rent) on create | Works | — |
+| Customer lookup bound to a contact | Works through `xrmt_CustomerId_contact@odata.bind`. Lookup navigation properties use the lookup schema name (`xrmt_CategoryId`, `xrmt_CustomerId_account`) | The publish script maps NDJSON lookups to these names |
+| Calculated `xrmt_days`, `xrmt_linetotal` | Correct across the European and US DST changes and late-UTC-evening pickups. `DIFFINDAYS` on UserLocal columns counts **UTC calendar days** for the application user | Matches the generator, which uses UTC dates and keeps times in the 10:00–12:00 UTC window, the same calendar day in every offset |
+| Decimal(6) negative value | Exact round trip (`-33.8688200000`) | — |
+| Multi-select choice, date-only leap day, time-zone-independent value | Exact round trips | — |
+| Composite alternate key containing a lookup | Addressable only as `xrmt_rentallines(_xrmt_rentalid_value=<id>,xrmt_linenumber=1)`; the lookup's logical name is rejected | Use the `_value` form in key-based requests |
+| Alternate key with an apostrophe | Works with the quote doubled | — |
+| Case-only duplicate of an alternate key | Rejected (`0x80060892`, duplicate key) | Collisions surface as errors, as the ownership design assumes |
+| Associating an existing N:N pair again | No error, still one pair | N:N provisioning is idempotent without a pre-check |
+| Restrict delete (equipment with lines, pickup location) | Rejected (`0x80040227`) | Cleanup must delete children first, as designed |
+| Parental delete of a rental | Lines are deleted with it | Rental deletion removes its lines in one request |
+| Hierarchy query `Under` | Returns the child category | — |
+
+### Solution build and reimport
+
+| Step | Result | Time |
+| --- | --- | --- |
+| Schema bootstrap, re-run with nothing to do | 0 changes; keys Active | 18 s |
+| Primary-column reconciliation (6 updates and a publish) | Applied | 54 s |
+| Export (unmanaged / managed, about 48 KB each) and unpack | `solution/src`: 112 files | 40 s |
+| `dotnet build -c Release` | 0 warnings; unmanaged and managed zips | 1–4 s |
+| Reimport of the same version, twice (`ImportSolutionAsync`, `OverwriteUnmanagedCustomizations = false`) | No import failures; keys Active | 682 s and 763 s |
+| Re-export after reimport, unpacked and compared with `solution/src` | **No differences** (`git diff --no-index` empty) | 40 s |
+| Read-only verification after reimport | 340 checks, 0 differences | 19 s |
+
+### Metadata Web API findings
+
+- **Metadata writes are slow.** Each takes about 15–30 s. Creating the hierarchical relationship exceeded PSDataverse's 600 s HTTP timeout, yet completed on the server. Because the schema script is idempotent, re-running it is the recovery path.
+- **Read-after-write lag.** A newly created global choice can be missing from list reads, and a new key can briefly read as missing. The script therefore reads by name, and treats a missing key as pending.
+- **Unsupported query functions.** Metadata queries do not support `startswith`; the scripts use `eq` filters or filter on the client.
+- **`CreateCustomerRelationships` parameters** must be typed `ComplexLookupAttributeMetadata` and `ComplexOneToManyRelationshipMetadata`.
+- **Calculated-column XAML** follows the structure of exported Microsoft solutions:
+  - Every operand is wrapped in `SelectFirstNonNull`.
+  - Operators are binary.
+  - A parent column is read through `InputEntities("related_<lookup>#<entity>")`.
+  - `TargetType` equals the result type.
+  - An unwrapped intermediate result fails with "Expecting only one operand".
+- **Reimport is slow.** Importing this 48 KB solution takes over 11 minutes even when nothing changes, so deployment is not a per-test-run operation.
+- **Package version.** The PAC template floats `Microsoft.PowerApps.MSBuild.Solution` on `1.*`. The cdsproj pins it to `2.14.1`, matching PAC, so builds are reproducible.
+
+### Deviations and limitations
+
+- **No maker-portal authoring and no `pac solution clone`.** The schema was created by script, so it is reproducible and reviewable before export. PAC is used offline only (see [Solution lifecycle](#solution-lifecycle)). Maker-portal edits followed by a sync remain possible.
+- **Read-only role not shipped (D6).** The `Equipment Rental Reader` role and the second application user need an app registration. They are deferred to the live fixture milestone.
+- **Live checks are opt-in only.** `Test-EquipmentRentalSchema.ps1` and the spike are not yet part of `tools/Verify-XrmTools.ps1 -IncludeLiveTests`. Integration belongs to milestone 5, the live fixture tests.
+- **UpsertMultiple with inactive state on create** is untested; the provisioning milestone must confirm it.
+- **`DIFFINDAYS` time zone.** UTC calendar-day semantics were verified for the application user only. An interactive user with a different time-zone setting might see other values for rentals outside the generator's UTC window. The generator never produces such rentals.
+- **No solution versioning convention yet.** The solution stays at 1.0.0.0. A convention for versioning schema changes should be decided with the next schema change.
 
 ## Decisions
 
