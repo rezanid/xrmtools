@@ -1,10 +1,13 @@
 #Requires -Version 7.5
 <#
 .SYNOPSIS
-    Runs the Minimal fixture lifecycle against a verified sandbox and checks that unrelated data is untouched.
+    Runs the Minimal fixture lifecycle, or the Minimal <-> Demo transition lifecycle, against a verified sandbox and
+    checks that unrelated data is untouched.
 
 .DESCRIPTION
-    Each step runs the real script in a fresh PowerShell process, exactly as a developer would:
+    Each step runs the real script in a fresh PowerShell process, exactly as a developer would.
+
+    -Scenario Minimal (default) starts from an empty fixture:
 
       1. Dry run against the empty fixture (Publish -WhatIf): reads only.
       2. Provision Minimal (Publish).
@@ -16,7 +19,21 @@
       6. Scoped cleanup (Remove), then checks that no fixture rows, pairs or stamp remain.
       7. Reprovision Minimal (Publish, then Test), leaving it in place for the live tests.
 
-    Before step 1 and after steps 6 and 7, the harness snapshots everything provisioning must not touch: every
+    -Scenario Transitions starts from a complete Minimal fixture:
+      1. Verify Minimal (Test).
+      2. Transition Minimal -> Demo: dry run (no table removals expected), then Publish.
+      3. Verify Demo against its committed manifest (Test).
+      4. Re-run: the plan is empty, no write stage runs and the stamp is not rewritten.
+      5. Drift on Demo: a rental and a shared core account are edited and one fixture pair is disassociated
+         directly. Test reports exactly those writes, Publish repairs exactly 3 and Test passes.
+      6. Transition Demo -> Minimal: dry run (removals per table must equal the Demo-only IDs), then a Publish that
+         is stopped when the rental delete stage starts; the stamp stays incomplete and Test fails; the next Publish
+         converges.
+      7. Verify: Test passes, a live scan finds exactly the Minimal IDs and pairs and none of the Demo-only IDs,
+         shared rows hold Minimal values, and unrelated data is unchanged.
+      8. Transition back to Demo (Publish, then Test), leaving Demo in place with a complete stamp.
+
+    Before step 1 and after the last cleanup and transition steps, the harness snapshots everything provisioning must not touch: every
     account and contact outside the fixture (ID and modifiedon), foreign rows in the sample's custom tables,
     the solution list (unique name, version, modifiedon) and the component count of XrmToolsIntegration. The
     snapshots must be identical.
@@ -31,6 +48,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $PSDataverseModulePath,
+    [ValidateSet('Minimal', 'Transitions')][string] $Scenario = 'Minimal',
     [string] $SettingsPath,
     [string] $EnvironmentUrl,
     [guid] $OrganizationId,
@@ -59,6 +77,19 @@ $directory = Join-Path $sample 'artifacts\data\minimal'
 [void](New-EquipmentRentalDataset -Dataset minimal -OutputDirectory $directory)
 $model = Get-EquipmentRentalProvisioningModel
 $index = Get-EquipmentRentalDatasetIndex -Model $model -DatasetDirectory $directory
+$indexes = @($index)
+if ($Scenario -eq 'Transitions') {
+    $demoDirectory = Join-Path $sample 'artifacts\data\demo'
+    [void](New-EquipmentRentalDataset -Dataset demo -OutputDirectory $demoDirectory)
+    $demoIndex = Get-EquipmentRentalDatasetIndex -Model $model -DatasetDirectory $demoDirectory
+    $indexes += $demoIndex
+}
+# Every ID any dataset of the scenario uses; the unrelated-data snapshot excludes them.
+$fixtureIds = @{}
+foreach ($table in $model.Tables.Values) {
+    $fixtureIds[$table.Name] = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $indexes) { foreach ($id in $entry.Keys[$table.Name].Keys) { [void]$fixtureIds[$table.Name].Add($id) } }
+}
 $results = [Collections.Generic.List[object]]::new()
 $failures = [Collections.Generic.List[string]]::new()
 
@@ -110,7 +141,7 @@ function Get-UnrelatedSnapshot {
             $page = Invoke-ErWebApi $target $uri -Headers @{ Prefer = 'odata.maxpagesize=5000' }
             foreach ($row in $page.value) {
                 $id = ([string]$row.($table.Id)).ToLowerInvariant()
-                if (-not $index.Keys[$table.Name].ContainsKey($id)) { $entries.Add("$($table.Name)|$id|$($row.modifiedon)") }
+                if (-not $fixtureIds[$table.Name].Contains($id)) { $entries.Add("$($table.Name)|$id|$($row.modifiedon)") }
             }
             $next = $page.PSObject.Properties['@odata.nextLink']
             $uri = if ($next) { $next.Value } else { $null }
@@ -144,6 +175,136 @@ function Stop-OnFailure {
     Write-Host ("Lifecycle stopped: {0} check(s), {1} failed; logs in {2}" -f $results.Count, $failures.Count, $OutputDirectory)
     $failures | ForEach-Object { Write-Host "  x $_" }
     exit 1
+}
+
+function Get-FixtureLayout([string] $Step) {
+    # Fixture rows are recognized by their deterministic ID and key, whichever dataset they belong to.
+    $live = Get-EquipmentRentalLiveState -Target $target -Model $model -Index $demoIndex -IdsPerQuery 250
+    Assert-Step $Step ($live.Conflicts.Count -eq 0) "no conflicts ($($live.Conflicts.Count))"
+    $live
+}
+
+function Get-PlanTotal($Step, [string] $Column) { ($Step.Report.plan | Where-Object { $_.Table -ne 'xrmt_equipment_tag (N:N)' } | Measure-Object -Property $Column -Sum).Sum }
+function Get-PlanPairs($Step, [string] $Column) { ($Step.Report.plan | Where-Object { $_.Table -eq 'xrmt_equipment_tag (N:N)' }).$Column }
+
+if ($Scenario -eq 'Transitions') {
+    $demoOnly = @{}
+    $demoOnlyRows = 0
+    foreach ($table in $model.Tables.Values) {
+        $demoOnly[$table.Name] = @($demoIndex.Keys[$table.Name].Keys | Where-Object { -not $index.Keys[$table.Name].ContainsKey($_) } | Sort-Object)
+        $demoOnlyRows += $demoOnly[$table.Name].Count
+    }
+    $demoOnlyPairs = @($demoIndex.Pairs | Where-Object { -not $index.Pairs.Contains($_) }).Count
+    $minimalOnlyPairs = @($index.Pairs | Where-Object { -not $demoIndex.Pairs.Contains($_) }).Count
+    Write-Host "Demo adds $demoOnlyRows row(s) and $demoOnlyPairs pair(s) to Minimal; $minimalOnlyPairs Minimal pair(s) are not in Demo"
+
+    $baseline = Get-UnrelatedSnapshot
+    $preexistingContacts = @($baseline | Where-Object { $_ -like 'contact|*' }).Count
+    Write-Host "Baseline: $($baseline.Count) unrelated records ($preexistingContacts non-fixture contact(s))"
+
+    Write-Host '1. Verify Minimal'
+    $stamp = Get-Stamp
+    Assert-Step '1' ($stamp -and $stamp['status'] -eq 'complete' -and $stamp['dataset'] -eq 'minimal') 'stamp is complete for minimal'
+    $step = Invoke-Step '1-verify-minimal' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'minimal')
+    Assert-Step '1' ($step.ExitCode -eq 0) 'Test-EquipmentRentalData passes for minimal'
+
+    Stop-OnFailure
+    Write-Host '2. Transition Minimal -> Demo'
+    $step = Invoke-Step '2-dry-run' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo', '-WhatIf')
+    Assert-Step '2' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'dry-run') 'dry run completes without writing'
+    Assert-Step '2' ((Get-PlanTotal $step 'Remove') -eq 0) "no table rows are removed (planned $(Get-PlanTotal $step 'Remove'))"
+    Assert-Step '2' ((Get-PlanTotal $step 'Create') -eq $demoOnlyRows) "creates exactly the $demoOnlyRows Demo-only rows (planned $(Get-PlanTotal $step 'Create'))"
+    Assert-Step '2' ((Get-PlanPairs $step 'Remove') -eq $minimalOnlyPairs -and (Get-PlanPairs $step 'Create') -eq $demoOnlyPairs) "pairs: $demoOnlyPairs associated, $minimalOnlyPairs disassociated"
+    $step = Invoke-Step '2-transition' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo', '-Confirm:$false')
+    Assert-Step '2' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'provisioned') 'transition completes and verifies'
+    $stamp = Get-Stamp
+    Assert-Step '2' ($stamp -and $stamp['status'] -eq 'complete' -and $stamp['dataset'] -eq 'demo') 'stamp is complete for demo'
+
+    Stop-OnFailure
+    Write-Host '3. Verify Demo against the committed manifest'
+    $step = Invoke-Step '3-verify-demo' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo')
+    Assert-Step '3' ($step.ExitCode -eq 0) 'Test-EquipmentRentalData passes for demo'
+
+    Stop-OnFailure
+    Write-Host '4. Re-run (idempotency)'
+    $before = Get-Stamp
+    $step = Invoke-Step '4-rerun' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo', '-Confirm:$false')
+    Assert-Step '4' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'unchanged' -and $step.Report.plannedWrites -eq 0) 're-run plans 0 writes and reports unchanged'
+    Assert-Step '4' ((Get-NonGetCount $step) -eq 0) 're-run runs no write stage'
+    Assert-Step '4' ((Get-Stamp)['runId'] -eq $before['runId']) 'stamp is not rewritten'
+
+    Stop-OnFailure
+    Write-Host '5. Drift detection and recovery'
+    $rentalId = $demoOnly['xrmt_rental'][0]
+    $accountId = @($index.Keys['account'].Keys | Sort-Object)[0]
+    $pair = @($demoIndex.Pairs | Where-Object { -not $index.Pairs.Contains($_) } | Sort-Object)[0].Split('|')
+    Invoke-ErWebApi $target "$($model.Tables['xrmt_rental'].EntitySet)($rentalId)" -Method PATCH -Body @{ xrmt_notes = 'Edited outside provisioning (lifecycle drift check).' } -Headers @{ 'If-Match' = '*' } | Out-Null
+    Invoke-ErWebApi $target "accounts($accountId)" -Method PATCH -Body @{ telephone1 = '+1 555 0999' } -Headers @{ 'If-Match' = '*' } | Out-Null
+    Invoke-ErWebApi $target "$($model.Tables[$model.Intersect.Entity1].EntitySet)($($pair[0]))/$($model.Intersect.Navigation)($($pair[1]))/`$ref" -Method DELETE | Out-Null
+    $step = Invoke-Step '5-verify-drift' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo')
+    Assert-Step '5' ($step.ExitCode -ne 0) 'Test fails on the drifted fixture'
+    Assert-Step '5' ([bool]($step.Output -match 'pending: xrmt_rental Update 1')) 'Test reports the edited Demo-only rental'
+    Assert-Step '5' ([bool]($step.Output -match 'pending: account Update 1')) 'Test reports the edited shared account'
+    Assert-Step '5' ([bool]($step.Output -match 'pending: xrmt_equipment_tag \(N:N\) Create 1')) 'Test reports the missing pair'
+    $step = Invoke-Step '5-repair' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo', '-Confirm:$false')
+    Assert-Step '5' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'provisioned' -and $step.Report.plannedWrites -eq 3) "Publish repairs exactly 3 writes (planned $($step.Report.plannedWrites))"
+    $step = Invoke-Step '5-verify' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo')
+    Assert-Step '5' ($step.ExitCode -eq 0) 'Test passes after the repair'
+
+    Stop-OnFailure
+    Write-Host '6. Transition Demo -> Minimal, interrupted, then recovered'
+    $step = Invoke-Step '6-dry-run' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'minimal', '-WhatIf')
+    Assert-Step '6' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'dry-run') 'dry run completes; the foreign-reference check finds nothing'
+    $removalsMatch = $true
+    foreach ($table in $model.Tables.Values) {
+        $row = $step.Report.plan | Where-Object Table -eq $table.Name
+        if ($row.Remove -ne $demoOnly[$table.Name].Count) { $removalsMatch = $false; Write-Host "      $($table.Name): planned $($row.Remove), expected $($demoOnly[$table.Name].Count)" }
+    }
+    Assert-Step '6' $removalsMatch "removals per table equal the Demo-only rows ($demoOnlyRows)"
+    Assert-Step '6' ((Get-PlanPairs $step 'Remove') -eq $demoOnlyPairs -and (Get-PlanPairs $step 'Create') -eq $minimalOnlyPairs) "pairs: $demoOnlyPairs disassociated, $minimalOnlyPairs associated"
+    Assert-Step '6' ((Get-PlanTotal $step 'Create') -eq 0) 'no table rows are created'
+    $shared = Get-PlanTotal $step 'Update'
+    Assert-Step '6' ($shared -gt 0) "$shared shared row(s) are reconciled to their Minimal values"
+    $step = Invoke-Step '6-interrupted' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'minimal', '-Confirm:$false') -StopOnLine '^\s+> Delete xrmt_rental \('
+    Assert-Step '6' $step.Stopped 'the transition was stopped when the rental delete stage started'
+    $stamp = Get-Stamp
+    Assert-Step '6' ($stamp -and $stamp['status'] -eq 'incomplete' -and $stamp['dataset'] -eq 'minimal') "stamp is incomplete for minimal (status $(if ($stamp) { "$($stamp['dataset']) $($stamp['status'])" } else { 'none' }))"
+    $step = Invoke-Step '6-verify-interrupted' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'minimal')
+    Assert-Step '6' ($step.ExitCode -ne 0) 'Test fails closed on the partial transition'
+    $step = Invoke-Step '6-recover' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'minimal', '-Confirm:$false')
+    Assert-Step '6' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'provisioned') "re-run converges ($($step.Report.plannedWrites) remaining write(s))"
+
+    Stop-OnFailure
+    Write-Host '7. Verify Minimal after the transition'
+    $step = Invoke-Step '7-verify-minimal' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'minimal')
+    Assert-Step '7' ($step.ExitCode -eq 0) 'Test passes: shared rows hold Minimal values, nothing pending'
+    $live = Get-FixtureLayout '7'
+    $exact = $true
+    $leftover = 0
+    foreach ($table in $model.Tables.Values) {
+        $ids = @($live.Tables[$table.Name].Rows.Keys)
+        $leftover += @($ids | Where-Object { -not $index.Keys[$table.Name].ContainsKey($_) }).Count
+        if ($ids.Count -ne $index.Keys[$table.Name].Count -or @($ids | Where-Object { $index.Keys[$table.Name].ContainsKey($_) }).Count -ne $ids.Count) { $exact = $false }
+    }
+    Assert-Step '7' ($leftover -eq 0) "no Demo-only fixture rows remain ($leftover)"
+    Assert-Step '7' $exact 'live fixture rows are exactly the Minimal IDs'
+    Assert-Step '7' ($live.Pairs.SetEquals($index.Pairs)) "live pairs are exactly the $($index.Pairs.Count) Minimal pairs ($($live.Pairs.Count))"
+    Compare-Snapshot '7' $baseline (Get-UnrelatedSnapshot)
+
+    Stop-OnFailure
+    Write-Host '8. Transition back to Demo'
+    $step = Invoke-Step '8-transition' 'Publish-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo', '-Confirm:$false')
+    Assert-Step '8' ($step.ExitCode -eq 0 -and $step.Report.result -eq 'provisioned') 'transition completes and verifies'
+    $step = Invoke-Step '8-verify-demo' 'Test-EquipmentRentalData.ps1' ($common + '-Dataset', 'demo')
+    Assert-Step '8' ($step.ExitCode -eq 0) 'Test passes; Demo is left in place'
+    $stamp = Get-Stamp
+    Assert-Step '8' ($stamp -and $stamp['status'] -eq 'complete' -and $stamp['dataset'] -eq 'demo') 'stamp is complete for demo'
+    Compare-Snapshot '8' $baseline (Get-UnrelatedSnapshot)
+
+    $results | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'lifecycle.json') -Encoding utf8
+    Write-Host ("Lifecycle: {0} check(s), {1} failed" -f $results.Count, $failures.Count)
+    if ($failures.Count) { $failures | ForEach-Object { Write-Host "  x $_" }; exit 1 }
+    exit 0
 }
 
 # Baseline

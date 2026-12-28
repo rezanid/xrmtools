@@ -67,7 +67,9 @@ $script:Operations = [ordered]@{
 }
 # Deletes and disassociations default to individual requests: inside a change set, one row that is already gone
 # would roll back the whole set, while individually a 404 simply counts as done. For Read, ChunkSize is the number
-# of IDs per foreign-reference query.
+# of IDs per query wherever IDs are listed (scan lookups by ID, joined and direct reference queries, comments and
+# likes) and MaxDop the concurrency of reference queries. IDs travel in the URL: 600 IDs (about 23 KB) and FetchXML
+# with 450 IDs (about 28 KB) were accepted by Dataverse, and URLs are limited to about 32 KB, so Read allows up to 400.
 $script:DefaultSettings = @{
     Upsert       = @{ Transport = 'UpsertMultiple'; ChunkSize = 100; MaxDop = 4 }
     Update       = @{ Transport = 'Batch'; ChunkSize = 50; MaxDop = 4 }
@@ -75,7 +77,7 @@ $script:DefaultSettings = @{
     Associate    = @{ Transport = 'Batch'; ChunkSize = 50; MaxDop = 4 }
     Disassociate = @{ Transport = 'Request'; ChunkSize = 1; MaxDop = 4 }
     Delete       = @{ Transport = 'Request'; ChunkSize = 1; MaxDop = 4 }
-    Read         = @{ Transport = 'Request'; ChunkSize = 50; MaxDop = 8 }
+    Read         = @{ Transport = 'Request'; ChunkSize = 250; MaxDop = 8 }
 }
 $script:SettingTables = @($script:UpsertOrder) + 'xrmt_equipment_tag'
 
@@ -95,7 +97,8 @@ function script:Assert-ErSetting([string] $Operation, [hashtable] $Setting, [str
     }
     $chunk = $Setting.ChunkSize -as [int]
     $dop = $Setting.MaxDop -as [int]
-    if ($null -eq $chunk -or $chunk -lt 1 -or $chunk -gt 1000) { throw "$Context ChunkSize must be between 1 and 1000." }
+    $maxChunk = if ($Operation -eq 'Read') { 400 } else { 1000 }
+    if ($null -eq $chunk -or $chunk -lt 1 -or $chunk -gt $maxChunk) { throw "$Context ChunkSize must be between 1 and $maxChunk." }
     if ($null -eq $dop -or $dop -lt 1 -or $dop -gt 64) { throw "$Context MaxDop must be between 1 and 64." }
     [pscustomobject]@{ Operation = $Operation; Transport = $transport; ChunkSize = $chunk; MaxDop = $dop }
 }
@@ -1058,6 +1061,7 @@ function Format-EquipmentRentalError {
 
 function script:Get-ErProperty([object] $Object, [string] $Name) {
     if ($null -eq $Object) { return $null }
+    if ($Object -is [Collections.IDictionary]) { return $Object[$Name] }
     $property = $Object.PSObject.Properties[$Name]
     if ($property) { $property.Value } else { $null }
 }
@@ -1254,39 +1258,69 @@ function Invoke-EquipmentRentalWriteStage {
 
 function script:ConvertTo-ErLowerId([object] $Value) { if ($null -eq $Value) { '' } else { ([string]$Value).ToLowerInvariant() } }
 
+# Server-side scope of the fixture rows of a table: a FetchXML condition that every fixture row satisfies, so that
+# referencing rows can be joined to fixture rows without listing IDs. Test checks a fixture row's key against the same
+# condition; a removal outside the scope fails the check rather than being missed. Tables without an entry are
+# sample-owned custom tables, scoped to all their rows.
+$script:ReferenceScopes = @{
+    account = @{ Fetch = '<condition attribute="accountnumber" operator="like" value="ER-A%" />'
+        Test = { param([string] $Key) $Key.StartsWith('ER-A', [StringComparison]::Ordinal) } }
+    contact = @{ Fetch = '<condition attribute="emailaddress1" operator="like" value="%@equipmentrental.example" />'
+        Test = { param([string] $Key) $Key.EndsWith('@equipmentrental.example', [StringComparison]::OrdinalIgnoreCase) } }
+}
+
+# Relationships per grouped query. Dataverse allows 15 link-entities per query; 10 keeps headroom.
+$script:ReferenceLinksPerQuery = 10
+# FetchXML responses report more rows only when these annotations are requested.
+$script:FetchPreference = 'odata.include-annotations="Microsoft.Dynamics.CRM.morerecords,Microsoft.Dynamics.CRM.fetchxmlpagingcookie"'
+$script:ReferencePageSize = 5000
+
+function script:Test-ErProvisioningPost([object] $Source, [object] $OnBehalfOf, [object] $Regarding, [object] $Context) {
+    # An activity feed auto-post (source 1) that Dataverse wrote because the provisioning identity created or changed a
+    # row being deleted, on that row's own wall. SYSTEM creates these posts; createdonbehalfby is the triggering user.
+    $Source -eq 1 -and (ConvertTo-ErLowerId $OnBehalfOf) -eq $Context.UserId -and $Context.RemovalIds.Contains((ConvertTo-ErLowerId $Regarding))
+}
+
 # Rows Dataverse creates and maintains as part of a fixture row's own lifecycle. A reference from one of these is
 # allowed only when Test accepts the row; Test receives the row and a context with RemovalIds (every ID the plan
 # deletes, lower case) and UserId (the verified provisioning identity, lower case). Rows of these tables that Test
-# rejects, and rows of every other table, block the delete.
+# rejects, and rows of every other table, block the delete. Columns and Lookups are read with every reference;
+# lookups arrive as _<name>_value.
 $script:SystemDependents = @{
     # The fixed addresses Dataverse creates with every account (1-2) and contact (1-3), under the identity that
-    # created the parent, and deletes with it (parental cascade). Other address numbers are user data.
-    customeraddress      = @{ Columns = @('addressnumber', '_createdby_value'); Test = {
-            param($Row, $Context) (Get-ErProperty $Row 'addressnumber') -in 1, 2, 3 -and (ConvertTo-ErLowerId (Get-ErProperty $Row '_createdby_value')) -eq $Context.UserId } }
-    # Activity feed auto-posts (source 1) on the deleted row's own wall; they cascade with it. Manual (2) and
-    # ActionHub (3) posts are user data. Comments and likes on allowed posts are checked separately.
-    post                 = @{ Columns = @('source'); Test = { param($Row, $Context) (Get-ErProperty $Row 'source') -eq 1 } }
+    # created the parent, and deletes with it (parental cascade). Other address numbers are user data, and so is a
+    # fixed address that anyone else has modified since.
+    customeraddress      = @{ Columns = @('addressnumber'); Lookups = @('createdby', 'modifiedby'); Test = {
+            param($Row, $Context)
+            (Get-ErProperty $Row 'addressnumber') -in 1, 2, 3 -and
+            (ConvertTo-ErLowerId (Get-ErProperty $Row '_createdby_value')) -eq $Context.UserId -and
+            (ConvertTo-ErLowerId (Get-ErProperty $Row '_modifiedby_value')) -eq $Context.UserId } }
+    # Auto-posts on the deleted row's own wall triggered by the provisioning identity; they cascade with the row.
+    # Manual (2) and ActionHub (3) posts, and auto-posts triggered by anyone else, are user data. Comments and likes
+    # on allowed posts are checked separately.
+    post                 = @{ Columns = @('source'); Lookups = @('createdonbehalfby', 'regardingobjectid'); Test = {
+            param($Row, $Context) Test-ErProvisioningPost (Get-ErProperty $Row 'source') (Get-ErProperty $Row '_createdonbehalfby_value') (Get-ErProperty $Row '_regardingobjectid_value') $Context } }
     # Recycle-bin entries recording an earlier delete of the same deterministic ID by the provisioning identity. They
     # are not cascaded (NoCascade) and stay intact. Entries recorded for anyone else block.
-    deleteditemreference = @{ Columns = @('_createdby_value'); Test = {
+    deleteditemreference = @{ Columns = @(); Lookups = @('createdby'); Test = {
             param($Row, $Context) (ConvertTo-ErLowerId (Get-ErProperty $Row '_createdby_value')) -eq $Context.UserId } }
-    # Activity feed roles: allowed only when the role's post is an auto-post on the wall of a row being deleted.
-    # A mention from any other post (manual, or on an unrelated record's wall) blocks.
-    postrole             = @{ Columns = @(); Test = {
-            param($Row, $Context) (Get-ErProperty $Row 'post.source') -eq 1 -and $Context.RemovalIds.Contains((ConvertTo-ErLowerId (Get-ErProperty $Row 'post.regardingobjectid'))) } }
+    # Activity feed roles (read through a join, columns named by the join): allowed only for the roles of an allowed
+    # auto-post. A mention from any other post blocks.
+    postrole             = @{ Columns = @(); Lookups = @(); Test = {
+            param($Row, $Context) Test-ErProvisioningPost (Get-ErProperty $Row 'post.source') (Get-ErProperty $Row 'post.createdonbehalfby') (Get-ErProperty $Row 'post.regardingobjectid') $Context } }
     # The activity feed index of the deleted row itself (one per regarding record); the posts it indexes are
     # checked through the post table.
-    postregarding        = @{ Columns = @('regardingobjectid'); Test = {
+    postregarding        = @{ Columns = @(); Lookups = @(); Test = {
             param($Row, $Context) $Context.RemovalIds.Contains((ConvertTo-ErLowerId (Get-ErProperty $Row 'regardingobjectid'))) } }
 }
 
 # Tables that refuse RetrieveMultiple (0x80040800) but can be read through a FetchXML link-entity from the deleted
-# table. Columns and Link are added to the join; every joined row is classified like any other reference. There is
-# no rule for subscriptionmanuallytrackedobject (Outlook tracking of a contact), so any such row blocks.
+# table. Attributes and Link are added to the join; every joined row is classified like any other reference. There
+# is no rule for subscriptionmanuallytrackedobject (Outlook tracking of a contact), so any such row blocks.
 $script:JoinedSystemTables = @{
-    postrole                          = @{ Columns = @('type'); Link = '<link-entity name="post" from="postid" to="postid" link-type="outer" alias="post"><attribute name="source" /><attribute name="regardingobjectid" /></link-entity>' }
-    postregarding                     = @{ Columns = @('regardingobjectid'); Link = '' }
-    subscriptionmanuallytrackedobject = @{ Columns = @('subscriptionid'); Link = '' }
+    postrole                          = @{ Attributes = @('type'); Link = '<link-entity name="post" from="postid" to="postid" link-type="outer" alias="post"><attribute name="source" /><attribute name="createdonbehalfby" /><attribute name="regardingobjectid" /></link-entity>' }
+    postregarding                     = @{ Attributes = @('regardingobjectid'); Link = '' }
+    subscriptionmanuallytrackedobject = @{ Attributes = @('subscriptionid'); Link = '' }
 }
 
 # Rows that hang off an allowed fixture-wall post and would be cascade-deleted with it.
@@ -1295,30 +1329,208 @@ $script:PostDependents = @(
     @{ Table = 'postlike'; EntitySet = 'postlikes'; Id = 'postlikeid'; Attribute = 'postid' }
 )
 
-function script:New-ErJoinedReferenceQuery {
-    <# FetchXML on the deleted table, inner-joined to a table that cannot be queried directly. #>
-    param([string] $Table, [object] $Definition, [object] $Probe, [object] $ReferencingDefinition, [string[]] $Ids)
-    $join = $script:JoinedSystemTables[$Probe.Entity]
-    $values = ($Ids | ForEach-Object { "<value>$_</value>" }) -join ''
-    $attributes = (@($ReferencingDefinition.PrimaryIdAttribute) + $join.Columns | Select-Object -Unique | ForEach-Object { "<attribute name=`"$_`" />" }) -join ''
-    $fetch = "<fetch count=`"5000`"><entity name=`"$Table`"><attribute name=`"$($Definition.PrimaryIdAttribute)`" />" +
-        "<filter><condition attribute=`"$($Definition.PrimaryIdAttribute)`" operator=`"in`">$values</condition></filter>" +
-        "<link-entity name=`"$($Probe.Entity)`" from=`"$($Probe.Attribute)`" to=`"$($Definition.PrimaryIdAttribute)`" link-type=`"inner`" alias=`"ref`">$attributes$($join.Link)</link-entity></entity></fetch>"
-    [pscustomobject]@{
-        Table = $Table; Probe = $Probe; Definition = $ReferencingDefinition; IdProperty = $ReferencingDefinition.PrimaryIdAttribute; Joined = $true
-        Uri = "$($Definition.EntitySetName)?fetchXml=$([uri]::EscapeDataString($fetch))"
-    }
+# What deleting the referenced row would do to a referencing row outside the fixture, by cascade behavior.
+$script:ReferenceConsequences = @{
+    Cascade    = 'deleted with the fixture row'
+    RemoveLink = 'lookup cleared'
+    Restrict   = 'blocks the delete'
+    NoCascade  = 'left pointing at a deleted ID that is later reused'
+    Active     = 'deleted with the fixture row if active'
+    UserOwned  = 'deleted with the fixture row if it has the same owner'
+    'N:N'      = 'association removed'
 }
 
-function script:ConvertFrom-ErJoinedRow([object] $Row) {
+function script:Split-ErIds([string[]] $Ids, [int] $Size) {
+    # Returned as one list, so that a single chunk is not unrolled into its IDs.
+    $chunks = [Collections.Generic.List[string[]]]::new()
+    for ($i = 0; $i -lt $Ids.Count; $i += $Size) { $chunks.Add([string[]]$Ids[$i..([Math]::Min($Ids.Count, $i + $Size) - 1)]) }
+    , $chunks
+}
+
+function script:ConvertFrom-ErResponseRow([Text.Json.JsonElement] $Element) {
+    # Response rows without annotations, values parsed exactly as everywhere else.
+    $row = [ordered]@{}
+    foreach ($property in $Element.EnumerateObject()) {
+        if ($property.Name.Contains('@')) { continue }
+        $row[$property.Name] = ConvertFrom-ErJsonElement $property.Value
+    }
+    $row
+}
+
+function script:Get-ErFetchPage([string] $Fetch, [int] $Page, [string] $Cookie) {
+    $attributes = " page=`"$Page`""
+    if ($Cookie) { $attributes += " paging-cookie=`"$([Security.SecurityElement]::Escape($Cookie))`"" }
+    $Fetch.Replace("<fetch count=`"$($script:ReferencePageSize)`"", "<fetch count=`"$($script:ReferencePageSize)`"$attributes")
+}
+
+function script:Get-ErNextFetchPage([Text.Json.JsonElement] $Root, [object] $Query) {
+    <#
+    Returns the URI of the next page of a FetchXML query, or $null on the last page. A page that reports more rows
+    without a paging cookie, or a full page without the morerecords annotation, throws: the result could not be read
+    completely, and the check fails closed.
+    #>
+    $element = [Text.Json.JsonElement]::new()
+    $more = $Root.TryGetProperty('@Microsoft.Dynamics.CRM.morerecords', [ref]$element) -and $element.ValueKind -eq [Text.Json.JsonValueKind]::True
+    $count = $Root.GetProperty('value').GetArrayLength()
+    if (-not $more) {
+        if ($count -ge $script:ReferencePageSize -and -not $Root.TryGetProperty('@Microsoft.Dynamics.CRM.morerecords', [ref]$element)) {
+            throw "A full page of $count rows did not say whether more rows exist."
+        }
+        return $null
+    }
+    if (-not $Query.Pageable) { throw "More than $($script:ReferencePageSize) joined rows; they cannot be checked completely." }
+    if (-not $Root.TryGetProperty('@Microsoft.Dynamics.CRM.fetchxmlpagingcookie', [ref]$element)) { throw 'More rows exist but no paging cookie was returned.' }
+    $cookie = [xml]$element.GetString()
+    $page = [int]$cookie.cookie.pagenumber
+    $paging = [uri]::UnescapeDataString([uri]::UnescapeDataString([string]$cookie.cookie.pagingcookie))
+    $Query.Page = $page
+    "$($Query.EntitySet)?fetchXml=$([uri]::EscapeDataString((Get-ErFetchPage $Query.Fetch $page $paging)))"
+}
+
+function New-EquipmentRentalGroupedReferenceQuery {
+    <#
+    .SYNOPSIS
+        FetchXML rooted at a referencing table with one outer link per relationship to the scope of the referenced
+        table, returning the rows that match at least one link. Each link is many-to-one, so every referencing row
+        appears once and paging cookies stay stable.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Definition,
+        # Links: Table, TableId, Attribute, Scope (FetchXML condition or empty), Alias.
+        [Parameter(Mandatory)][object[]] $Links,
+        [string[]] $Attributes = @()
+    )
+    $builder = [Text.StringBuilder]::new()
+    [void]$builder.Append("<fetch count=`"$($script:ReferencePageSize)`"><entity name=`"$($Definition.LogicalName)`">")
+    foreach ($attribute in @(@($Definition.PrimaryIdAttribute) + $Attributes | Select-Object -Unique)) { [void]$builder.Append("<attribute name=`"$attribute`" />") }
+    [void]$builder.Append("<order attribute=`"$($Definition.PrimaryIdAttribute)`" />")
+    foreach ($link in $Links) {
+        [void]$builder.Append("<link-entity name=`"$($link.Table)`" from=`"$($link.TableId)`" to=`"$($link.Attribute)`" link-type=`"outer`" alias=`"$($link.Alias)`"><attribute name=`"$($link.TableId)`" />")
+        if ($link.Scope) { [void]$builder.Append("<filter>$($link.Scope)</filter>") }
+        [void]$builder.Append('</link-entity>')
+    }
+    [void]$builder.Append('<filter type="or">')
+    foreach ($link in $Links) { [void]$builder.Append("<condition entityname=`"$($link.Alias)`" attribute=`"$($link.TableId)`" operator=`"not-null`" />") }
+    [void]$builder.Append('</filter></entity></fetch>')
+    $builder.ToString()
+}
+
+function New-EquipmentRentalJoinedReferenceQuery {
+    <#
+    .SYNOPSIS
+        FetchXML on the deleted table, filtered to some of its removal IDs and inner-joined to a table that cannot be
+        queried directly. Joined columns arrive as ref.<column>.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Definition, [Parameter(Mandatory)] $Probe, [Parameter(Mandatory)] $ReferencingDefinition, [Parameter(Mandatory)][string[]] $Ids)
+    $join = $script:JoinedSystemTables[$Probe.Entity]
+    $values = ($Ids | ForEach-Object { "<value>$_</value>" }) -join ''
+    $attributes = (@(@($ReferencingDefinition.PrimaryIdAttribute) + $join.Attributes | Select-Object -Unique) | ForEach-Object { "<attribute name=`"$_`" />" }) -join ''
+    "<fetch count=`"$($script:ReferencePageSize)`"><entity name=`"$($Definition.LogicalName)`"><attribute name=`"$($Definition.PrimaryIdAttribute)`" />" +
+    "<filter><condition attribute=`"$($Definition.PrimaryIdAttribute)`" operator=`"in`">$values</condition></filter>" +
+    "<link-entity name=`"$($Probe.Entity)`" from=`"$($Probe.Attribute)`" to=`"$($Definition.PrimaryIdAttribute)`" link-type=`"inner`" alias=`"ref`">$attributes$($join.Link)</link-entity></entity></fetch>"
+}
+
+function script:ConvertFrom-ErJoinedRow([Collections.IDictionary] $Row) {
     <# Joined columns arrive as ref.<column>; they are renamed so rules see the referencing table's own columns. #>
     $result = [ordered]@{}
-    foreach ($property in $Row.PSObject.Properties) {
-        if ($property.Name.Contains('@')) { continue }
-        if ($property.Name.StartsWith('ref.')) { $result[$property.Name.Substring(4)] = $property.Value }
-        elseif ($property.Name.Contains('.')) { $result[$property.Name] = $property.Value }
+    foreach ($name in $Row.Keys) {
+        if ($name.StartsWith('ref.')) { $result[$name.Substring(4)] = $Row[$name] }
+        elseif ($name.Contains('.')) { $result[$name] = $Row[$name] }
     }
-    [pscustomobject]$result
+    $result
+}
+
+function script:Invoke-ErReferenceWave {
+    <#
+    Sends the GET queries streamed by $Source through Invoke-DataverseRequest with MaxDop. Every response page is
+    parsed once and passed to $OnPage, which returns the URI of the next page or $null; follow-up pages of a query are
+    read sequentially. Errors, unreadable pages and queries without a response go to $OnFailure with the query, the
+    message and whether Dataverse rejected the query itself (rather than a later page failing or a response missing).
+    Returns the number of queries sent.
+    #>
+    param($Target, [scriptblock] $Source, [int] $MaxDop, [scriptblock] $OnPage, [scriptblock] $OnFailure, [Collections.IDictionary] $Statistics)
+    $queries = [Collections.Generic.List[object]]::new()
+    $answered = [Collections.Generic.HashSet[int]]::new()
+    $errs = [Collections.Generic.List[object]]::new()
+    & $Source | ForEach-Object {
+        $queries.Add($_)
+        $request = [ordered]@{ ContentId = [string]$queries.Count; Method = 'GET'; Uri = $_.Uri }
+        $headers = Get-ErProperty $_ 'Headers'
+        if ($headers) { $request.Headers = $headers }
+        $request
+    } | Invoke-DataverseRequest -MaxDop $MaxDop -Connection $Target.Connection -ErrorVariable +errs -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            $query = $queries[[int]$_.ContentId - 1]
+            [void]$answered.Add([int]$_.ContentId)
+            $Statistics.Requests++
+            if ($_.Error) { & $OnFailure $query (Format-EquipmentRentalError "$($_.Error)") $true; return }
+            $content = [string]$_.Content
+            while ($content) {
+                $Statistics.ResponseBytes += [Text.Encoding]::UTF8.GetByteCount($content)
+                $next = $null
+                $document = [Text.Json.JsonDocument]::Parse($content)
+                try { $next = & $OnPage $query $document.RootElement }
+                catch { & $OnFailure $query (Format-EquipmentRentalError $_.Exception.Message) $false }
+                finally { $document.Dispose() }
+                $content = $null
+                if ($next) {
+                    $Statistics.Requests++
+                    $Statistics.Pages++
+                    try { $content = [string](Invoke-ErWebApi $Target $next -Headers (Get-ErProperty $query 'Headers') -Raw).Content }
+                    catch { & $OnFailure $query (Format-EquipmentRentalError $_.Exception.Message) $false }
+                }
+            }
+        }
+    foreach ($record in $errs) {
+        if ($record -isnot [Management.Automation.ErrorRecord]) { continue }
+        $query = $null
+        $exception = $record.Exception
+        while ($exception -and -not $query) {
+            $operation = Get-ErProperty $exception 'Operation'
+            $position = 0
+            if ($operation -and [int]::TryParse([string](Get-ErProperty $operation 'ContentId'), [ref]$position) -and $position -ge 1 -and $position -le $queries.Count) {
+                [void]$answered.Add($position)
+                $query = $queries[$position - 1]
+            }
+            $exception = $exception.InnerException
+        }
+        & $OnFailure $query (Format-EquipmentRentalError $record.Exception.Message) $true
+    }
+    for ($position = 1; $position -le $queries.Count; $position++) {
+        if (-not $answered.Contains($position)) { & $OnFailure $queries[$position - 1] 'No response.' $false }
+    }
+    $queries.Count
+}
+
+function script:Get-ErRelationshipMetadata($Target, [string[]] $Tables, [int] $MaxDop, [Collections.IDictionary] $Statistics) {
+    # Relationships of every removal table, read in parallel. Any failure throws: without metadata nothing is checked.
+    $uris = foreach ($table in $Tables) {
+        "EntityDefinitions(LogicalName='$table')/OneToManyRelationships?`$select=SchemaName,ReferencingEntity,ReferencingAttribute,CascadeConfiguration"
+        "EntityDefinitions(LogicalName='$table')/ManyToManyRelationships?`$select=SchemaName,IntersectEntityName,Entity1LogicalName,Entity1IntersectAttribute,Entity2LogicalName,Entity2IntersectAttribute"
+    }
+    $results = @{}
+    $failures = [Collections.Generic.List[string]]::new()
+    [void](Invoke-ErReferenceWave -Target $Target -MaxDop $MaxDop -Statistics $Statistics -Source {
+            for ($i = 0; $i -lt $uris.Count; $i++) { [pscustomobject]@{ Uri = $uris[$i]; Index = $i } }
+        } -OnPage {
+            param($Query, $Root)
+            # Only the needed properties are read; the rest of each metadata object is never converted.
+            $results[$Query.Index] = @(foreach ($element in $Root.GetProperty('value').EnumerateArray()) {
+                    $row = @{}
+                    foreach ($property in $element.EnumerateObject()) {
+                        if ($property.Value.ValueKind -eq [Text.Json.JsonValueKind]::String) { $row[$property.Name] = $property.Value.GetString() }
+                        elseif ($property.Name -eq 'CascadeConfiguration') { $row['CascadeDelete'] = $property.Value.GetProperty('Delete').GetString() }
+                    }
+                    $row
+                })
+            $null
+        } -OnFailure { param($Query, $Message) $failures.Add("$(if ($Query) { $Query.Uri }): $Message") })
+    if ($failures.Count) { throw "Relationship metadata could not be read: $($failures[0])" }
+    $byTable = @{}
+    for ($i = 0; $i -lt $Tables.Count; $i++) { $byTable[$Tables[$i]] = [pscustomobject]@{ OneToMany = $results[2 * $i]; ManyToMany = $results[2 * $i + 1] } }
+    $byTable
 }
 
 function Find-EquipmentRentalForeignReference {
@@ -1327,13 +1539,23 @@ function Find-EquipmentRentalForeignReference {
         Finds rows outside the fixture that reference fixture rows the plan would delete. Read-only.
     .DESCRIPTION
         Every 1:N relationship from a table with removals (standard and custom, including system tables such as
-        activities and notes) and every N:N relationship it takes part in is queried for references to the removal
-        IDs, ChunkSize IDs per query (Read settings). A reference is allowed only when the referencing row is itself
-        a fixture row (the plan rewrites or deletes it first), is a fixture N:N pair the plan disassociates, or is a
-        system-maintained dependent accepted by $SystemDependents (counted in Allowed). Tables that refuse queries
-        are read through a FetchXML join from the deleted table ($JoinedSystemTables), and comments and likes on
-        allowed posts are looked up as well. Everything else is reported, and so is every query that fails or
-        cannot be read completely: the check fails closed. Nothing is skipped.
+        activities and notes) and every N:N relationship it takes part in is checked. A reference is allowed only
+        when the referencing row is itself a fixture row (the plan rewrites or deletes it first), is a fixture N:N pair
+        the plan disassociates, or is a system-maintained dependent accepted by $SystemDependents (counted in Allowed).
+
+        Each relationship is checked by one of these strategies (counted in Statistics):
+          Scan     The referencing table is a sample table the scan read completely and found no foreign rows in, so
+                   every referencing row is a fixture row. No query.
+          Grouped  One FetchXML query per referencing table, up to 10 relationships per query, joined to the scope of
+                   fixture rows ($ReferenceScopes) instead of listing IDs; rows referencing retained fixture rows are
+                   ignored. The query count does not depend on the number of removals.
+          Joined   Tables that refuse queries ($JoinedSystemTables) are read through a join from the deleted table,
+                   Read.ChunkSize removal IDs per query.
+          Direct   Elastic and virtual tables, and the relationships of a grouped query Dataverse rejects, are read
+                   with Web API queries per relationship, Read.ChunkSize removal IDs per query (listed in Direct).
+        Comments and likes on allowed posts are looked up as well. Everything not allowed is reported with the
+        consequence its cascade behavior would have, and so is every query that fails or cannot be read completely:
+        the check fails closed. Nothing is skipped. Queries are streamed, and every response page is parsed once.
     #>
     [CmdletBinding()]
     param(
@@ -1345,181 +1567,272 @@ function Find-EquipmentRentalForeignReference {
     )
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $setting = Get-EquipmentRentalStageSetting -Settings $Settings -Operation Read
+    $read = Get-EquipmentRentalStageSetting -Settings $Settings -Operation Read
+    $statistics = [ordered]@{
+        Relationships = 0; Scan = 0; Grouped = 0; Joined = 0; Direct = 0
+        GroupedQueries = 0; JoinedQueries = 0; DirectQueries = 0; DependentQueries = 0
+        MetadataRequests = 0; Requests = 0; Pages = 0; ResponseBytes = [long]0; Rows = 0; MetadataMs = 0; QueryMs = 0
+    }
     $removalTables = @($Plan.Tables.Values | Where-Object { $_.Removals.Count -gt 0 })
     $findings = [Collections.Generic.List[object]]::new()
     $failures = [Collections.Generic.List[object]]::new()
     $systemAllowed = [ordered]@{}
-    if (-not $removalTables) { return [pscustomobject]@{ References = $findings; Failures = $failures; Allowed = $systemAllowed; Queries = 0; Relationships = 0; Ms = 0 } }
-    $attributeTypes = @{}
+    $result = { [pscustomobject]@{ References = $findings; Failures = $failures; Allowed = $systemAllowed; Direct = $direct; Queries = $statistics.GroupedQueries + $statistics.JoinedQueries + $statistics.DirectQueries + $statistics.DependentQueries; Relationships = $statistics.Relationships; Ms = $watch.ElapsedMilliseconds; Statistics = $statistics } }
+    if (-not $removalTables) { return & $result }
+
+    $removals = @{}
     $removalIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($entry in $removalTables) { foreach ($id in $entry.Removals) { [void]$removalIds.Add(([string]$id).ToLowerInvariant()) } }
+    foreach ($entry in $removalTables) {
+        $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($id in $entry.Removals) { $lower = ([string]$id).ToLowerInvariant(); [void]$set.Add($lower); [void]$removalIds.Add($lower) }
+        $removals[$entry.Name] = $set
+        $scope = $script:ReferenceScopes[$entry.Name]
+        if ($scope) {
+            foreach ($id in $entry.Removals) {
+                $row = $null
+                if (-not $Live.Tables[$entry.Name].Rows.TryGetValue($id, [ref]$row) -or -not (& $scope.Test ([string]$row.Key))) {
+                    $failures.Add([pscustomobject]@{ Table = $entry.Name; Relationship = $null; Message = "Removal $id is outside the reference scope ($($scope.Fetch)); its references cannot be joined." })
+                }
+            }
+        }
+    }
     $context = [pscustomobject]@{ RemovalIds = $removalIds; UserId = (ConvertTo-ErLowerId $Target.UserId) }
     if (-not $context.UserId) { throw 'The target has no verified user ID; foreign references cannot be classified.' }
     $wallPosts = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-
-    $entities = @{}
-    foreach ($entity in (Invoke-ErWebApi $Target 'EntityDefinitions?$select=LogicalName,EntitySetName,PrimaryIdAttribute').value) { $entities[$entity.LogicalName] = $entity }
     $disassociate = [Collections.Generic.HashSet[string]]::new([string[]]@($Plan.Disassociate), [StringComparer]::OrdinalIgnoreCase)
-    $queries = [Collections.Generic.List[object]]::new()
-    $relationshipCount = 0
+
+    # 1. Metadata: relationships of the removal tables in parallel, then the referencing tables in one request.
+    $metadataWatch = [Diagnostics.Stopwatch]::StartNew()
+    $metadataStatistics = [ordered]@{ Requests = 0; Pages = 0; ResponseBytes = [long]0 }
+    $relationships = Get-ErRelationshipMetadata $Target @($removalTables.Name) $read.MaxDop $metadataStatistics
+    $probes = [Collections.Generic.List[object]]::new()
     foreach ($entry in $removalTables) {
-        $ids = @($entry.Removals)
-        $oneToMany = (Invoke-ErWebApi $Target "EntityDefinitions(LogicalName='$($entry.Name)')/OneToManyRelationships?`$select=SchemaName,ReferencingEntity,ReferencingAttribute").value
-        $manyToMany = (Invoke-ErWebApi $Target "EntityDefinitions(LogicalName='$($entry.Name)')/ManyToManyRelationships?`$select=SchemaName,IntersectEntityName,Entity1LogicalName,Entity1IntersectAttribute,Entity2LogicalName,Entity2IntersectAttribute").value
-        $probes = [Collections.Generic.List[object]]::new()
-        foreach ($relationship in $oneToMany) {
-            $probes.Add([pscustomobject]@{ Relationship = $relationship.SchemaName; Entity = $relationship.ReferencingEntity; Attribute = $relationship.ReferencingAttribute; Select = "_$($relationship.ReferencingAttribute)_value"; Kind = '1:N' })
+        foreach ($relationship in $relationships[$entry.Name].OneToMany) {
+            $probes.Add([pscustomobject]@{ Table = $entry.Name; Relationship = $relationship['SchemaName']; Entity = $relationship['ReferencingEntity']; Attribute = $relationship['ReferencingAttribute']
+                    Kind = '1:N'; Behavior = [string]$relationship['CascadeDelete'] })
         }
-        foreach ($relationship in $manyToMany) {
+        foreach ($relationship in $relationships[$entry.Name].ManyToMany) {
             $attributes = @()
-            if ($relationship.Entity1LogicalName -eq $entry.Name) { $attributes += $relationship.Entity1IntersectAttribute }
-            if ($relationship.Entity2LogicalName -eq $entry.Name -and $relationship.Entity2IntersectAttribute -notin $attributes) { $attributes += $relationship.Entity2IntersectAttribute }
-            # Intersect tables of system N:N relationships (listmember, bulkoperationlog) expose their keys as lookups,
-            # which the Web API names _<attribute>_value; generated intersect tables expose plain GUID columns.
-            $other = foreach ($attribute in @($relationship.Entity1IntersectAttribute, $relationship.Entity2IntersectAttribute)) {
-                $key = "$($relationship.IntersectEntityName)|$attribute"
-                if (-not $attributeTypes.ContainsKey($key)) {
-                    $attributeTypes[$key] = (Invoke-ErWebApi $Target "EntityDefinitions(LogicalName='$($relationship.IntersectEntityName)')/Attributes(LogicalName='$attribute')?`$select=AttributeType").AttributeType
-                }
-                if ($attributeTypes[$key] -in 'Lookup', 'Customer', 'Owner') { "_$($attribute)_value" } else { $attribute }
-            }
+            if ($relationship['Entity1LogicalName'] -eq $entry.Name) { $attributes += $relationship['Entity1IntersectAttribute'] }
+            if ($relationship['Entity2LogicalName'] -eq $entry.Name -and $relationship['Entity2IntersectAttribute'] -notin $attributes) { $attributes += $relationship['Entity2IntersectAttribute'] }
             foreach ($attribute in $attributes) {
-                $probes.Add([pscustomobject]@{ Relationship = $relationship.SchemaName; Entity = $relationship.IntersectEntityName; Attribute = $attribute; Select = $attribute; Kind = 'N:N'
-                        Other = @($other) })
+                $probes.Add([pscustomobject]@{ Table = $entry.Name; Relationship = $relationship['SchemaName']; Entity = $relationship['IntersectEntityName']; Attribute = $attribute; Kind = 'N:N'; Behavior = 'N:N' })
             }
         }
-        foreach ($probe in $probes) {
-            $relationshipCount++
-            $definition = $entities[$probe.Entity]
-            if ($script:JoinedSystemTables.ContainsKey($probe.Entity)) {
-                if (-not $definition) {
-                    $failures.Add([pscustomobject]@{ Table = $entry.Name; Relationship = $probe.Relationship; Message = "Referencing table '$($probe.Entity)' has no metadata; references cannot be checked." })
-                    continue
-                }
-                for ($i = 0; $i -lt $ids.Count; $i += $setting.ChunkSize) {
-                    $queries.Add((New-ErJoinedReferenceQuery -Table $entry.Name -Definition $entities[$entry.Name] -Probe $probe -ReferencingDefinition $definition `
-                                -Ids @($ids[$i..([Math]::Min($ids.Count, $i + $setting.ChunkSize) - 1)])))
-                }
-                continue
-            }
-            if (-not $definition -or -not $definition.EntitySetName) {
-                $failures.Add([pscustomobject]@{ Table = $entry.Name; Relationship = $probe.Relationship; Message = "Referencing table '$($probe.Entity)' has no entity set; references cannot be checked." })
-                continue
-            }
-            $columns = @($definition.PrimaryIdAttribute, $probe.Select)
-            if ($probe.Kind -eq 'N:N') { $columns = @($definition.PrimaryIdAttribute) + $probe.Other }
-            if ($script:SystemDependents.ContainsKey($probe.Entity)) { $columns += $script:SystemDependents[$probe.Entity].Columns }
-            for ($i = 0; $i -lt $ids.Count; $i += $setting.ChunkSize) {
-                $chunk = ($ids[$i..([Math]::Min($ids.Count, $i + $setting.ChunkSize) - 1)] | ForEach-Object { "'$_'" }) -join ','
-                $queries.Add([pscustomobject]@{
-                        Table = $entry.Name; Probe = $probe; Definition = $definition; IdProperty = $definition.PrimaryIdAttribute; Joined = $false
-                        Uri   = "$($definition.EntitySetName)?`$select=$(($columns | Select-Object -Unique) -join ',')&`$filter=Microsoft.Dynamics.CRM.In(PropertyName='$($probe.Attribute)',PropertyValues=[$chunk])"
-                    })
-            }
+    }
+    $names = @(@($probes.Entity) + @($removalTables.Name) | Sort-Object -Unique)
+    $entities = @{}
+    $nameChunks = Split-ErIds $names 100
+    foreach ($chunk in $nameChunks) {
+        $filter = ($chunk | ForEach-Object { "LogicalName eq '$_'" }) -join ' or '
+        $response = Invoke-ErWebApi $Target "EntityDefinitions?`$select=LogicalName,EntitySetName,PrimaryIdAttribute,TableType&`$filter=$filter" -Raw
+        $metadataStatistics.Requests++
+        $metadataStatistics.ResponseBytes += [Text.Encoding]::UTF8.GetByteCount([string]$response.Content)
+        foreach ($entity in (ConvertFrom-EquipmentRentalJson ([string]$response.Content))['value']) {
+            $entities[$entity['LogicalName']] = [pscustomobject]@{ LogicalName = $entity['LogicalName']; EntitySetName = $entity['EntitySetName']; PrimaryIdAttribute = $entity['PrimaryIdAttribute']; TableType = $entity['TableType'] }
         }
+    }
+    $statistics.MetadataRequests = $metadataStatistics.Requests
+    $statistics.MetadataMs = $metadataWatch.ElapsedMilliseconds
+    $statistics.Relationships = $probes.Count
+
+    # 2. Strategy per relationship.
+    $completeScan = @{}
+    foreach ($table in $Model.Tables.Values) { if (-not $table.Filter -and $Live.Tables[$table.Name].Foreign -eq 0) { $completeScan[$table.Name] = $true } }
+    if ($Live.ForeignPairs -eq 0) { $completeScan[$Model.Intersect.Name] = $true }
+    $groups = [ordered]@{}
+    $joined = [Collections.Generic.List[object]]::new()
+    $direct = [Collections.Generic.List[object]]::new()
+    foreach ($probe in $probes) {
+        if ($completeScan.ContainsKey($probe.Entity)) { $statistics.Scan++; continue }
+        $definition = $entities[$probe.Entity]
+        if ($script:JoinedSystemTables.ContainsKey($probe.Entity)) {
+            if (-not $definition) { $failures.Add([pscustomobject]@{ Table = $probe.Table; Relationship = $probe.Relationship; Message = "Referencing table '$($probe.Entity)' has no metadata; references cannot be checked." }); continue }
+            $statistics.Joined++
+            $joined.Add($probe)
+            continue
+        }
+        if (-not $definition -or -not $definition.EntitySetName) {
+            $failures.Add([pscustomobject]@{ Table = $probe.Table; Relationship = $probe.Relationship; Message = "Referencing table '$($probe.Entity)' has no entity set; references cannot be checked." })
+            continue
+        }
+        if ($definition.TableType -in 'Elastic', 'Virtual') {
+            # Elastic and virtual tables do not support joins; they are queried per relationship from the start.
+            $direct.Add([pscustomobject]@{ Table = $probe.Table; Relationship = $probe.Relationship; ReferencingTable = $probe.Entity; Probe = $probe; Message = "$($definition.TableType) table" })
+            continue
+        }
+        $statistics.Grouped++
+        if (-not $groups.Contains($probe.Entity)) { $groups[$probe.Entity] = [Collections.Generic.List[object]]::new() }
+        $groups[$probe.Entity].Add($probe)
     }
 
-    $errs = [Collections.Generic.List[object]]::new()
-    $index = 0
-    $answered = [Collections.Generic.HashSet[int]]::new()
-    # Rows of one response page; a scriptblock so follow-up pages share the same classification.
+    # 3. Classification, shared by every strategy. Row is a dictionary in Web API read shape.
     $classify = {
-        param($Query, $Page)
-        foreach ($raw in $Page.value) {
-            $row = if ($Query.Joined) { ConvertFrom-ErJoinedRow $raw } else { $raw }
-            $referencingId = ConvertTo-ErLowerId (Get-ErProperty $row $Query.IdProperty)
-            $allowed = $false
-            if ($Query.Probe.Kind -eq '1:N') {
-                $allowed = $Live.Tables.Contains($Query.Probe.Entity) -and $Live.Tables[$Query.Probe.Entity].Rows.ContainsKey($referencingId)
+        param($Probe, [Collections.IDictionary] $Row, [string] $ReferencingId)
+        $statistics.Rows++
+        $allowed = $false
+        if ($Probe.Kind -eq '1:N') {
+            $allowed = $Live.Tables.Contains($Probe.Entity) -and $Live.Tables[$Probe.Entity].Rows.ContainsKey($ReferencingId)
+        }
+        elseif ($Probe.Entity -eq $Model.Intersect.Name) {
+            $allowed = $disassociate.Contains("$($Row[$Model.Intersect.Attribute1])|$($Row[$Model.Intersect.Attribute2])".ToLowerInvariant())
+        }
+        if (-not $allowed -and $script:SystemDependents.ContainsKey($Probe.Entity) -and (& $script:SystemDependents[$Probe.Entity].Test $Row $context)) {
+            $allowed = $true
+            $systemAllowed[$Probe.Entity] = 1 + $(if ($systemAllowed.Contains($Probe.Entity)) { $systemAllowed[$Probe.Entity] } else { 0 })
+            if ($Probe.Entity -eq 'post') { [void]$wallPosts.Add($ReferencingId) }
+        }
+        if (-not $allowed) {
+            $findings.Add([pscustomobject]@{ Table = $Probe.Table; Relationship = $Probe.Relationship; ReferencingTable = $Probe.Entity; ReferencingId = $ReferencingId
+                    Consequence = $(if ($script:ReferenceConsequences.ContainsKey($Probe.Behavior)) { $script:ReferenceConsequences[$Probe.Behavior] } else { $Probe.Behavior }) })
+        }
+    }
+    $fail = { param($Query, $Message) $failures.Add([pscustomobject]@{ Table = $(if ($Query) { $Query.Table }); Relationship = $(if ($Query) { $Query.Relationship }); Message = $Message }) }
+    $readRows = { param($Root) foreach ($element in $Root.GetProperty('value').EnumerateArray()) { ConvertFrom-ErResponseRow $element } }
+    $dependentColumns = {
+        param([string] $Entity, [switch] $Fetch)
+        $columns = @()
+        if ($script:SystemDependents.ContainsKey($Entity)) {
+            $columns += $script:SystemDependents[$Entity].Columns
+            $columns += if ($Fetch) { $script:SystemDependents[$Entity].Lookups } else { $script:SystemDependents[$Entity].Lookups | ForEach-Object { "_$($_)_value" } }
+        }
+        if ($Entity -eq $Model.Intersect.Name) { $columns += $Model.Intersect.Attribute1, $Model.Intersect.Attribute2 }
+        @($columns | Where-Object { $_ })
+    }
+
+    # 4. Grouped and joined queries, streamed in one wave.
+    $queryWatch = [Diagnostics.Stopwatch]::StartNew()
+    $fetchHeaders = @{ Prefer = $script:FetchPreference }
+    $source = {
+        foreach ($entity in $groups.Keys) {
+            $definition = $entities[$entity]
+            $members = $groups[$entity]
+            for ($start = 0; $start -lt $members.Count; $start += $script:ReferenceLinksPerQuery) {
+                $slice = @($members[$start..([Math]::Min($members.Count, $start + $script:ReferenceLinksPerQuery) - 1)])
+                $links = for ($i = 0; $i -lt $slice.Count; $i++) {
+                    $table = $entities[$slice[$i].Table]
+                    [pscustomobject]@{ Probe = $slice[$i]; Table = $slice[$i].Table; TableId = $table.PrimaryIdAttribute; Attribute = $slice[$i].Attribute; Alias = "l$i"
+                        Scope = $(if ($script:ReferenceScopes[$slice[$i].Table]) { $script:ReferenceScopes[$slice[$i].Table].Fetch } else { '' }) }
+                }
+                $fetch = New-EquipmentRentalGroupedReferenceQuery -Definition $definition -Links $links -Attributes (& $dependentColumns $entity -Fetch)
+                $statistics.GroupedQueries++
+                [pscustomobject]@{ Kind = 'Grouped'; Table = (@($slice.Table | Select-Object -Unique) -join ','); Relationship = (@($slice.Relationship) -join ', '); Entity = $entity; Definition = $definition
+                    Links = $links; Fetch = $fetch; EntitySet = $definition.EntitySetName; Pageable = $true; Page = 1; Headers = $fetchHeaders
+                    Uri = "$($definition.EntitySetName)?fetchXml=$([uri]::EscapeDataString($fetch))" }
             }
-            elseif ($Query.Probe.Entity -eq $Model.Intersect.Name) {
-                $allowed = $disassociate.Contains("$($row.($Model.Intersect.Attribute1))|$($row.($Model.Intersect.Attribute2))".ToLowerInvariant())
-            }
-            if (-not $allowed -and $script:SystemDependents.ContainsKey($Query.Probe.Entity) -and (& $script:SystemDependents[$Query.Probe.Entity].Test $row $context)) {
-                $allowed = $true
-                $systemAllowed[$Query.Probe.Entity] = 1 + $(if ($systemAllowed.Contains($Query.Probe.Entity)) { $systemAllowed[$Query.Probe.Entity] } else { 0 })
-                if ($Query.Probe.Entity -eq 'post') { [void]$wallPosts.Add($referencingId) }
-            }
-            if (-not $allowed) {
-                $findings.Add([pscustomobject]@{ Table = $Query.Table; Relationship = $Query.Probe.Relationship; ReferencingTable = $Query.Probe.Entity; ReferencingId = $referencingId })
+        }
+        foreach ($probe in $joined) {
+            $tableDefinition = $entities[$probe.Table]
+            $chunkSize = (Get-EquipmentRentalStageSetting -Settings $Settings -Table $probe.Table -Operation Read).ChunkSize
+            $chunks = Split-ErIds @($removals[$probe.Table]) $chunkSize
+            foreach ($ids in $chunks) {
+                $fetch = New-EquipmentRentalJoinedReferenceQuery -Definition $tableDefinition -Probe $probe -ReferencingDefinition $entities[$probe.Entity] -Ids $ids
+                $statistics.JoinedQueries++
+                [pscustomobject]@{ Kind = 'Joined'; Table = $probe.Table; Relationship = $probe.Relationship; Probe = $probe; IdProperty = $entities[$probe.Entity].PrimaryIdAttribute
+                    Fetch = $fetch; EntitySet = $tableDefinition.EntitySetName; Pageable = $false; Page = 1; Headers = $fetchHeaders
+                    Uri = "$($tableDefinition.EntitySetName)?fetchXml=$([uri]::EscapeDataString($fetch))" }
             }
         }
     }
-    # -AutoPaginate emits bare pages without ContentId (and unordered under MaxDop), so responses could not be matched
-    # to their query. Pages of 5000 make follow-up pages rare; they are read sequentially for that query. FetchXML
-    # queries ask for 5000 rows; a result with more rows fails the check rather than being read partially.
-    $prefer = @{ Prefer = 'odata.maxpagesize=5000' }
-    $queries | ForEach-Object {
-        $index++
-        $request = [ordered]@{ ContentId = [string]$index; Method = 'GET'; Uri = $_.Uri }
-        if (-not $_.Joined) { $request.Headers = $prefer }
-        $request
-    } |
-        Invoke-DataverseRequest -MaxDop $setting.MaxDop -Connection $Target.Connection -ErrorVariable +errs -ErrorAction SilentlyContinue |
-        ForEach-Object {
-            $position = [int]$_.ContentId
-            $query = $queries[$position - 1]
-            if ($_.Error) { $failures.Add([pscustomobject]@{ Table = $query.Table; Relationship = $query.Probe.Relationship; Message = Format-EquipmentRentalError "$($_.Error)" }); return }
-            [void]$answered.Add($position)
-            if (-not $_.Content) { return }
-            $page = $_.Content | ConvertFrom-Json -Depth 16
-            if ($query.Joined) {
-                $more = $page.PSObject.Properties['@Microsoft.Dynamics.CRM.morerecords']
-                if ($more -and $more.Value) {
-                    $failures.Add([pscustomobject]@{ Table = $query.Table; Relationship = $query.Probe.Relationship; Message = 'More than 5000 joined references; they cannot be checked completely.' })
-                    return
+    $onPage = {
+        param($Query, $Root)
+        foreach ($row in & $readRows $Root) {
+            if ($Query.Kind -eq 'Joined') {
+                $joinedRow = ConvertFrom-ErJoinedRow $row
+                & $classify $Query.Probe $joinedRow (ConvertTo-ErLowerId $joinedRow[$Query.IdProperty])
+                continue
+            }
+            $referencingId = ConvertTo-ErLowerId $row[$Query.Definition.PrimaryIdAttribute]
+            foreach ($link in $Query.Links) {
+                $referenced = ConvertTo-ErLowerId $row["$($link.Alias).$($link.TableId)"]
+                # Rows that reference retained fixture rows (inside the scope but not removed) are not references here.
+                if ($referenced -and $removals[$link.Table].Contains($referenced)) { & $classify $link.Probe $row $referencingId }
+            }
+        }
+        Get-ErNextFetchPage $Root $Query
+    }
+    $onGroupFailure = {
+        param($Query, $Message, $Rejected)
+        # A grouped query Dataverse rejects (for example a table that cannot be joined) falls back to per-relationship
+        # queries, whose failures are reported. A page that cannot be read completely is a failure: rows already
+        # read were classified.
+        if ($Rejected -and $Query -and $Query.Kind -eq 'Grouped') { foreach ($link in $Query.Links) { $statistics.Grouped--; $direct.Add([pscustomobject]@{ Table = $link.Table; Relationship = $link.Probe.Relationship; ReferencingTable = $link.Probe.Entity; Probe = $link.Probe; Message = $Message }) } }
+        else { & $fail $Query $Message }
+    }
+    [void](Invoke-ErReferenceWave -Target $Target -Source $source -MaxDop $read.MaxDop -OnPage $onPage -OnFailure $onGroupFailure -Statistics $statistics)
+
+    # 5. Direct: Web API queries per relationship, Read.ChunkSize removal IDs each, for tables that cannot be joined.
+    if ($direct.Count) {
+        $statistics.Direct = $direct.Count
+        $odataHeaders = @{ Prefer = "odata.maxpagesize=$($script:ReferencePageSize)" }
+        $directSource = {
+            foreach ($item in $direct) {
+                $probe = $item.Probe
+                $definition = $entities[$probe.Entity]
+                $columns = @($definition.PrimaryIdAttribute) + (& $dependentColumns $probe.Entity)
+                $chunkSize = (Get-EquipmentRentalStageSetting -Settings $Settings -Table $probe.Table -Operation Read).ChunkSize
+                $chunks = Split-ErIds @($removals[$probe.Table]) $chunkSize
+                foreach ($ids in $chunks) {
+                    $statistics.DirectQueries++
+                    [pscustomobject]@{ Kind = 'Direct'; Table = $probe.Table; Relationship = $probe.Relationship; Probe = $probe; IdProperty = $definition.PrimaryIdAttribute; Headers = $odataHeaders
+                        Uri = "$($definition.EntitySetName)?`$select=$(($columns | Select-Object -Unique) -join ',')&`$filter=Microsoft.Dynamics.CRM.In(PropertyName='$($probe.Attribute)',PropertyValues=[$(($ids | ForEach-Object { "'$_'" }) -join ',')])" }
                 }
             }
-            while ($page) {
-                & $classify $query $page
-                $next = $page.PSObject.Properties['@odata.nextLink']
-                $page = if ($next -and $next.Value) { Invoke-ErWebApi $Target $next.Value -Headers $prefer } else { $null }
-            }
         }
-    foreach ($record in $errs) {
-        if ($record -isnot [Management.Automation.ErrorRecord]) { continue }
-        $relationship = $null
-        $exception = $record.Exception
-        while ($exception -and -not $relationship) {
-            $operation = Get-ErProperty $exception 'Operation'
-            $position = 0
-            if ($operation -and [int]::TryParse([string](Get-ErProperty $operation 'ContentId'), [ref]$position) -and $position -ge 1 -and $position -le $queries.Count) {
-                [void]$answered.Add(-$position)
-                $relationship = $queries[$position - 1].Probe.Relationship
-            }
-            $exception = $exception.InnerException
+        $directPage = {
+            param($Query, $Root)
+            foreach ($row in & $readRows $Root) { & $classify $Query.Probe $row (ConvertTo-ErLowerId $row[$Query.IdProperty]) }
+            $element = [Text.Json.JsonElement]::new()
+            if ($Root.TryGetProperty('@odata.nextLink', [ref]$element)) { $element.GetString() } else { $null }
         }
-        $failures.Add([pscustomobject]@{ Table = $null; Relationship = $relationship; Message = Format-EquipmentRentalError $record.Exception.Message })
+        $directFailure = { param($Query, $Message) & $fail $Query "Per-relationship query failed: $Message" }
+        [void](Invoke-ErReferenceWave -Target $Target -Source $directSource -MaxDop $read.MaxDop -OnPage $directPage -OnFailure $directFailure -Statistics $statistics)
     }
-    for ($position = 1; $position -le $queries.Count; $position++) {
-        if (-not $answered.Contains($position) -and -not $answered.Contains(-$position)) {
-            $failures.Add([pscustomobject]@{ Table = $queries[$position - 1].Table; Relationship = $queries[$position - 1].Probe.Relationship; Message = 'No response.' })
-        }
-    }
-    # Comments and likes on allowed wall posts are user data that would be cascade-deleted with the post.
-    $postIds = @($wallPosts)
-    $dependentQueries = 0
-    foreach ($dependent in $script:PostDependents) {
-        for ($i = 0; $i -lt $postIds.Count; $i += $setting.ChunkSize) {
-            $chunk = ($postIds[$i..([Math]::Min($postIds.Count, $i + $setting.ChunkSize) - 1)] | ForEach-Object { "'$_'" }) -join ','
-            $dependentQueries++
-            try {
-                $page = Invoke-ErWebApi $Target "$($dependent.EntitySet)?`$select=$($dependent.Id),_$($dependent.Attribute)_value&`$filter=Microsoft.Dynamics.CRM.In(PropertyName='$($dependent.Attribute)',PropertyValues=[$chunk])" -Headers $prefer
-                while ($page) {
-                    foreach ($row in $page.value) {
-                        $findings.Add([pscustomobject]@{ Table = 'post'; Relationship = "$($dependent.Table) on a fixture-wall post"; ReferencingTable = $dependent.Table; ReferencingId = ConvertTo-ErLowerId (Get-ErProperty $row $dependent.Id) })
-                    }
-                    $next = $page.PSObject.Properties['@odata.nextLink']
-                    $page = if ($next -and $next.Value) { Invoke-ErWebApi $Target $next.Value -Headers $prefer } else { $null }
+
+    # 6. Comments and likes on allowed wall posts are user data that would be cascade-deleted with the post.
+    if ($wallPosts.Count) {
+        $odataHeaders = @{ Prefer = "odata.maxpagesize=$($script:ReferencePageSize)" }
+        $dependentSource = {
+            foreach ($dependent in $script:PostDependents) {
+                $chunks = Split-ErIds @($wallPosts) $read.ChunkSize
+                foreach ($ids in $chunks) {
+                    $statistics.DependentQueries++
+                    [pscustomobject]@{ Kind = 'Dependent'; Table = 'post'; Relationship = "$($dependent.Table) on a fixture-wall post"; Dependent = $dependent; Headers = $odataHeaders
+                        Uri = "$($dependent.EntitySet)?`$select=$($dependent.Id),_$($dependent.Attribute)_value&`$filter=Microsoft.Dynamics.CRM.In(PropertyName='$($dependent.Attribute)',PropertyValues=[$(($ids | ForEach-Object { "'$_'" }) -join ',')])" }
                 }
             }
-            catch {
-                $failures.Add([pscustomobject]@{ Table = 'post'; Relationship = $dependent.Table; Message = Format-EquipmentRentalError $_.Exception.Message })
-            }
         }
+        $dependentPage = {
+            param($Query, $Root)
+            foreach ($row in & $readRows $Root) {
+                $statistics.Rows++
+                $findings.Add([pscustomobject]@{ Table = 'post'; Relationship = $Query.Relationship; ReferencingTable = $Query.Dependent.Table; ReferencingId = ConvertTo-ErLowerId $row[$Query.Dependent.Id]; Consequence = $script:ReferenceConsequences['Cascade'] })
+            }
+            $element = [Text.Json.JsonElement]::new()
+            if ($Root.TryGetProperty('@odata.nextLink', [ref]$element)) { $element.GetString() } else { $null }
+        }
+        [void](Invoke-ErReferenceWave -Target $Target -Source $dependentSource -MaxDop $read.MaxDop -OnPage $dependentPage -OnFailure $fail -Statistics $statistics)
     }
-    [pscustomobject]@{ References = $findings; Failures = $failures; Allowed = $systemAllowed; Queries = $queries.Count + $dependentQueries; Relationships = $relationshipCount; Ms = $watch.ElapsedMilliseconds }
+    $statistics.QueryMs = $queryWatch.ElapsedMilliseconds
+    $statistics.Requests += $statistics.MetadataRequests
+    $statistics.ResponseBytes += $metadataStatistics.ResponseBytes
+    & $result
+}
+
+function Format-EquipmentRentalForeignReferenceSummary {
+    <#
+    .SYNOPSIS
+        Console lines summarizing a foreign-reference check: relationships by strategy, requests, payload and time.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Result)
+    $s = $Result.Statistics
+    "Foreign references: {0} relationship(s) in {1:N0} ms; {2} reference(s), {3} failure(s)" -f $Result.Relationships, $Result.Ms, $Result.References.Count, $Result.Failures.Count
+    "  strategies: {0} proven by the scan, {1} grouped in {2} quer(ies), {3} joined in {4} quer(ies), {5} direct in {6} quer(ies); {7} comment/like quer(ies)" -f `
+        $s.Scan, $s.Grouped, $s.GroupedQueries, $s.Joined, $s.JoinedQueries, $s.Direct, $s.DirectQueries, $s.DependentQueries
+    "  requests: {0} ({1} metadata in {2:N0} ms, {3} follow-up page(s)); {4:N0} KB of responses; {5} referencing row(s) classified" -f `
+        $s.Requests, $s.MetadataRequests, $s.MetadataMs, $s.Pages, ($s.ResponseBytes / 1KB), $s.Rows
+    if ($Result.Allowed.Count) { "  allowed system-maintained dependents: {0}" -f (($Result.Allowed.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', ') }
 }
 
 #endregion
@@ -1725,6 +2038,6 @@ Resolve-EquipmentRentalNavigation, Get-EquipmentRentalProvisioningModel, Convert
 Get-EquipmentRentalDatasetIndex, Compare-EquipmentRentalManifest, New-EquipmentRentalLiveState, Get-EquipmentRentalLiveState, New-EquipmentRentalProvisioningPlan,
 Format-EquipmentRentalPlan, Get-EquipmentRentalStage, New-EquipmentRentalUpsertBody, Get-EquipmentRentalStageItem,
 Get-EquipmentRentalFailureKind, Format-EquipmentRentalError, Get-EquipmentRentalFailedId, Invoke-EquipmentRentalWriteStage,
-Find-EquipmentRentalForeignReference, Get-EquipmentRentalManifestHash, New-EquipmentRentalFixtureStamp,
+Find-EquipmentRentalForeignReference, Format-EquipmentRentalForeignReferenceSummary, New-EquipmentRentalGroupedReferenceQuery, New-EquipmentRentalJoinedReferenceQuery, Get-EquipmentRentalManifestHash, New-EquipmentRentalFixtureStamp,
 Test-EquipmentRentalFixtureStampCurrent, Get-EquipmentRentalFixtureStamp, Set-EquipmentRentalFixtureStamp,
 Remove-EquipmentRentalFixtureStamp, Test-EquipmentRentalFixture, Initialize-EquipmentRentalProvisioning, Invoke-EquipmentRentalStagePlan

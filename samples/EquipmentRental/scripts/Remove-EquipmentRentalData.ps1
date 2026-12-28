@@ -70,8 +70,7 @@ if ($plan.Conflicts.Count) {
 $foreign = $null
 if ($plan.Writes) {
     $foreign = Measure-Step 'foreignReferences' { Find-EquipmentRentalForeignReference -Target $target -Model $session.Model -Plan $plan -Live $live -Settings $session.Settings }
-    Write-Host ("Foreign references: {0} relationship(s), {1} quer(ies) in {2:N0} ms; {3} reference(s), {4} failure(s)" -f $foreign.Relationships, $foreign.Queries, $foreign.Ms, $foreign.References.Count, $foreign.Failures.Count)
-    if ($foreign.Allowed.Count) { Write-Host ("  allowed system-maintained dependents: {0}" -f (($foreign.Allowed.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', ')) }
+    Format-EquipmentRentalForeignReferenceSummary $foreign | ForEach-Object { Write-Host $_ }
     if ($foreign.References.Count -or $foreign.Failures.Count) {
         $foreign.References | Select-Object -First 20 | Format-Table -AutoSize | Out-String | Write-Host
         $foreign.Failures | Select-Object -First 20 | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
@@ -83,7 +82,8 @@ $report = [ordered]@{
     runId = $runId; operation = 'remove'; startedOn = $startedOn
     target = [ordered]@{ url = $target.Url; organizationId = "$($target.OrganizationId)" }
     psDataverse = [ordered]@{ version = $session.PSDataverse.Version; path = $session.PSDataverse.Path; source = $session.PSDataverse.Source }
-    plannedWrites = $plan.Writes; foreignReferenceQueries = if ($foreign) { $foreign.Queries } else { 0 }; foreignReferencesAllowed = if ($foreign) { $foreign.Allowed } else { $null }; stages = @(); verification = @(); result = $null; timingsMs = $timings
+    plannedWrites = $plan.Writes; foreignReferenceQueries = if ($foreign) { $foreign.Queries } else { 0 }; foreignReferencesAllowed = if ($foreign) { $foreign.Allowed } else { $null }
+    foreignReferenceCheck = if ($foreign) { $foreign.Statistics } else { $null }; stages = @(); verification = @(); result = $null; timingsMs = $timings
 }
 function Write-Report([string] $Result) {
     $report.result = $Result

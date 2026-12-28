@@ -585,7 +585,7 @@ No new test infrastructure; extend `src/XrmTools.Cli/LiveTests`:
 | 1. Approval | Decisions below resolved | None | **Done** |
 | 2. Generator and core data (offline) | `scripts/EquipmentRental.Data.psm1`, `New-EquipmentRentalData.ps1`, `data/core`, `datasets.json`, manifests, Pester tests, measurement script | None | **Done.** See [Milestone 1](#milestone-1-offline-generation) |
 | 3. Schema and spike | Solution in sandbox, cloned to `solution/src`; cdsproj builds offline; deploy script with target verification. **Spike:** create and update state, `overriddencreatedon`, UpsertMultiple with client IDs on account/contact/custom tables, N:N duplicate behavior, PAC secret handling | Solution import; spike rows in throwaway records, deleted afterwards | Import idempotent; key indexes active; spike findings documented; choice values in `EquipmentRental.Data.psm1` confirmed against the real schema. **Done.** See [Milestone 3](#milestone-3-schema-and-solution-lifecycle) |
-| 4. Provisioning (Minimal, Demo) | `Publish-`/`Test-`/`Remove-EquipmentRentalData.ps1`: guard, ownership and foreign-reference checks, upsert, transitions, verify, stamp, on PSDataverse's streaming bulk operations | Minimal and Demo data | Re-run is a no-op; interrupted run converges on re-run; Demo ↔ Minimal transitions verified; Foreign rows untouched; secrets never logged. **Minimal done (4A)** on PSDataverse 2.0.0-rc2; see [Milestone 4A](#milestone-4a-minimal-provisioning-and-lifecycle). Demo and live transitions pending (4B) |
+| 4. Provisioning (Minimal, Demo) | `Publish-`/`Test-`/`Remove-EquipmentRentalData.ps1`: guard, ownership and foreign-reference checks, upsert, transitions, verify, stamp, on PSDataverse's streaming bulk operations | Minimal and Demo data | Re-run is a no-op; interrupted run converges on re-run; Demo ↔ Minimal transitions verified; Foreign rows untouched; secrets never logged. **Done** on PSDataverse 2.0.0-rc2: Minimal in [4A](#milestone-4a-minimal-provisioning-and-lifecycle), Demo, live transitions and grouped reference checks in [4B](#milestone-4b-demo-transitions-and-reference-check-optimization) |
 | 5. Live fixture tests | `EquipmentRentalFixture`, fixture tests, verifier `-LiveFixture` | None (read-only) | Fail-closed on stamp mismatch; deterministic results; timings recorded |
 | 6. Scale | Standard provisioning and measurement; capacity report; Large only after D5 | Standard (and possibly Large) | Throughput, peak memory, 429 behavior and storage documented; paging and aggregate-limit tests pass |
 | Later | Plugins, Custom APIs, web resources, model-driven app, MCP scenarios on the same solution | Phase-specific | Per roadmap phases 4–7 |
@@ -885,7 +885,7 @@ Cleanup (`6-cleanup`, 49.9 s in total):
 Observations:
 - Fixed overhead (connect plus scan) is about 6 s per run. At Minimal size, account and contact stages are dominated by per-request latency and server-side work. The state stage varies between runs (1.8–3.5 s); one inactive contact has taken up to 2 s to deactivate.
 - The `Batch` association of 23 pairs is the slowest write stage. Larger datasets should measure `Request` with higher concurrency for associations.
-- The foreign-reference check dominates cleanup: every account and contact relationship is probed. Standard (about 2,000 accounts and contacts) would need about 14,000 queries at 50 IDs per query. Before Standard, the check needs to skip relationships whose referencing table is empty, or use larger ID chunks.
+- The foreign-reference check dominates cleanup: every account and contact relationship is probed. Standard (about 2,000 accounts and contacts) would need about 14,000 queries at 50 IDs per query. *Resolved in 4B: the check now sends 146 queries for Minimal and Demo, about 220 for Standard.*
 
 ### Sandbox modifications in milestone 4A
 
@@ -913,10 +913,222 @@ Observations:
   Assumptions: `postregarding` is the removed row's own feed index (one row per regarding record, cascade-deleted with it), and a fixture-wall auto-post is created by SYSTEM, so the post rule cannot require the provisioning identity. Fixture-wall auto-posts are found with a page of 5,000; more fails closed.
 - **No write retries.** PSDataverse never retries writes, and the scripts add none. A throttled or timed-out write is reported as rejected or ambiguous, and a re-run converges. Throttling behavior at volume is a milestone 6 measurement.
 - **`createdon` drift cannot be repaired.** `overriddencreatedon` applies on create only. Verify reports it; fixing it requires removing and reprovisioning.
-- **Transitions are tested offline only.** Demo ↔ Minimal plans are covered by Pester; live transitions belong to milestone 4B. Large cleanup with `BulkDelete` (D8) is not implemented.
+- **Transitions are tested offline only.** Demo ↔ Minimal plans are covered by Pester; live transitions belong to milestone 4B (*done*). Large cleanup with `BulkDelete` (D8) is not implemented.
 - **Recycle-bin entries accumulate** with every cleanup in environments that have the recycle bin enabled. They are harmless to provisioning, but they are environment data the scripts do not remove.
 - **The lifecycle harness snapshot** reads entire sample and account/contact tables. That suits this sandbox, not a large organization.
 - **Minimum PSDataverse version** is still deferred (D10). 2.0.0-rc2 has every capability the default settings need.
+
+## Milestone 4B: Demo, transitions and reference-check optimization
+
+Milestone 4B provisioned Demo, exercised live Minimal ↔ Demo transitions, and rebuilt the foreign-reference check so that its cost no longer grows with the number of removed rows. It used the staged PSDataverse 2.0.0-rc2. Neither PSDataverse nor production Xrm Tools code was changed, and the schema is unchanged.
+
+### Deliverables
+
+- `scripts/EquipmentRental.Provisioning.psm1`: a rewritten foreign-reference check (grouped, joined, direct and scan strategies; paging cookies; cascade consequences; stricter allowances), a summary formatter and Read settings of 250 IDs per query (capped at 400).
+- `Publish-` and `Remove-EquipmentRentalData.ps1`: print the strategy summary and record `foreignReferenceCheck` statistics in the run report.
+- `settings/transitions.json`: a measured, opt-in settings file for dataset transitions. The built-in defaults are unchanged apart from `Read`.
+- `tests/Invoke-EquipmentRentalLifecycle.ps1 -Scenario Transitions`: the eight-step live transition lifecycle.
+- `tests/EquipmentRental.Provisioning.Tests.ps1`: reference-check tests against a simulated Web API that interprets FetchXML and OData queries, paging cookies, the `Prefer` header and rejected queries.
+
+### Investigation
+
+Read-only probes of the sandbox established the following.
+
+**Relationships.** Removing accounts and contacts involves 341 relationships, but only 144 distinct referencing tables:
+
+| Removed table | Relationships | Referencing tables |
+| --- | ---: | ---: |
+| account | 130 | 109 |
+| contact | 142 | 118 |
+| each custom sample table | 10–13 | — |
+
+Cascade-on-delete behaviors: Cascade 184, RemoveLink 91, NoCascade 28, Restrict 16, plus 22 N:N relationships.
+
+**The old design's real cost.** The 4A check sent one OData `In()` query per relationship per 50 IDs. For Standard that is about 13,100 queries, of which about 7,200 come from rentals and rental lines, which the earlier 14,000 estimate counted only partly. Fixture IDs are UUIDv5 hashes, so no ID-range predicate can replace the ID lists.
+
+**Does cascade behavior warrant different strategies? No.** Every behavior harms either foreign data or the run:
+
+| Behavior | Consequence |
+| --- | --- |
+| Cascade | Deletes the foreign row. |
+| RemoveLink | Modifies the foreign row. |
+| Restrict | Fails the delete midway through cleanup. |
+| NoCascade | Leaves a dangling reference that silently reattaches when the deterministic ID is reused. |
+
+Behavior is therefore used only to explain findings (the `Consequence` column), never to skip a relationship.
+
+**Server-side joins.** A FetchXML query rooted at the referencing table, with up to 10 outer `link-entity` joins to account or contact and a root `or` filter of `entityname` conditions, returns exactly the rows that reference a scoped row:
+- The account scope is `accountnumber like 'ER-A%'`; the contact scope is `emailaddress1 like '%@equipmentrental.example'`. Every core and generated key of all four datasets matches.
+- Root lookups come back as `_x_value`; outer-link columns appear only when matched, as `alias.attr`.
+- One query per referencing table replaces one query per relationship per ID chunk, and its count does not depend on how many rows are removed.
+- Rows that reference retained scoped rows (for example Minimal's core records during Demo → Minimal) are ignored after classification.
+
+**Exceptions to joins:**
+- `sharepointdocument` (TableType Standard) rejects joins with 0x80040216.
+- The elastic tables `msdyn_proactive_delivery`, `msdyn_personal_pin`, `msdyn_admin_pin` and `powerpagessiteaifeedback` reject them with 0x80041103.
+
+Both accept OData `In()` queries, so they use the direct strategy. Any other rejection of a grouped query falls back to direct queries, and a failure there blocks the run.
+
+**URL limits.** Dataverse accepted `In()` filters with 600 IDs (23.5 KB) and FetchXML `in` conditions with 450 IDs (28 KB). URLs are limited to about 32 KB. `Read.ChunkSize` now defaults to 250 and is capped at 400.
+
+**A latent 4A defect.** `@Microsoft.Dynamics.CRM.morerecords` and the paging cookie are returned only when the request sends `Prefer: odata.include-annotations` naming them. The 4A fail-closed check on joined queries therefore could never fire.
+- Nothing was missed in practice: at most 13 rows were involved.
+- Every FetchXML query now sends the header.
+- Grouped queries follow paging cookies. The cookie must be URL-decoded twice and XML-escaped.
+- A full page without the annotation fails closed, as does a non-pageable joined query that reports more rows.
+- A test removes the header and must fail.
+
+**Metadata.** The unfiltered `EntityDefinitions` list is 396 KB. Table types are now read with `LogicalName eq … or …` filters of 100 names per request, and relationship metadata is read in parallel.
+
+### Stronger protection
+
+The milestone reviewed two cases that 4A allowed too broadly.
+
+**Fixture addresses modified by others.** `customeraddress` rows 1–3 are created by Dataverse with the account or contact. The probe found all fixture addresses with both `createdby` and `modifiedby` equal to the provisioning application user.
+- The rule now requires both.
+- An address edited by anyone else, including SYSTEM, blocks cleanup, because that edit is user data the cascade would delete.
+
+**Auto-posts unrelated to provisioning.** Fixture-wall auto-posts are created by SYSTEM, with `createdonbehalfby` set to the user whose action triggered them. Their text (`<pi id="Contact.Create.Post">`) mentions only that user.
+- The `post` and `postrole` rules now require `source` = Auto Post, `createdonbehalfby` = the provisioning identity and a regarding row that is being removed.
+- An auto-post triggered by another user's action (for example an assignment) blocks cleanup.
+- Comments and likes on allowed posts still block.
+
+The check refuses to classify rows without a verified user ID. Removals whose key falls outside the scope filters are reported as failures, never skipped.
+
+### Reference-check benchmarks
+
+These are read-only runs of the check alone, in a fresh process. Baseline is the 4A implementation (a snapshot copy) and New is this milestone's, both with default settings. Median of 3 iterations, except the Demo baselines with 2. Queries exclude metadata requests.
+
+| Workload | Version | Median | Queries | HTTP requests | Response bytes | Allocated | Peak working set |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Minimal cleanup (129 rows) | Baseline | 20.6 s | 353 | 405 | 603 KB | 96.8 MB | 216 MB |
+| | New | 5.4 s | 146 | 163 | 220 KB | 85.9 MB | 200 MB |
+| | New, `Read.MaxDop` 16 | 3.0 s | 146 | 163 | 220 KB | 86.2 MB | — |
+| Demo → Minimal (1,069 rows) | Baseline | 32.5 s | 667 | 719 | 1,279 KB | 365.9 MB | 223 MB |
+| | New | 5.2 s | 146 | 163 | 640 KB | 369.1 MB | 216 MB |
+| | New, `Read.MaxDop` 16 | 3.8 s | 146 | 163 | 640 KB | 388.3 MB | 220 MB |
+| Demo cleanup (1,198 rows) | Baseline | 29.2 s | 677 | 729 | 1,433 KB | 410.9 MB | 226 MB |
+| | New | 5.2 s | 146 | 163 | 646 KB | 381.7 MB | 216 MB |
+
+How the new check resolved the 341 relationships:
+
+| Strategy | Relationships | Queries |
+| --- | ---: | ---: |
+| Proven by the scan | 12 | — |
+| Grouped | 318 | 133 |
+| Joined | 5 | 5 |
+| Direct | 6 | 6 |
+| Comment and like checks | — | 2 |
+
+That is 146 queries in total; with relationship and table-type metadata the check sends 163 HTTP requests.
+
+Both versions reached identical conclusions on every workload: no blocking reference, no failure, and the same allowed rows. For Demo removals those were `deleteditemreference` 1,069, `post`, `postregarding` and `postrole` 127 each, and `customeraddress` 346. A paging check with the page size forced to 10 followed 16 cookie pages and returned the same 211 rows.
+
+Observations:
+- Time and query count no longer grow with the number of removed rows. The check is about 4× faster on Minimal and 6× faster on Demo, with half the response bytes.
+- **Allocations did not improve.** They are dominated by per-row PowerShell work and PSDataverse response handling for the classified rows (1,891 rows for Demo), not by the number of queries. The peak working set stays around 215 MB. Streaming queries and single-pass `JsonDocument` parsing keep memory bounded, but per-row cost is the next optimization target.
+- Read and write chunk sizes are now independent: `Read.ChunkSize` controls ID lists, while write stages keep their own settings.
+
+### Lifecycle results
+
+Run `20261228-170057`, default settings, 37 of 37 checks passed. A repeat with `settings/transitions.json` (run `20261228-171053`) also passed all 37 checks.
+
+| Step | Result | Time (default / tuned) |
+| --- | --- | ---: |
+| 1. Verify Minimal | Stamp `complete` for minimal; Test passes | 7.3 / 7.2 s |
+| 2. Minimal → Demo | The dry run plans 1,585 writes, including no row removals, 1,069 creates, 204 associations and 7 disassociations. The transition verifies and the stamp is `complete` for demo. | 8.1 + 58.0 / 8.8 + 42.4 s |
+| 3. Verify Demo | Test passes against `data/manifests/demo.json` | 9.2 / 9.4 s |
+| 4. Re-run | `unchanged`: 0 writes, no write stage, stamp not rewritten | 9.2 / 9.6 s |
+| 5. Drift | A Demo-only rental and a shared core account were edited and one pair was disassociated. Test reports exactly those three; Publish repairs exactly 3 writes; Test passes. | 9.2 + 16.2 + 9.6 s |
+| 6. Demo → Minimal | The dry run's removals equal the Demo-only rows of each table (1,069) and 204 pairs, and 57 shared rows are reconciled. The process was stopped when the rental delete stage started, leaving the stamp `incomplete` for minimal and making Test fail. The re-run converged with 495 remaining writes. | 16.0 + 80.3 + 58.6 / 12.5 + 34.6 + 27.0 s |
+| 7. Verify | Test passes. A live scan finds exactly the Minimal IDs and 23 pairs and no Demo-only fixture rows. The 880 unrelated records are unchanged. | 7.1 s |
+| 8. Back to Demo | Verified, with the stamp `complete` for demo and unrelated data unchanged | 57.7 + 9.6 / 41.2 + 9.8 s |
+
+Before the final runs, two attempts stopped at step 5 because of harness assertion bugs (PowerShell's `-match` on arrays and argument-mode casts). Each time the sandbox was returned to Minimal with a normal `Publish-EquipmentRentalData.ps1 -Dataset minimal`, which also exercised the Demo → Minimal transition with drift present.
+
+The lifecycle runs and the first Demo benchmarks accidentally used a module without the `Prefer` header: an ad-hoc mutation check had not restored it. The safety conclusions are unaffected:
+- Every grouped query fails closed on a full page without the annotation, and none did.
+- The joined queries returned at most 127 rows, far below a page.
+
+The benchmarks and the offline suite were repeated with the restored module and gave identical results; the tables above use the repeat.
+
+### Performance (Demo)
+
+Whole-process phases for the Minimal → Demo transition (step 8) and the Demo → Minimal transition:
+
+| Phase | Minimal → Demo, default | Minimal → Demo, tuned | Demo → Minimal, default | Demo → Minimal, tuned |
+| --- | ---: | ---: | ---: | ---: |
+| Generate and check manifest | 0.6 s | 0.7 s | 0.4 s | 0.5 s |
+| Connect, target, solution | 3.8 s | 3.9 s | 3.7 s | 4.1 s |
+| Scan (11 requests) | 2.4 s | 2.4 s | 3.6 s | 3.7 s |
+| Foreign-reference check | — | — | 6.9 s | 3.9 s |
+| Apply | 43.6 s | 27.2 s | 107.7 s | 33.5 s |
+| Verification scan | 3.7 s | 3.7 s | 2.3 s | 2.4 s |
+| **Total** | **57.2 s** | **41.2 s** | **126.2 s** | **49.8 s** |
+
+Per-stage throughput:
+
+| Stage | Rows | Default (rows/s) | Tuned (rows/s) |
+| --- | ---: | ---: | ---: |
+| Upsert accounts | 35 | 6.0 | 14.6 (chunk 10, dop 8) |
+| Upsert contacts | 92 | 5.9 | 30.6 (chunk 10, dop 8) |
+| Upsert equipment | 138 | 81 | 62 |
+| Deferred primary contacts | 35 | 17 | 17 |
+| Associate equipment–tag (Batch 50) | 204 | 28 | 32 |
+| Upsert rentals | 238 | 106 | 102 |
+| Upsert rental lines | 606 | 158 | 162 |
+| States, rentals (Batch 50) | 209 | 93 | 92 |
+| Disassociate (Request) | 204 | 8.1 | 29.8 (dop 16) |
+| Delete rental lines | 570 | 15.5 | 61.1 (dop 16) |
+| Delete rentals | 225 | 15.7 | 60.9 (dop 16) |
+| Delete equipment | 130 | 15.4 | 58.3 (dop 16) |
+| Delete contacts | 92 | 7.9 | 27.3 (dop 16) |
+| Delete accounts | 35 | 8.4 | 23.1 (dop 16) |
+
+Workload-specific tuning findings, kept out of the built-in defaults:
+- **Account and contact upserts** are limited by server-side work per row, such as auto-posts, addresses and duplicate detection, not by payload size. Smaller chunks with more parallelism (10 × 8) were 2.4–5× faster than chunks of 100 × 4.
+- **Deletes and disassociations** stay individual requests, so a row that is already gone still counts as done. Concurrency 16 made them 3.5–4× faster. Account and contact deletes stay slower because Dataverse cascades their addresses, posts and feed entries.
+- **Custom-table upserts** already reach 100–160 rows/s with `UpsertMultiple` 100 × 4; the tuned file leaves them alone.
+- **Reference queries** gain about 30–45% with `Read.MaxDop` 16.
+
+These numbers come from one sandbox under light load. Higher concurrency spends the service-protection budget faster (6,000 requests per 5 minutes per user), which is why they are an opt-in file rather than defaults.
+
+### Updated Standard estimate
+
+This is a linear extrapolation from the measured per-stage rates. Standard has 38,488 rows (500 accounts, 1,500 contacts, 1,500 equipment, 10,000 rentals, 24,913 rental lines) and 2,297 pairs.
+
+| Operation | Default settings | `settings/transitions.json` | Notes |
+| --- | ---: | ---: | --- |
+| Demo → Standard (about 37,300 creates, 2,100 associations, 8,200 states) | 13–15 min | 10–12 min | Rentals and lines take about 4 min at 100–160 rows/s; states about 1.5 min |
+| Standard → Demo or cleanup (about 37,300 deletes, 2,100 disassociations) | about 45 min | about 12 min, if not throttled | Individual deletes are about 60 requests per second when tuned |
+| Foreign-reference check for Standard removals | about 220 queries, 10–20 s | similar, about 30% faster | It was about 13,100 queries (about 13 min) with the 4A design |
+| Re-run with nothing to do | about 1 min | about 1 min | The scan grows with the full custom tables |
+
+The reference-check estimate: 133 grouped queries plus a few cookie pages for `customeraddress` and `deleteditemreference`. Joined and direct queries grow to about 45, at 250 IDs per query over about 460 accounts and 1,400 contacts. Comment and like checks grow to about 16, and metadata takes 18 requests.
+
+The main uncertainty is throttling. A tuned Standard cleanup would send about 37,000 delete requests at roughly three times the sustained service-protection rate. PSDataverse paces requests, but rejected or ambiguous writes end the run. It is safe to re-run, but it may need several runs. Standard should be measured before the delete defaults or the D8 `BulkDelete` decision for Large are revisited.
+
+### Sandbox modifications in milestone 4B
+
+- **Read-only probes:** relationship and entity metadata; `post`, `postrole`, `postregarding`, `customeraddress` and `deleteditemreference` rows referencing fixture rows; and URL-length, join-rejection and paging probes. None of them wrote anything.
+- **Demo data provisioned:** 1,198 rows and 220 pairs, with a `complete` stamp. Minimal's 129 rows are a subset of them.
+- **Fixture writes:**
+  - Six Minimal → Demo transitions (lifecycle steps 2 and 8) and five Demo → Minimal transitions: two resets after harness failures, two in lifecycle steps 6, and one tuned run.
+  - Two partial lifecycle runs.
+  - Drift edits to fixture rows, each repaired.
+  - One deliberately interrupted transition per lifecycle run, each recovered.
+- **Recycle-bin entries** (`deleteditemreference`) for deleted fixture IDs accumulated with every Demo → Minimal transition: 1,069 per transition.
+- **Untouched:** `XrmToolsIntegration`, other solutions, the 2 pre-existing contacts and all other non-fixture records. The 880-record snapshot was identical at steps 7 and 8 of both lifecycle runs. No schema, solution, environment setting or publish operation was changed or run.
+
+### Limitations and open items
+
+- **Allowance assumptions.** `postregarding` is the removed row's own feed index. Fixture-wall auto-posts are created by SYSTEM on behalf of the triggering user. Any edit of a fixture address by anyone else blocks cleanup, which may be strict for environments with address-sync plugins.
+- **Scope filters are part of the safety argument.** Account and contact keys must keep the `ER-A` prefix and the `@equipmentrental.example` domain. A removal outside the scope fails the check, and an offline test checks every key of all four datasets.
+- **Allocations** of the reference check scale with the number of classified referencing rows (about 370 MB for Demo removals).
+- **Throttling at Standard volume** has not been measured; see the estimate above.
+- **The harness requires Minimal at the start** of the Transitions scenario and is not resumable. After a failure, return to Minimal with `Publish-EquipmentRentalData.ps1 -Dataset minimal`.
+- **Recycle-bin entries accumulate**; they are environment data the scripts do not remove.
+- **Minimum PSDataverse version** is still deferred (D10).
 
 ## Decisions
 

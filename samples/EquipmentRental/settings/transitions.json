@@ -1,0 +1,11 @@
+{
+  "defaults": {
+    "Delete":       { "MaxDop": 16 },
+    "Disassociate": { "MaxDop": 16 },
+    "Read":         { "MaxDop": 16 }
+  },
+  "tables": {
+    "account": { "Upsert": { "ChunkSize": 10, "MaxDop": 8 } },
+    "contact": { "Upsert": { "ChunkSize": 10, "MaxDop": 8 } }
+  }
+}

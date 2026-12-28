@@ -142,9 +142,10 @@ The tests cover deterministic IDs (including an RFC 9562 test vector), byte-iden
 different culture, the committed manifests, referential integrity, key uniqueness, calculations, status and date
 invariants, dataset transitions, ownership classification and validation of invalid core data. The provisioning
 tests cover settings, explicit PSDataverse selection, write payloads, plans, stage order, Demo ↔ Minimal
-transitions, failure accounting with mocked PSDataverse commands, the fixture stamp and manifest verification,
-using environments simulated from generated rows. Together they take about 50 seconds. Large is verified
-separately because it takes about 45 seconds:
+transitions, failure accounting with mocked PSDataverse commands, the foreign-reference check (strategies,
+allowances, paging, rejected queries and fail-closed cases, against a simulated Web API), the fixture stamp and
+manifest verification, using environments simulated from generated rows. Together they take about 40 seconds.
+Large is verified separately because it takes about 45 seconds:
 
 ```powershell
 pwsh ./samples/EquipmentRental/tests/Measure-EquipmentRentalData.ps1
@@ -240,21 +241,31 @@ What a run does:
    `xrmt_FixtureStamp` environment variable definition. Navigation properties are read from live metadata.
 4. **Guard** (read-only). Scan the sample tables and classify every candidate row as Fixture, Conflict or Foreign.
    A conflict (a row using a fixture key or ID that is not a fixture row) stops the run. If rows would be removed,
-   every 1:N and N:N relationship of those tables is queried (about 340 relationships for accounts and contacts).
-   A row outside the fixture that references one of them stops the run, and so does a query that fails or a result
-   that does not fit in one page. Nothing is skipped. The only exceptions are rows Dataverse creates and maintains
-   itself, each checked by value:
-   - Fixed addresses 1–3 (`customeraddress`) created by the provisioning identity.
-   - Activity feed auto-posts (`post` with source Auto Post) on a removed row's wall. Comments and likes on those
-     posts still block.
-   - Recycle-bin entries (`deleteditemreference`) created by the provisioning identity.
-   - The feed index of a removed row (`postregarding`), and post roles (`postrole`) whose post is an auto-post on a
-     removed row's wall.
+   every 1:N and N:N relationship of those tables is checked (about 340 relationships from about 145 referencing
+   tables). A row outside the fixture that references a removed row stops the run, and so does a query that fails,
+   a page that cannot be followed or a removed row outside the fixture's key scope. Nothing is skipped. Each
+   relationship is checked one of four ways, and the summary reports how many used each:
+   - **Scan**: sample tables in which the scan found no foreign rows (and the N:N table when it found no foreign
+     pairs) need no query.
+   - **Grouped**: one FetchXML query per referencing table, with up to 10 outer joins to account or contact limited
+     to the fixture key shape (`accountnumber` `ER-A…`, `emailaddress1` `…@equipmentrental.example`). The number of
+     queries does not grow with the number of removed rows; pages are followed with paging cookies.
+   - **Joined**: `postregarding`, `postrole` and `subscriptionmanuallytrackedobject` refuse direct queries, so they
+     are joined from the removed account or contact, `Read.ChunkSize` IDs per query.
+   - **Direct**: elastic and virtual tables, and tables that reject a grouped query (such as `sharepointdocument`),
+     are queried per relationship with `In()` filters of `Read.ChunkSize` IDs.
 
-   `postregarding`, `postrole` and `subscriptionmanuallytrackedobject` refuse direct queries, so they are checked
-   with a FetchXML join from the account or contact. Any Outlook tracking row
-   (`subscriptionmanuallytrackedobject`), mention, manual post, extra address, activity, note or other user's
-   recycle-bin entry blocks the delete.
+   Findings report what the delete would do to the foreign row according to the relationship's cascade behavior
+   (deleted with it, lookup cleared, delete blocked, or left pointing at an ID the fixture may reuse); every
+   behavior blocks. The only exceptions are rows Dataverse creates and maintains itself, each checked by value:
+   - Fixed addresses 1–3 (`customeraddress`) created **and last modified** by the provisioning identity.
+   - Activity feed auto-posts (`post` with source Auto Post, created on behalf of the provisioning identity) on a
+     removed row's wall. Comments and likes on those posts still block.
+   - Recycle-bin entries (`deleteditemreference`) created by the provisioning identity.
+   - The feed index of a removed row (`postregarding`), and post roles (`postrole`) whose post is such an auto-post.
+
+   Any Outlook tracking row (`subscriptionmanuallytrackedobject`), mention, manual post, auto-post triggered by
+   another user, address edited by anyone else, activity, note or other user's recycle-bin entry blocks the delete.
 5. **Write in dependency order**, streaming rows from the dataset files:
    - Categories (parents first), locations, tags, accounts, contacts (parents first) and equipment.
    - Account primary contacts, then equipment–tag associations (only missing pairs).
@@ -299,12 +310,18 @@ Transport, chunk size and concurrency can be set per table and operation in a JS
 | `Associate` | `Batch`, 50, 4 | `Batch`, `Request` | Equipment–tag pairs |
 | `Disassociate` | `Request`, 1, 4 | `Batch`, `Request` | Removed pairs |
 | `Delete` | `Request`, 1, 4 | `Batch`, `Request` | Removed rows |
-| `Read` | `Request`, 50, 8 | `Request` | IDs per query in the scan and the foreign-reference check |
+| `Read` | `Request`, 250, 8 | `Request` | IDs per query (at most 400) and reference-check concurrency |
 
 `UpsertMultiple` and `UpdateMultiple` stream rows into PSDataverse's bulk commands. `Batch` sends `$batch` change
 sets of `ChunkSize` operations through `Invoke-DataverseRequest`, and `Request` sends individual requests.
 Deletes default to individual requests, because inside a change set one row that is already gone would roll back
 the whole set. Chunking, concurrency and throttling are PSDataverse's; the scripts add no retry loop of their own.
+Read IDs travel in the URL, which Dataverse limits to about 32 KB, hence the cap of 400.
+
+`settings/transitions.json` is a measured example for moving between datasets in the development sandbox: 16
+concurrent deletes, disassociations and reference queries, and account and contact upserts in chunks of 10 with 8
+in parallel. It made Demo → Minimal 2.5× faster and Minimal → Demo 1.4× faster. It is not the default: the right
+concurrency depends on the environment's service-protection limits and on other load.
 
 ### Lifecycle check
 
@@ -327,6 +344,30 @@ run `Remove-EquipmentRentalData.ps1` first. It leaves Minimal provisioned.
 ./samples/EquipmentRental/tests/Invoke-EquipmentRentalLifecycle.ps1 -EnvironmentUrl '<url>' -OrganizationId '<id>' -PSDataverseModulePath '<path>'
 ```
 
-Typical Minimal timings in the development sandbox are about 27 s to provision (178 writes, of which about 15 s
-is writing), 7 s to verify or re-run with nothing to do, and 45–50 s to clean up (21 s of which is the
-foreign-reference check).
+`-Scenario Transitions` exercises dataset transitions instead, starting from a complete Minimal fixture:
+
+1. Verify Minimal.
+2. Minimal → Demo, after a dry run that must plan no row removals.
+3. Verify Demo.
+4. Idempotent re-run.
+5. Drift on a Demo-only rental, a shared account and a pair, then repair.
+6. Demo → Minimal, after a dry run whose removals must equal the Demo-only rows, interrupted during the rental
+   deletes and then recovered.
+7. Verify that exactly the Minimal rows and pairs remain and unrelated data is unchanged.
+8. Back to Demo, which it leaves provisioned.
+
+```powershell
+./samples/EquipmentRental/tests/Invoke-EquipmentRentalLifecycle.ps1 -Scenario Transitions -EnvironmentUrl '<url>' -OrganizationId '<id>' -PSDataverseModulePath '<path>' [-SettingsPath ./samples/EquipmentRental/settings/transitions.json]
+```
+
+Typical timings in the development sandbox:
+
+| Run | Default settings | `settings/transitions.json` |
+| --- | ---: | ---: |
+| Provision Minimal from empty (178 writes) | 27 s | — |
+| Verify, or re-run with nothing to do (Minimal / Demo) | 7 s / 9 s | 7 s / 9 s |
+| Clean up Minimal | 45–50 s before this milestone's 15 s reference-check saving | — |
+| Minimal → Demo (1,585 writes) | 57–66 s | 41–42 s |
+| Demo → Minimal (1,337 writes, 1,069 rows deleted) | 126–182 s | 50 s |
+
+The foreign-reference check takes about 5 s (146 queries) for both Minimal and Demo removals.
