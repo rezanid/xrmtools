@@ -42,9 +42,11 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
-            <!-- Two-row navigation header: the environment, then the solution filter with refresh. -->
-            <ui:EnvironmentPicker x:Name="EnvironmentPicker" Margin="6,3,6,0"/>
             <Grid x:Name="ExplorerHeader" Margin="6,3,6,3">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
@@ -62,32 +64,8 @@
                     </ctrls:Button.Style>
                     <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Refresh}"/>
                 </ctrls:Button>
-                <ctrls:Button x:Name="SolutionButton" Grid.Column="1" MinWidth="0" Padding="6,1"
-                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsEnabled="{Binding CanPickSolution}"
-                              ToolTip="{Binding SolutionCaption}" AutomationProperties.Name="{Binding SolutionCaption, StringFormat='Solution filter: {0}'}"
-                              Click="SolutionButton_Click">
-                    <ctrls:Button.Style>
-                        <Style TargetType="{x:Type ctrls:Button}" BasedOn="{StaticResource {x:Type ctrls:Button}}">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding Collection}" Value="{x:Null}">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ctrls:Button.Style>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="{Binding SolutionCaption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                        <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" StrokeThickness="1" Margin="6,0,0,0"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ctrls:Button}}}"
-                              VerticalAlignment="Center"/>
-                    </Grid>
-                </ctrls:Button>
-                <WrapPanel x:Name="CollectionHeader" Grid.Column="1" DataContext="{Binding Collection}">
+                <ui:EnvironmentPicker x:Name="EnvironmentPicker" Grid.Column="1"/>
+                <WrapPanel x:Name="CollectionHeader" Grid.Row="1" Grid.ColumnSpan="2" DataContext="{Binding Collection}">
                     <WrapPanel.Style>
                         <Style TargetType="WrapPanel">
                             <Style.Triggers>
@@ -182,21 +160,6 @@
                 </HierarchicalDataTemplate>
             </ctrls:TreeView.ItemTemplate>
         </ctrls:TreeView>
-        <ctrls:Popup x:Name="SolutionPicker" PlacementTarget="{Binding ElementName=SolutionButton}"
-                     Placement="Bottom" AllowsTransparency="True" StaysOpen="False"
-                     FocusOnOpen="True" PreviewKeyDown="SolutionPicker_PreviewKeyDown">
-            <Border x:Name="SolutionPickerContent" MinWidth="240" Padding="8">
-                <StackPanel>
-                    <ctrls:TextBox x:Name="SolutionSearch" HintText="Filter solutions" AutomationProperties.Name="Filter solutions"
-                                   ToolTip="Search by display name or unique name" TextChanged="SolutionSearch_TextChanged" />
-                    <TextBlock x:Name="SolutionPickerStatus" Visibility="Collapsed" Margin="4,6,4,0"
-                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                    <ctrls:ListBox x:Name="SolutionList" DisplayMemberPath="Caption" MaxHeight="320" Margin="0,4,0,0"
-                                   AutomationProperties.Name="Dataverse solutions" IsTextSearchEnabled="False"
-                                   PreviewMouseLeftButtonUp="SolutionList_PreviewMouseLeftButtonUp" />
-                </StackPanel>
-            </Border>
-        </ctrls:Popup>
         <ContentControl x:Name="CollectionHost" Grid.Row="1" Content="{Binding Collection}" ContentTemplate="{StaticResource CollectionWorkspaceTemplate}">
             <ContentControl.Style><Style TargetType="ContentControl"><Style.Triggers>
                 <DataTrigger Binding="{Binding Collection}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>

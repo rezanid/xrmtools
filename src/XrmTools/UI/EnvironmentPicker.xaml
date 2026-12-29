@@ -7,6 +7,8 @@
              xmlns:catalog="clr-namespace:Microsoft.VisualStudio.Imaging;assembly=Microsoft.VisualStudio.ImageCatalog"
              xmlns:imaging="clr-namespace:Microsoft.VisualStudio.Imaging;assembly=Microsoft.VisualStudio.Imaging"
              xmlns:ctrls="clr-namespace:XrmTools.Shell.Controls"
+             xmlns:styles="clr-namespace:XrmTools.Shell.Styles"
+             xmlns:cvrts="clr-namespace:XrmTools.Shell.Converters"
              mc:Ignorable="d"
              UseLayoutRounding="True"
              d:DesignWidth="320">
@@ -28,32 +30,49 @@
         </Style>
     </UserControl.Resources>
     <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <!-- Same 28x24 slot as the refresh button below, so both rows align. -->
-        <Border Width="28" Height="24" Margin="0,0,3,0">
-            <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Web}"/>
-        </Border>
-        <ctrls:Button x:Name="PickerButton" Grid.Column="1" MinWidth="0" Padding="6,1"
-                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                      ToolTip="{Binding CaptionToolTip}" Click="PickerButton_Click">
+        <Border x:Name="PickerSurface" MinWidth="0" CornerRadius="{x:Static styles:CornerRadii.M}"
+                Background="{DynamicResource {x:Static styles:ShellColors.ControlFillDefaultBrushKey}}"
+                BorderBrush="{DynamicResource {x:Static styles:ShellColors.ControlStrokeDefaultBrushKey}}"
+                BorderThickness="{x:Static styles:StrokeWidths.Thin}">
             <Grid>
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding Caption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" StrokeThickness="1" Margin="6,0,0,0" VerticalAlignment="Center"
-                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ctrls:Button}}}"/>
+                <ctrls:Button x:Name="PickerButton" Kind="Subtle" MinWidth="0" Padding="5,1" HorizontalContentAlignment="Stretch"
+                              MaxWidth="{Binding ActualWidth, ElementName=PickerSurface, Converter={x:Static cvrts:Converters.MultiplyConverter}, ConverterParameter=0.65}"
+                              ToolTip="{Binding CaptionToolTip}" Click="PickerButton_Click">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <imaging:CrispImage Width="16" Height="16" Margin="0,0,5,0" Moniker="{x:Static catalog:KnownMonikers.Web}"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Caption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </Grid>
+                </ctrls:Button>
+                <TextBlock Grid.Column="1" Text="›" VerticalAlignment="Center" IsHitTestVisible="False"
+                           Foreground="{DynamicResource {x:Static styles:ShellColors.TextFillSecondaryBrushKey}}"/>
+                <ctrls:Button x:Name="SolutionButton" Grid.Column="2" Kind="Subtle" MinWidth="0" Padding="5,1"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                              IsEnabled="{Binding CanPickSolution}" ToolTip="{Binding SolutionCaption}"
+                              AutomationProperties.Name="{Binding SolutionCaption, StringFormat='Solution filter: {0}'}"
+                              Click="SolutionButton_Click">
+                    <TextBlock Text="{Binding SolutionCaption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </ctrls:Button>
+                <ctrls:Button x:Name="ChevronButton" Grid.Column="3" Kind="Subtle" MinWidth="24" Padding="5,1"
+                              Click="ChevronButton_Click">
+                    <Path Data="M 0 0 L 4 4 L 8 0" StrokeThickness="1" VerticalAlignment="Center"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ctrls:Button}}}"/>
+                </ctrls:Button>
             </Grid>
-        </ctrls:Button>
-        <ctrls:Popup x:Name="Dropdown" PlacementTarget="{Binding ElementName=PickerButton}" Placement="Bottom"
+        </Border>
+        <ctrls:Popup x:Name="Dropdown" PlacementTarget="{Binding ElementName=PickerSurface}" Placement="Bottom"
                      AllowsTransparency="True" StaysOpen="False" FocusOnOpen="True"
-                     PreviewKeyDown="Dropdown_PreviewKeyDown" Closed="Dropdown_Closed">
+                     PreviewKeyDown="Dropdown_PreviewKeyDown">
             <Border x:Name="DropdownContent" MinWidth="260" Padding="8">
-                <StackPanel>
+                <ctrls:TabControl x:Name="Tabs" TabStripPlacement="Top" SelectionChanged="Tabs_SelectionChanged">
+                  <ctrls:TabItem x:Name="EnvironmentsTab">
+                   <StackPanel>
                     <ctrls:TextBox x:Name="Filter" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"/>
                     <TextBlock x:Name="NoMatches" Margin="4,6,4,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                                Foreground="{DynamicResource {x:Static p:EnvironmentColors.SystemGrayTextBrushKey}}">
@@ -72,7 +91,7 @@
                                    IsTextSearchEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                    PreviewMouseLeftButtonUp="List_PreviewMouseLeftButtonUp">
                         <ctrls:ListBox.ItemContainerStyle>
-                            <Style TargetType="{x:Type ListBoxItem}" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                            <Style TargetType="{x:Type ctrls:ListBoxItem}" BasedOn="{x:Static styles:ShellStyles.ListBoxItem}">
                                 <Setter Property="AutomationProperties.Name" Value="{Binding AutomationName}"/>
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                             </Style>
@@ -93,8 +112,9 @@
                                         <TextBlock x:Name="ChoiceName" Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
                                         <TextBlock Text="{Binding Host}" TextTrimming="CharacterEllipsis" Opacity="0.75"/>
                                     </StackPanel>
-                                    <imaging:CrispImage Grid.Column="2" Width="16" Height="16" VerticalAlignment="Top" Margin="0,1,0,0"
-                                                        Moniker="{Binding StatusMoniker}" ToolTip="{Binding StatusText}"/>
+                                    <imaging:CrispImage x:Name="IdentityIcon" Grid.Column="2" Width="16" Height="16" VerticalAlignment="Top" Margin="0,1,0,0"
+                                                        Moniker="{Binding StatusMoniker}" ToolTip="{Binding StatusText}"
+                                                        Visibility="{Binding IsSignedIn, Converter={StaticResource Visible}}"/>
                                 </Grid>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsCurrent}" Value="True">
@@ -106,32 +126,50 @@
                     </ctrls:ListBox>
 
                     <!-- Actions for the current environment. Rendering reads the known status only; no authentication. -->
-                    <StackPanel DataContext="{Binding Current}">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
+                    <ctrls:Separator x:Name="ActionsSeparator" Margin="0,6">
+                        <ctrls:Separator.Style>
+                            <Style TargetType="{x:Type ctrls:Separator}" BasedOn="{StaticResource {x:Type ctrls:Separator}}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding}" Value="{x:Null}">
-                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Visibility, ElementName=SignInButton}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Visibility, ElementName=SwitchAccountButton}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Visibility, ElementName=SignOutButton}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Visibility, ElementName=EditButton}" Value="Visible"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
                                 </Style.Triggers>
                             </Style>
-                        </StackPanel.Style>
-                        <ctrls:Separator Margin="0,6"/>
-                        <TextBlock x:Name="CurrentHeading" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" Margin="6,0,6,2" FontWeight="SemiBold"
-                                   ToolTip="{Binding Url}"/>
-                    </StackPanel>
+                        </ctrls:Separator.Style>
+                    </ctrls:Separator>
                     <StackPanel x:Name="CurrentActions">
                         <ctrls:Button x:Name="SignInButton" Style="{StaticResource ActionButton}" Command="{Binding SignInCommand}"/>
                         <ctrls:Button x:Name="SwitchAccountButton" Style="{StaticResource ActionButton}" Command="{Binding SwitchAccountCommand}"/>
                         <ctrls:Button x:Name="SignOutButton" Style="{StaticResource ActionButton}" Command="{Binding SignOutCommand}"/>
-                        <ctrls:Button x:Name="EditButton" Style="{StaticResource ActionButton}" Command="{Binding EditCommand}"
-                                      Visibility="{Binding Current.IsApplication, Converter={StaticResource Visible}, FallbackValue=Collapsed}"/>
-                        <ctrls:Button x:Name="TestButton" Style="{StaticResource ActionButton}" Command="{Binding TestConnectionCommand}"/>
+                        <ctrls:Button x:Name="EditButton" Command="{Binding EditCommand}">
+                            <ctrls:Button.Style>
+                                <Style TargetType="{x:Type ctrls:Button}" BasedOn="{StaticResource ActionButton}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Current}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ctrls:Button.Style>
+                        </ctrls:Button>
                     </StackPanel>
                     <ctrls:Separator Margin="0,6"/>
                     <ctrls:Button x:Name="AddButton" Style="{StaticResource ActionButton}" Command="{Binding AddCommand}"/>
                     <ctrls:Button x:Name="ManageButton" Style="{StaticResource ActionButton}" Command="{Binding ManageCommand}"/>
-                </StackPanel>
+                   </StackPanel>
+                  </ctrls:TabItem>
+                  <ctrls:TabItem x:Name="SolutionsTab" IsEnabled="{Binding CanShowSolutionPicker}">
+                   <StackPanel>
+                    <ctrls:TextBox x:Name="SolutionSearch" HintText="Filter solutions" AutomationProperties.Name="Filter solutions"
+                                   ToolTip="Search by display name or unique name" TextChanged="SolutionSearch_TextChanged"/>
+                    <TextBlock x:Name="SolutionPickerStatus" Visibility="Collapsed" Margin="4,6,4,0"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    <ctrls:ListBox x:Name="SolutionList" DisplayMemberPath="Caption" MaxHeight="280" Margin="0,4,0,0"
+                                   AutomationProperties.Name="Dataverse solutions" IsTextSearchEnabled="False"
+                                   PreviewMouseLeftButtonUp="SolutionList_PreviewMouseLeftButtonUp"/>
+                   </StackPanel>
+                  </ctrls:TabItem>
+                </ctrls:TabControl>
             </Border>
         </ctrls:Popup>
     </Grid>

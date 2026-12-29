@@ -369,6 +369,15 @@ Input file path: {0}</value>
   <data name="Picker.FilterHint" xml:space="preserve">
     <value>Filter environments</value>
   </data>
+  <data name="Picker.EnvironmentsTab" xml:space="preserve">
+    <value>Environments</value>
+  </data>
+  <data name="Picker.SolutionsTab" xml:space="preserve">
+    <value>Solutions</value>
+  </data>
+  <data name="Picker.OpenNavigation" xml:space="preserve">
+    <value>Open environment and solution navigation</value>
+  </data>
   <data name="Picker.FilterToolTip" xml:space="preserve">
     <value>Search by name or URL</value>
   </data>

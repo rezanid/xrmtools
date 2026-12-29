@@ -4,10 +4,21 @@ namespace XrmTools.Tests.UI;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Microsoft.VisualStudio.Imaging;
+using Moq;
 using Xunit;
+using XrmTools.DataverseExplorer.Models;
+using XrmTools.DataverseExplorer.Services;
+using XrmTools.DataverseExplorer.ViewModels;
 using XrmTools.Environments;
+using XrmTools.Logging.Compatibility;
+using XrmTools.Shell.Styles;
 using XrmTools.Tests.Environments;
 using XrmTools.UI;
 
@@ -42,7 +53,7 @@ public sealed class EnvironmentPickerTests
 
         await picker.LoadAsync();
         picker.Query = "contoso";
-        _ = picker.Environments.Select(choice => (choice.StatusText, choice.AutomationName, choice.Heading, choice.StatusMoniker)).ToList();
+        _ = picker.Environments.Select(choice => (choice.StatusText, choice.AutomationName, choice.IsSignedIn, choice.StatusMoniker)).ToList();
 
         Assert.Empty(backend.Operations);
         Assert.Equal(1, actions.Reads);
@@ -91,7 +102,7 @@ public sealed class EnvironmentPickerTests
         var unknown = picker.Current!;
         Assert.False(unknown.HasStatus);
         Assert.Equal("Status unknown", unknown.StatusText);
-        Assert.Equal(Microsoft.VisualStudio.Imaging.KnownMonikers.OnlineStatusUnknown, unknown.StatusMoniker);
+        Assert.False(unknown.IsSignedIn);
         // Unknown offers both directions; nothing is claimed about the session.
         Assert.True(unknown.CanSignIn && unknown.CanSignOut && !unknown.CanSwitchAccount);
 
@@ -100,7 +111,7 @@ public sealed class EnvironmentPickerTests
 
         Assert.Equal("Signed out", picker.Current!.StatusText);
         Assert.True(picker.Current.CanSignIn && !picker.Current.CanSignOut && !picker.Current.CanSwitchAccount);
-        Assert.Equal(Microsoft.VisualStudio.Imaging.KnownMonikers.OnlineStatusOffline, picker.Current.StatusMoniker);
+        Assert.False(picker.Current.IsSignedIn);
         Assert.Equal(new[] { "auth.signOut" }, backend.Operations);
     }
 
@@ -115,11 +126,30 @@ public sealed class EnvironmentPickerTests
 
         var current = picker.Current!;
         Assert.Equal("Signed in as ada@contoso.com", current.StatusText);
-        Assert.Equal("Contoso Dev · Signed in as ada@contoso.com", current.Heading);
+        Assert.True(current.IsSignedIn);
+        Assert.Equal(Microsoft.VisualStudio.Imaging.KnownMonikers.Account, current.StatusMoniker);
+        Assert.Contains("ada@contoso.com", current.AutomationName);
+        Assert.Contains("ada@contoso.com", picker.CaptionToolTip);
         Assert.True(picker.SwitchAccountCommand.CanExecute(null));
         Assert.True(picker.SignOutCommand.CanExecute(null));
         Assert.False(picker.SignInCommand.CanExecute(null));
         Assert.True(picker.TestConnectionCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task AuthenticationChangeRefreshesClosedSelectorTooltip()
+    {
+        var (picker, _, backend, coordinator) = Create(Dev);
+        await picker.LoadAsync();
+        var changed = new List<string?>();
+        picker.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        backend.Prepare = _ => Task.FromResult("b1");
+        backend.Account = "ada@contoso.com";
+        await coordinator.PrepareAsync(Dev, false, Token);
+        picker.OnAuthenticationChanged(DevId);
+
+        Assert.Contains(nameof(picker.CaptionToolTip), changed);
+        Assert.Contains("ada@contoso.com", picker.CaptionToolTip);
     }
 
     [Fact]
@@ -137,6 +167,132 @@ public sealed class EnvironmentPickerTests
 
         await picker.EditCommand.ExecuteAsync(null);
         Assert.Equal(new[] { "edit:Build" }, actions.Calls);
+    }
+
+    [Fact]
+    public async Task AuthenticatedApplicationUsesApplicationIconAndKnownIdentity()
+    {
+        var (picker, _, backend, coordinator) = Create(App);
+        backend.Prepare = _ => Task.FromResult("app-binding");
+        backend.Account = "application identity";
+        await coordinator.PrepareAsync(App, false, Token);
+        await picker.LoadAsync();
+
+        Assert.True(picker.Current!.IsSignedIn);
+        Assert.Equal(Microsoft.VisualStudio.Imaging.KnownMonikers.Application, picker.Current.StatusMoniker);
+        Assert.Contains("application identity", picker.Current.StatusText);
+        Assert.Contains("application identity", picker.Current.AutomationName);
+    }
+
+    [Fact]
+    public void PickerUsesThemedItemsAndShowsContextSeparatorOnlyForActions() => OnSta(() =>
+    {
+        var (model, actions, _, _) = Create(null);
+        model.LoadAsync().GetAwaiter().GetResult();
+        var picker = new EnvironmentPicker { DataContext = model };
+        var list = Assert.IsType<XrmTools.Shell.Controls.ListBox>(picker.FindName("List"));
+        var separator = Assert.IsType<XrmTools.Shell.Controls.Separator>(picker.FindName("ActionsSeparator"));
+        PumpBindings();
+
+        Assert.Equal(typeof(XrmTools.Shell.Controls.ListBoxItem), list.ItemContainerStyle.TargetType);
+        Assert.Same(ShellStyles.ListBoxItem, list.ItemContainerStyle.BasedOn);
+        Assert.Equal(Visibility.Collapsed, separator.Visibility);
+        Assert.Null(picker.FindName("TestButton"));
+        Assert.Null(picker.FindName("CurrentHeading"));
+
+        actions.Snapshot = actions.Snapshot with { Selected = Dev };
+        model.LoadAsync().GetAwaiter().GetResult();
+        PumpBindings();
+        Assert.Equal(Visibility.Visible, separator.Visibility);
+
+        actions.Snapshot = actions.Snapshot with { Selected = App };
+        model.LoadAsync().GetAwaiter().GetResult();
+        PumpBindings();
+        Assert.Equal(Visibility.Visible, separator.Visibility);
+        var edit = Assert.IsType<XrmTools.Shell.Controls.Button>(picker.FindName("EditButton"));
+        edit.IsEnabled = false;
+        PumpBindings();
+        Assert.Equal(Visibility.Collapsed, separator.Visibility);
+    });
+
+    [Fact]
+    public void IdentityIconIsVisibleOnlyForKnownAuthenticatedSessions() => OnSta(() =>
+    {
+        var picker = new EnvironmentPicker();
+        var list = Assert.IsType<XrmTools.Shell.Controls.ListBox>(picker.FindName("List"));
+        var content = Assert.IsType<Grid>(list.ItemTemplate.LoadContent());
+        var icon = Assert.IsType<CrispImage>(content.FindName("IdentityIcon"));
+        var choice = new EnvironmentChoice(Dev);
+        content.DataContext = choice;
+        PumpBindings();
+
+        Assert.Equal(Visibility.Collapsed, icon.Visibility);
+        choice.Status = new(AuthenticationState.SignInRequired, Reason: "noSession");
+        PumpBindings();
+        Assert.Equal(Visibility.Collapsed, icon.Visibility);
+        choice.Status = new(AuthenticationState.SignedIn, "ada@contoso.com");
+        PumpBindings();
+        Assert.Equal(Visibility.Visible, icon.Visibility);
+        Assert.Equal(KnownMonikers.Account, icon.Moniker);
+        Assert.Equal("Signed in as ada@contoso.com", icon.ToolTip);
+        choice.Status = new(AuthenticationState.CredentialsUnavailable);
+        PumpBindings();
+        Assert.Equal(Visibility.Collapsed, icon.Visibility);
+    });
+
+    [Fact]
+    public void NavigationTabsLoadSolutionsLazilyAndKeepIndependentFilters() => OnSta(() =>
+    {
+        var (model, _, backend, _) = Create(Dev);
+        model.LoadAsync().GetAwaiter().GetResult();
+        var data = new Mock<IExplorerDataService>(MockBehavior.Strict);
+        data.Setup(service => service.ListSolutionsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new ExplorerSolution(Guid.NewGuid(), "Sales", "sales"), new ExplorerSolution(Guid.NewGuid(), "Core", "core")]);
+        using var explorer = new DataverseExplorerViewModel([], Mock.Of<ILogger>(),
+            getEnvironment: () => Task.FromResult<DataverseEnvironment?>(Dev), data: data.Object);
+        explorer.RefreshAsync().GetAwaiter().GetResult();
+        var picker = new EnvironmentPicker { DataContext = model };
+        picker.SetExplorer(explorer);
+        var tabs = Assert.IsType<XrmTools.Shell.Controls.TabControl>(picker.FindName("Tabs"));
+        var search = Assert.IsType<XrmTools.Shell.Controls.TextBox>(picker.FindName("SolutionSearch"));
+        var choices = Assert.IsType<XrmTools.Shell.Controls.ListBox>(picker.FindName("SolutionList"));
+
+        model.Query = "fabrikam";
+        picker.OpenTabAsync(0).GetAwaiter().GetResult();
+        Assert.Equal(0, tabs.SelectedIndex);
+        data.Verify(service => service.ListSolutionsAsync(It.IsAny<CancellationToken>()), Times.Never);
+        picker.OpenTabAsync(1).GetAwaiter().GetResult();
+        Assert.Equal(1, tabs.SelectedIndex);
+        search.Text = "sales";
+        Assert.Equal(2, choices.Items.Count);
+        picker.OpenTabAsync(0).GetAwaiter().GetResult();
+        Assert.Equal("fabrikam", model.Query);
+        picker.OpenTabAsync(1).GetAwaiter().GetResult();
+        Assert.Equal("sales", search.Text);
+        Assert.Equal(2, choices.Items.Count);
+        data.Verify(service => service.ListSolutionsAsync(It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Empty(backend.Operations);
+    });
+
+    private static void PumpBindings()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void OnSta(Action action)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { action(); }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "Picker test timed out.");
+        if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     [Fact]

@@ -794,6 +794,12 @@ namespace XrmTools.Resources {
             }
         }
 
+        internal static string Picker_EnvironmentsTab => ResourceManager.GetString("Picker.EnvironmentsTab", resourceCulture);
+
+        internal static string Picker_SolutionsTab => ResourceManager.GetString("Picker.SolutionsTab", resourceCulture);
+
+        internal static string Picker_OpenNavigation => ResourceManager.GetString("Picker.OpenNavigation", resourceCulture);
+
         /// <summary>
         ///   Looks up a localized string similar to Filter environments.
         /// </summary>

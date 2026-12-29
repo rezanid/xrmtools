@@ -22,6 +22,7 @@ using XrmTools.OData;
 using XrmTools.WebApi;
 using XrmTools.WebApi.Entities;
 using XrmTools.Services;
+using XrmTools.UI;
 
 public sealed class ExplorerTests
 {
@@ -54,27 +55,28 @@ public sealed class ExplorerTests
             Mock.Of<ILogger>(),
             getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(new Uri("https://contoso.crm.dynamics.com"))), data: data.Object);
         var view = new DataverseExplorerWindowControl { DataContext = vm };
-        var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(view.FindName("SolutionPicker"));
-        var search = Assert.IsType<XrmTools.Shell.Controls.TextBox>(view.FindName("SolutionSearch"));
-        var choices = Assert.IsType<XrmTools.Shell.Controls.ListBox>(view.FindName("SolutionList"));
+        var navigation = view.EnvironmentPicker;
+        var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(navigation.FindName("Dropdown"));
+        var search = Assert.IsType<XrmTools.Shell.Controls.TextBox>(navigation.FindName("SolutionSearch"));
+        var choices = Assert.IsType<XrmTools.Shell.Controls.ListBox>(navigation.FindName("SolutionList"));
 
         vm.RefreshAsync().GetAwaiter().GetResult();
         Assert.False(picker.IsOpen);
-        view.ToggleSolutionPickerAsync().GetAwaiter().GetResult();
+        navigation.ToggleSolutionPickerAsync().GetAwaiter().GetResult();
         Assert.Equal(2, choices.Items.Count);
         search.Text = "other";
         Assert.Single(choices.Items);
         search.Text = "contoso";
         Assert.Equal(2, choices.Items.Count);
-        view.ApplySolutionAsync(solution).GetAwaiter().GetResult();
+        navigation.ApplySolutionAsync(solution).GetAwaiter().GetResult();
         Assert.Null(vm.Solution);
         Assert.All(vm.RootNodes, root => Assert.Empty(root.Children));
-        view.ApplySolutionAsync(solution).GetAwaiter().GetResult();
+        navigation.ApplySolutionAsync(solution).GetAwaiter().GetResult();
         Assert.False(picker.IsOpen);
         Assert.Same(solution, vm.Solution);
         Assert.Equal(new[] { "Contoso package", "Contoso assembly", "Account" },
             vm.RootNodes.Select(root => Assert.Single(root.Children).DisplayName));
-        view.ApplySolutionAsync(null).GetAwaiter().GetResult();
+        navigation.ApplySolutionAsync(null).GetAwaiter().GetResult();
         Assert.Null(vm.Solution);
         Assert.All(vm.RootNodes, root => Assert.Empty(root.Children));
     });
@@ -85,19 +87,20 @@ public sealed class ExplorerTests
         using var vm = new DataverseExplorerViewModel([], Mock.Of<ILogger>());
         var view = new DataverseExplorerWindowControl { DataContext = vm };
         var header = Assert.IsType<System.Windows.Controls.Grid>(view.FindName("ExplorerHeader"));
-        var button = Assert.IsType<XrmTools.Shell.Controls.Button>(view.FindName("SolutionButton"));
+        var navigation = view.EnvironmentPicker;
         var refresh = Assert.IsType<XrmTools.Shell.Controls.Button>(view.FindName("RefreshButton"));
-        var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(view.FindName("SolutionPicker"));
+        var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(navigation.FindName("Dropdown"));
+        var surface = Assert.IsType<System.Windows.Controls.Border>(navigation.FindName("PickerSurface"));
         var search = Assert.IsType<System.Windows.Controls.ContentControl>(view.FindName("ExplorerSearchContainer"));
         Assert.Equal(System.Windows.Visibility.Collapsed, search.Visibility);
         search.Content = new System.Windows.Controls.Border { Height = 24 };
-        Assert.Same(button, picker.PlacementTarget);
+        Assert.Same(surface, picker.PlacementTarget);
         Assert.Equal(System.Windows.Controls.Primitives.PlacementMode.Bottom, picker.Placement);
         foreach (var width in new[] { 180d, 900d })
         {
             view.Measure(new System.Windows.Size(width, 400));
             view.Arrange(new System.Windows.Rect(0, 0, width, 400));
-            Assert.Equal(header.ActualWidth - refresh.ActualWidth - refresh.Margin.Right, button.ActualWidth, 1);
+            Assert.Equal(header.ActualWidth - refresh.ActualWidth - refresh.Margin.Right, navigation.ActualWidth, 1);
             Assert.True(search.TranslatePoint(new System.Windows.Point(), view).Y >=
                 header.TranslatePoint(new System.Windows.Point(0, header.ActualHeight), view).Y);
         }
@@ -110,12 +113,51 @@ public sealed class ExplorerTests
         var sales = new ExplorerSolution(Guid.NewGuid(), "Contoso", "contoso_sales");
         ExplorerSolution[] solutions = [core, sales];
 
-        Assert.Equal(core, Assert.Single(DataverseExplorerWindowControl.FindSolutions(solutions, "CONTOSO_CORE")));
-        Assert.Equal(sales, Assert.Single(DataverseExplorerWindowControl.FindSolutions(solutions, "sales")));
-        Assert.Equal(sales, Assert.Single(DataverseExplorerWindowControl.FindSolutions(solutions, "Contoso (contoso_sales)")));
-        Assert.Equal(solutions, DataverseExplorerWindowControl.FindSolutions(solutions, "Contoso"));
-        Assert.Empty(DataverseExplorerWindowControl.FindSolutions(solutions, "Other"));
+        Assert.Equal(core, Assert.Single(EnvironmentPicker.FindSolutions(solutions, "CONTOSO_CORE")));
+        Assert.Equal(sales, Assert.Single(EnvironmentPicker.FindSolutions(solutions, "sales")));
+        Assert.Equal(sales, Assert.Single(EnvironmentPicker.FindSolutions(solutions, "Contoso (contoso_sales)")));
+        Assert.Equal(solutions, EnvironmentPicker.FindSolutions(solutions, "Contoso"));
+        Assert.Empty(EnvironmentPicker.FindSolutions(solutions, "Other"));
     }
+
+    [Fact]
+    public void InvalidatingNavigationDiscardsAnInFlightSolutionList() => OnSta(() =>
+    {
+        var pending = new TaskCompletionSource<ExplorerSolution[]>();
+        var data = new Mock<IExplorerDataService>(MockBehavior.Strict);
+        data.Setup(service => service.ListSolutionsAsync(It.IsAny<CancellationToken>())).Returns(pending.Task);
+        using var vm = new DataverseExplorerViewModel([], Mock.Of<ILogger>(),
+            getEnvironment: () => Task.FromResult(EnvironmentAt(new Uri("https://contoso.crm.dynamics.com"))), data: data.Object);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        var view = new DataverseExplorerWindowControl { DataContext = vm };
+        var navigation = view.EnvironmentPicker;
+        var choices = Assert.IsType<XrmTools.Shell.Controls.ListBox>(navigation.FindName("SolutionList"));
+
+        var loading = navigation.OpenTabAsync(1);
+        Assert.False(loading.IsCompleted);
+        navigation.InvalidateSolutions();
+        pending.SetResult([new ExplorerSolution(Guid.NewGuid(), "Obsolete", "obsolete")]);
+        loading.GetAwaiter().GetResult();
+
+        Assert.Empty(choices.Items);
+    });
+
+    [Fact]
+    public void SwitchingProfilesForTheSameUrlClearsTheSolution() => OnSta(() =>
+    {
+        var current = EnvironmentAt(new Uri("https://contoso.crm.dynamics.com"))!;
+        var data = new Mock<IExplorerDataService>(MockBehavior.Strict);
+        using var vm = new DataverseExplorerViewModel([], Mock.Of<ILogger>(),
+            getEnvironment: () => Task.FromResult<DataverseEnvironment?>(current), data: data.Object);
+        vm.RefreshAsync().GetAwaiter().GetResult();
+        vm.SetSolutionAsync(new ExplorerSolution(Guid.NewGuid(), "Sales", "sales")).GetAwaiter().GetResult();
+        Assert.NotNull(vm.Solution);
+
+        current = new DataverseEnvironment { Name = current.Name, ConnectionString = current.ConnectionString, ProfileId = Guid.NewGuid() };
+        vm.RefreshAsync().GetAwaiter().GetResult();
+
+        Assert.Null(vm.Solution);
+    });
 
     [Theory]
     [InlineData("updated:3h", "", 180)]

@@ -788,15 +788,16 @@ M4B makes Dataverse Explorer the first consumer migrated onto the M4A coordinato
 
 ### Environment picker
 
-`V/UI/EnvironmentPicker.xaml` is a reusable `UserControl` bound to `EnvironmentPickerViewModel`. Explorer hosts it above the solution selector, forming a two-row header: globe and environment, then refresh and solution. Both rows use the same 28×24 leading slot, so they align, and the same `ctrls:Button` + `ctrls:Popup` + `ctrls:TextBox` + `ctrls:ListBox` pattern as the solution picker, so theming, focus and Escape behave the same.
+`V/UI/EnvironmentPicker.xaml` composes the existing environment view model and Explorer's solution state into one themed breadcrumb selector beside Refresh. A shared popup has independently filtered Environments and Solutions tabs; each breadcrumb segment opens its tab, and the chevron returns to the last tab. Solutions are fetched only on the Solutions tab, cached until Explorer reloads, and discarded when their environment or identity becomes obsolete. The solution view model remains authoritative; environment selection remains local.
 
-- **List.** Name and host on two lines with character-ellipsis trimming and the full URL as tooltip. The current environment has a check mark and a semibold name (not colour alone) and its automation name ends with “current”. Each row shows a status glyph (`OnlineStatusAvailable`, `OnlineStatusOffline`, `StatusWarning`, `OnlineStatusUnknown`) with the status text as tooltip and in the automation name.
+- **List.** Name and host on two lines with character-ellipsis trimming and the full URL as tooltip. The current environment has a check mark and a semibold name (not colour alone) and its automation name ends with “current”. Authenticated profiles show the native account or application glyph with the known identity in its tooltip; other states have no glyph. The automation name always includes the status, including unknown and signed out. Rows use the shared shell list-item style.
 - **Search** filters by name or URL, case-insensitive and trimmed. Down moves from the filter to the list, Enter selects the highlighted row (or the single match from the filter), Escape closes and returns focus to the button.
-- **Contextual section** for the current environment: “*Name* · *status*”, then only the actions that apply.
-  - Delegated, signed in: *Switch account…*, *Sign out*, *Test connection*.
-  - Delegated, signed out or sign-in required: *Sign in*, *Test connection*.
-  - Delegated, unknown: *Sign in*, *Sign out*, *Test connection* (nothing is claimed about the session).
-  - Application credentials: *Edit environment…*, *Test connection*. Never a delegated action.
+- **Contextual section** for the current environment contains only the actions that apply. The closed selector tooltip retains the name, URL and status.
+  - Delegated, signed in: *Switch account…*, *Sign out*.
+  - Delegated, signed out or sign-in required: *Sign in*.
+  - Delegated, unknown: *Sign in*, *Sign out* (nothing is claimed about the session).
+  - *Edit environment…* opens the existing editor for either authentication mode. Application credentials never expose delegated actions.
+  - *Test connection* remains available in the environment editor and application-credential InfoBar.
 - **Footer.** *Add environment…* and *Manage environments…* open the existing environment editor, with a new row ready (named after the organization when a URL is known, focused on the name field) or with the current profile selected. The editor remains the only configuration UI.
 - **Selection** calls `SetActiveEnvironmentAsync` and nothing else: local, no authentication. The picker updates from `EnvironmentChanged`, like every other consumer, so the toolbar, editor, Set Environment command and solution-scoped selection all converge on the same authoritative selection.
 - **Cost.** Loading reads the local catalog once (`IEnvironmentSelection.ReadSelectionAsync`, which also returns an unresolved solution/project URL from the same read). Opening the list, filtering and rendering status read only in-memory state. A version guard discards an older load that completes after a newer one.
@@ -804,7 +805,7 @@ M4B makes Dataverse Explorer the first consumer migrated onto the M4A coordinato
 
 ### Native InfoBars
 
-`DataverseExplorerWindow` shows the picker's `Notice` with `ToolWindowPane.AddInfoBar(InfoBarModel)` at the top of the tool window, above both selectors, and listens to `InfoBarActionItemClicked` and `InfoBarClosed`. No custom notification UI.
+`DataverseExplorerWindow` shows the picker's `Notice` with `ToolWindowPane.AddInfoBar(InfoBarModel)` at the top of the tool window, above the selector, and listens to `InfoBarActionItemClicked` and `InfoBarClosed`. No custom notification UI.
 
 | Condition | Message | Actions |
 | --- | --- | --- |
@@ -859,7 +860,7 @@ sequenceDiagram
 ### Verification
 
 - `T/Environments/AuthenticationStatusTests.cs` (8): unknown until observed and reading sends nothing; rename keeps and identity edit forgets; silent success keeps the known account without an event; sign-out is a confirmed signed-out state; a non-`noSession` requirement stays distinct; application credential failures recorded without a prompt; connectivity failures are not authentication failures; interactive sign-in always announces itself with the chosen account.
-- `T/UI/EnvironmentPickerTests.cs` (16): loading and rendering never authenticate (one catalog read, no backend call); filtering by name, URL and host; exactly one current item, following selection made elsewhere; unknown versus signed out (text, glyph, actions); delegated signed-in actions; application profiles without delegated actions; selection is local; actions target the current environment; unresolved selection notice with Create/Select/Dismiss, raised once; dismissal until the condition changes; no-environment notice; one sign-in notice for repeated failures, cleared by sign-in; no notice for another environment; application credential notice; environment change clears an obsolete notice; an older load never overwrites a newer selection.
+- `T/UI/EnvironmentPickerTests.cs`: loading and rendering never authenticate (one catalog read, no backend call); filtering and current selection; unknown versus signed-out status; identity glyph visibility, accessible text and closed-selector tooltip; shared list styling and conditional separator; contextual actions; local selection; notice lifecycle; and stale-load protection.
 - `T/DataverseExplorer/ExplorerAuthenticationTests.cs` (11), run on an STA dispatcher thread as in Visual Studio: automatic loads check once, never prompt and request no category; the user's Refresh offers one sign-in for three categories; a cancelled sign-in is quiet and the next Refresh may prompt; sign-in elsewhere loads blocked roots in place; only a deliberate expansion prompts; an obsolete environment never marks or loads the current view; another account reloads everything; the same account keeps the view; sign-out clears loaded content; no selection loads and authenticates nothing; connectivity failures are reported once without prompting.
 - `BackendTests.PrepareAndSignInReportTheCachedAccountWithoutDataverseRequests` covers the new reply field.
 - Existing Explorer tests moved from a URL delegate to the selected environment.
@@ -867,7 +868,7 @@ sequenceDiagram
 
 ### Performance
 
-- **Rendering paths add nothing remote.** Showing the picker, opening it, filtering and drawing statuses read memory only. Loading the picker is one local catalog read per selection change.
+- **Rendering paths add nothing remote.** Showing the picker, opening the Environments tab, filtering and drawing statuses read memory only. Loading the environment picker is one local catalog read per selection change; opening Solutions loads that list on demand and reuses it until invalidated.
 - **Explorer adds one local `auth.prepare` per full load**, normally answered from the backend's in-memory session without a token request; categories then reuse that session. In exchange, a signed-out environment costs one backend call instead of one failed Dataverse request per category, and no stack traces.
 - **Recovery after sign-in reloads only blocked nodes.** Only an account change or sign-out reloads the whole tree.
 - **Toolbar.** One `UpdateCommandUI` per selection change instead of waiting for idle.
@@ -876,8 +877,8 @@ sequenceDiagram
 
 Use a disposable profile home. These need a real shell and cannot be established by the automated tests:
 
-1. **Header.** Light, dark, blue and high-contrast themes; 100 %, 150 % and 200 % DPI; a very narrow Explorer and a long environment name and URL. Both rows align, text trims with an ellipsis and the popup matches the button width.
-2. **Keyboard and Narrator.** Tab to the environment button, Enter opens, type to filter, Down into the list, Enter selects, Escape closes and returns focus. Narrator reads “Environment: *name*”, each row's name, host, status and “current”, and the action buttons.
+1. **Header.** Light, dark, blue and high-contrast themes; 100 %, 150 % and 200 % DPI; a very narrow Explorer and long names and URLs. Refresh and the combined selector occupy one row; names trim while the chevron remains visible. Verify popup positioning and tooltips at narrow widths.
+2. **Keyboard and Narrator.** Open each breadcrumb segment and the chevron; switch tabs, filter independently, use Down and Enter to select, and Escape or click outside to close. Check focus returns appropriately, the chevron remembers the last tab, and Narrator reads both segments, each environment's name, host, status and “current”, and the action buttons.
 3. **Toolbar sync.** Pick an environment in the toolbar combo: the new name appears immediately without moving the mouse. Change it from the Explorer picker, *Set Dataverse Environment…* and Manage Environments: the combo follows each time. With solution-scoped storage, switch between two solutions bound to different environments.
 4. **Expired session, background.** Open a solution with Explorer visible: no dialog or browser; one InfoBar “*name* requires you to sign in again” with *Sign in*; roots show the requirement; the Output window has one warning line and no stack trace.
 5. **InfoBar sign-in.** Click *Sign in*: the account picker opens directly (no confirmation); afterwards the bar disappears and the categories load in place.

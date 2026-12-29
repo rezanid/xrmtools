@@ -52,7 +52,16 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     private ExplorerSolution? _solution;
     private bool _isChangingSolution;
 
-    public ExplorerCollectionSession? Collection { get => _collection; private set => SetProperty(ref _collection, value); }
+    public ExplorerCollectionSession? Collection
+    {
+        get => _collection;
+        private set
+        {
+            if (!SetProperty(ref _collection, value)) return;
+            OnPropertyChanged(nameof(CanShowSolutionPicker));
+            OnPropertyChanged(nameof(CanPickSolution));
+        }
+    }
     public string WorkspaceNotice { get => _workspaceNotice; private set => SetProperty(ref _workspaceNotice, value); }
     public ExplorerSolution? Solution
     {
@@ -61,8 +70,9 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     }
 
     public string SolutionCaption => Solution?.FriendlyName ?? AllComponents;
-    public bool CanPickSolution => !_disposed && !IsLoading && !_isChangingSolution && _data != null &&
+    public bool CanShowSolutionPicker => !_disposed && !IsLoading && _data != null &&
         _environmentUrl != null && Collection == null;
+    public bool CanPickSolution => CanShowSolutionPicker && !_isChangingSolution;
 
     internal async Task<ExplorerSolution[]> ListSolutionsAsync(CancellationToken cancellationToken)
     {
@@ -220,7 +230,12 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     public bool IsLoading
     {
         get => _isLoading;
-        private set { if (SetProperty(ref _isLoading, value)) OnPropertyChanged(nameof(CanPickSolution)); }
+        private set
+        {
+            if (!SetProperty(ref _isLoading, value)) return;
+            OnPropertyChanged(nameof(CanShowSolutionPicker));
+            OnPropertyChanged(nameof(CanPickSolution));
+        }
     }
     public string SearchText { get => _searchText; set { if (SetProperty(ref _searchText, value)) ApplyFilter(); } }
     public bool MatchCase { get => _matchCase; set { if (SetProperty(ref _matchCase, value)) ApplyFilter(); } }
@@ -362,6 +377,7 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (_environment?.ProfileId != environment.ProfileId) Solution = null;
             await RefreshAsync();
         }).FileAndForget("XrmTools/DataverseExplorer/EnvironmentChanged");
     }
@@ -387,7 +403,8 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
             var environment = _getEnvironment == null ? null : await _getEnvironment();
             token.ThrowIfCancellationRequested();
             var environmentUrl = environment is { IsValid: true } ? environment.BaseServiceUrl : null;
-            if (environmentUrl == null || !SameEnvironment(_environmentUrl, environmentUrl)) Solution = null;
+            if (environmentUrl == null || !SameEnvironment(_environmentUrl, environmentUrl) ||
+                _environment?.ProfileId != environment?.ProfileId) Solution = null;
             _environmentUrl = environmentUrl;
             _environment = environment;
             _blockedNodes.Clear();

@@ -69,7 +69,7 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
     internal ExplorerCollectionSession? Collection => _viewModel?.Collection;
     internal bool CanPickSolution => _viewModel?.CanPickSolution == true;
     internal string SolutionCaption => _viewModel?.SolutionCaption ?? DataverseExplorerViewModel.AllComponents;
-    internal Task ToggleSolutionPickerAsync() => ((DataverseExplorerWindowControl)Content).ToggleSolutionPickerAsync();
+    internal Task ToggleSolutionPickerAsync() => ((DataverseExplorerWindowControl)Content).EnvironmentPicker.ToggleSolutionPickerAsync();
     private ExplorerCollectionSession? _toolbarSession;
 
     private string _browseQuery = string.Empty;
@@ -106,6 +106,7 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         control.CommandProviders = source.Commands;
         control.CollectionOperations = source.CollectionOperations;
         control.Logger = Logger;
+        control.EnvironmentPicker.Logger = Logger;
         control.DataContext = _viewModel;
         control.FocusSearchRequested += () => ExplorerSearchHost?.Activate();
         _viewModel.PropertyChanged += OnWorkspaceChanged;
@@ -384,6 +385,7 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
     // The provider and the coordinator can raise these from worker threads; the picker and Explorer update on the UI thread.
     private void OnEnvironmentChanged(DataverseEnvironment environment) => OnUIThread(async () =>
     {
+        ((DataverseExplorerWindowControl)Content).EnvironmentPicker.InvalidateSolutions();
         if (_picker != null) await _picker.OnEnvironmentChanged();
     }, "EnvironmentChanged");
 

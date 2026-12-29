@@ -40,27 +40,21 @@ internal sealed class EnvironmentChoice(DataverseEnvironment environment) : View
         {
             if (!SetProperty(ref status, value)) return;
             foreach (var name in new[] { nameof(StatusText), nameof(Account), nameof(IsSignedIn), nameof(HasStatus), nameof(AutomationName),
-                nameof(StatusMoniker), nameof(Heading), nameof(CanSignIn), nameof(CanSwitchAccount), nameof(CanSignOut) })
+                nameof(StatusMoniker), nameof(CanSignIn), nameof(CanSwitchAccount), nameof(CanSignOut) })
                 OnPropertyChanged(name);
         }
     }
 
     public bool IsSignedIn => Status?.State == AuthenticationState.SignedIn;
     public bool HasStatus => Status is not null;
-    /// <summary>A status glyph. Unknown has its own glyph, distinct from a confirmed sign-out.</summary>
-    public ImageMoniker StatusMoniker => Status switch
-    {
-        null => KnownMonikers.OnlineStatusUnknown,
-        { State: AuthenticationState.SignedIn } => KnownMonikers.OnlineStatusAvailable,
-        { IsSignedOut: true } => KnownMonikers.OnlineStatusOffline,
-        _ => KnownMonikers.StatusWarning,
-    };
+    /// <summary>The identity glyph, displayed only when a session is known to be authenticated.</summary>
+    public ImageMoniker StatusMoniker => IsApplication ? KnownMonikers.Application : KnownMonikers.Account;
     public string? Account => IsSignedIn ? Status!.Account : null;
     public string StatusText => Status switch
     {
         null => Strings.Picker_StatusUnknown,
-        { State: AuthenticationState.SignedIn } when IsApplication => Strings.Picker_StatusConnected,
         { State: AuthenticationState.SignedIn, Account: { } account } => string.Format(Strings.Picker_StatusSignedInAs, account),
+        { State: AuthenticationState.SignedIn } when IsApplication => Strings.Picker_StatusConnected,
         { State: AuthenticationState.SignedIn } => Strings.Picker_StatusSignedIn,
         { IsSignedOut: true } => Strings.Picker_StatusSignedOut,
         { State: AuthenticationState.SignInRequired } => Strings.Picker_StatusSignInRequired,
@@ -69,9 +63,6 @@ internal sealed class EnvironmentChoice(DataverseEnvironment environment) : View
 
     public string AutomationName => string.Join(", ", new[] { Name, Host, StatusText, IsCurrent ? Strings.Picker_Current : null }
         .Where(part => !string.IsNullOrEmpty(part)));
-
-    /// <summary>The heading of the current environment's actions, for example "Contoso Dev · Signed in as ada@contoso.com".</summary>
-    public string Heading => $"{Name} · {StatusText}";
 
     // Delegated profiles only; application credentials never offer delegated sign-in. Unknown offers both directions.
     public bool CanSignIn => !IsApplication && !IsSignedIn;
@@ -226,6 +217,8 @@ internal sealed class EnvironmentPickerViewModel : ViewModelBase
     {
         foreach (var choice in Environments.Where(choice => choice.Environment.ProfileId == profileId))
             choice.Status = StatusOf(choice.Environment);
+        if (Current?.Environment.ProfileId == profileId)
+            OnPropertyChanged(nameof(CaptionToolTip));
         NotifyCommands();
         UpdateNotice();
     }
