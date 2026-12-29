@@ -1,0 +1,75 @@
+<p:DialogWindow xmlns:p="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0"
+                xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                xmlns:toolkit="clr-namespace:Community.VisualStudio.Toolkit;assembly=Community.VisualStudio.Toolkit"
+                xmlns:ctrls="clr-namespace:XrmTools.Shell.Controls"
+                x:Class="XrmTools.UI.SignInDialog"
+                mc:Ignorable="d"
+                Title="{Binding Title}"
+                ShowInTaskbar="False"
+                WindowStartupLocation="CenterOwner"
+                ResizeMode="NoResize"
+                SizeToContent="Height"
+                p:HasHelpButton="False"
+                toolkit:Themes.UseVsTheme="True"
+                FocusManager.FocusedElement="{Binding ElementName=SignInButton}"
+                Width="520" MinHeight="200">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="Visible" />
+    </Window.Resources>
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ctrls:TextBlock Grid.Row="0" x:Name="Headline" TextWrapping="Wrap" FontWeight="SemiBold" Text="{Binding Headline}" />
+        <ctrls:TextBlock Grid.Row="1" TextWrapping="Wrap" Margin="0,6,0,0" Text="{Binding Reason}"
+                         Visibility="{Binding HasReason, Converter={StaticResource Visible}}" />
+
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <Label Grid.Row="0" Grid.Column="0" x:Name="EnvironmentLabel" Target="{Binding ElementName=EnvironmentValue}"
+                   Content="{Binding EnvironmentLabel}" Padding="0,3,12,3" />
+            <ctrls:TextBox Grid.Row="0" Grid.Column="1" x:Name="EnvironmentValue" IsReadOnly="True" Margin="0,2"
+                           Text="{Binding EnvironmentName, Mode=OneWay}"
+                           AutomationProperties.LabeledBy="{Binding ElementName=EnvironmentLabel}" />
+
+            <Label Grid.Row="1" Grid.Column="0" x:Name="UrlLabel" Target="{Binding ElementName=UrlValue}"
+                   Content="{Binding UrlLabel}" Padding="0,3,12,3" />
+            <ctrls:TextBox Grid.Row="1" Grid.Column="1" x:Name="UrlValue" IsReadOnly="True" Margin="0,2"
+                           Text="{Binding OrganizationUrl, Mode=OneWay}"
+                           AutomationProperties.LabeledBy="{Binding ElementName=UrlLabel}" />
+
+            <Label Grid.Row="2" Grid.Column="0" x:Name="AccountLabel" Target="{Binding ElementName=AccountValue}"
+                   Content="{Binding AccountLabel}" Padding="0,3,12,3"
+                   Visibility="{Binding HasAccount, Converter={StaticResource Visible}}" />
+            <ctrls:TextBox Grid.Row="2" Grid.Column="1" x:Name="AccountValue" IsReadOnly="True" Margin="0,2"
+                           Text="{Binding Account, Mode=OneWay}"
+                           Visibility="{Binding HasAccount, Converter={StaticResource Visible}}"
+                           AutomationProperties.LabeledBy="{Binding ElementName=AccountLabel}" />
+        </Grid>
+
+        <ctrls:TextBlock Grid.Row="3" TextWrapping="Wrap" Margin="0,12,0,0" Text="{Binding Footer}" />
+
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <ctrls:Button x:Name="SignInButton" Kind="Accent" IsDefault="True" MinWidth="90" MinHeight="24" Margin="4,0"
+                          Content="{Binding SignInText}" Click="OnSignInClick" />
+            <ctrls:Button IsCancel="True" MinWidth="90" MinHeight="24" Margin="4,0" Content="{Binding CancelText}" />
+        </StackPanel>
+    </Grid>
+</p:DialogWindow>

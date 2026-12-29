@@ -13,6 +13,7 @@
              xmlns:local="clr-namespace:XrmTools.DataverseExplorer.Views"
              xmlns:models="clr-namespace:XrmTools.DataverseExplorer.Models"
              xmlns:ctrls="clr-namespace:XrmTools.Shell.Controls"
+             xmlns:ui="clr-namespace:XrmTools.UI"
              mc:Ignorable="d"
              xmlns:i="http://schemas.microsoft.com/xaml/behaviors"
              UseLayoutRounding="True"
@@ -41,6 +42,8 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
+            <!-- Two-row navigation header: the environment, then the solution filter with refresh. -->
+            <ui:EnvironmentPicker x:Name="EnvironmentPicker" Margin="6,3,6,0"/>
             <Grid x:Name="ExplorerHeader" Margin="6,3,6,3">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -140,6 +143,8 @@
                         SelectedItemChanged="TreeView_SelectedItemChanged"
                         PreviewMouseMove="BrowseTree_PreviewMouseMove"
                         PreviewMouseLeftButtonUp="BrowseTree_PreviewMouseLeftButtonUp"
+                        PreviewMouseDown="BrowseTree_PreviewMouseDown"
+                        PreviewKeyDown="BrowseTree_PreviewKeyDown"
                         ctrls:TreeViewItem.Expanded="TreeViewItem_Expanded">
             <ctrls:TreeView.Style>
                 <Style TargetType="{x:Type ctrls:TreeView}" BasedOn="{StaticResource {x:Type ctrls:TreeView}}">

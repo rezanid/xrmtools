@@ -8,6 +8,7 @@ using System;
 using System.ComponentModel.Composition;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
+using XrmTools.Environments;
 using XrmTools.Helpers;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Resources;
@@ -48,6 +49,7 @@ internal sealed class RegisterWebResourcesCommand : BaseCommand<RegisterWebResou
         var configurationName = await project.GetActiveConfigurationNameAsync();
         await VS.StatusBar.StartAnimationAsync(StatusAnimation.Sync);
         await VS.StatusBar.ShowMessageAsync("Registering web resources...");
+        using var gesture = AuthenticationGesture.Begin(Strings.Auth_Operation_RegisterWebResources);
 
         try
         {

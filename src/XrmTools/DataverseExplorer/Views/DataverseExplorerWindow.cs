@@ -21,10 +21,12 @@ using System.Windows.Markup;
 using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.DataverseExplorer.ViewModels;
+using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Options;
 using XrmTools.Helpers;
 using XrmTools.Services;
+using XrmTools.UI;
 
 internal class DataverseExplorerSource
 {
@@ -34,8 +36,9 @@ internal class DataverseExplorerSource
     public required IEnumerable<IExplorerCommandProvider> Commands { get; init; }
     public IEnumerable<IExplorerCollectionOperation> CollectionOperations { get; init; } = [];
     public required IPluginRegistrationService Registration { get; init; }
-    public required Func<Task<Uri?>> GetEnvironmentUrl { get; init; }
-
+    public required Func<Task<DataverseEnvironment?>> GetEnvironment { get; init; }
+    public AuthenticationCoordinator? Authentication { get; init; }
+    public IEnvironmentActions? Actions { get; init; }
 }
 
 [Guid(WindowGuidString)]
@@ -45,6 +48,13 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
     public const string WindowCaption = "Dataverse Explorer";
 
     private readonly DataverseExplorerViewModel? _viewModel;
+    private readonly EnvironmentPickerViewModel? _picker;
+    private readonly AuthenticationCoordinator? _authentication;
+    // The InfoBar shown for the picker's current notice, and the notice it shows.
+    private InfoBarModel? _infoBar;
+    private EnvironmentNotice? _infoBarNotice;
+    private bool _removingInfoBar;
+    private bool _disposed;
     private ITrackSelection? _trackSelection;
     private readonly SelectionContainer _selectionContainer = new();
     private readonly VisualStudioWorkspace _workspace;
@@ -78,8 +88,21 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
         Logger = source.Logger;
 
         var control = new DataverseExplorerWindowControl();
-        _viewModel = new DataverseExplorerViewModel(source.Categories, Logger, source.Registration, source.GetEnvironmentUrl, source.Data);
+        _authentication = source.Authentication;
+        _viewModel = new DataverseExplorerViewModel(source.Categories, Logger, source.Registration, source.GetEnvironment, source.Data,
+            source.Authentication);
         _viewModel.SelectedNodeChanged += OnSelectedNodeChanged;
+        if (source.Actions != null)
+        {
+            _picker = new EnvironmentPickerViewModel(source.Actions, source.Authentication);
+            _picker.PropertyChanged += OnPickerChanged;
+            control.EnvironmentPicker.DataContext = _picker;
+            DataverseEnvironmentProvider.EnvironmentChanged += OnEnvironmentChanged;
+        }
+        else control.EnvironmentPicker.Visibility = Visibility.Collapsed;
+        if (_authentication != null) _authentication.StateChanged += OnAuthenticationChanged;
+        InfoBarActionItemClicked += OnInfoBarActionItemClicked;
+        InfoBarClosed += OnInfoBarClosed;
         control.CommandProviders = source.Commands;
         control.CollectionOperations = source.CollectionOperations;
         control.Logger = Logger;
@@ -251,6 +274,12 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
             }
             _viewModel.SelectedNodeChanged -= OnSelectedNodeChanged;
             _viewModel.PropertyChanged -= OnWorkspaceChanged;
+            _disposed = true;
+            DataverseEnvironmentProvider.EnvironmentChanged -= OnEnvironmentChanged;
+            if (_authentication != null) _authentication.StateChanged -= OnAuthenticationChanged;
+            if (_picker != null) _picker.PropertyChanged -= OnPickerChanged;
+            InfoBarActionItemClicked -= OnInfoBarActionItemClicked;
+            InfoBarClosed -= OnInfoBarClosed;
             if (_toolbarSession != null) _toolbarSession.PropertyChanged -= OnCollectionStateChanged;
             if (ReferenceEquals(Current, this)) Current = null;
             _viewModel.Dispose();
@@ -341,10 +370,90 @@ internal class DataverseExplorerWindow : ToolWindowPane // BaseToolWindow<Datave
 
     private async Task InitializeViewModelAsync()
     {
+        if (_picker != null)
+        {
+            try { await _picker.LoadAsync(); }
+            catch (CliBackendException error) { Logger.LogWarning(error.Message); }
+        }
         if (_viewModel != null)
         {
             await _viewModel.InitializeAsync();
         }
+    }
+
+    // The provider and the coordinator can raise these from worker threads; the picker and Explorer update on the UI thread.
+    private void OnEnvironmentChanged(DataverseEnvironment environment) => OnUIThread(async () =>
+    {
+        if (_picker != null) await _picker.OnEnvironmentChanged();
+    }, "EnvironmentChanged");
+
+    private void OnAuthenticationChanged(object? sender, AuthenticationStateChangedEventArgs change) => OnUIThread(async () =>
+    {
+        _picker?.OnAuthenticationChanged(change.ProfileId);
+        if (_viewModel != null) await _viewModel.OnAuthenticationChangedAsync(change);
+    }, "AuthenticationChanged");
+
+    private void OnUIThread(Func<Task> action, string name)
+    {
+        if (_disposed) return;
+        ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (_disposed) return;
+            try { await action(); }
+            catch (CliBackendException error) { Logger.LogWarning(error.Message); }
+        }).FileAndForget("XrmTools/DataverseExplorer/" + name);
+    }
+
+    private void OnPickerChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (e.PropertyName == nameof(EnvironmentPickerViewModel.Notice)) ShowNotice(_picker?.Notice);
+    }
+
+    /// <summary>
+    /// Shows the picker's notice as a native InfoBar at the top of the window, replacing the previous one. The picker changes
+    /// its notice only when the condition changes, so an unchanged condition never shows a second bar.
+    /// </summary>
+    private void ShowNotice(EnvironmentNotice? notice)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (_disposed || notice?.Key == _infoBarNotice?.Key) return;
+        if (_infoBar != null)
+        {
+            // Removing a bar raises InfoBarClosed; that is not the user dismissing it.
+            _removingInfoBar = true;
+            try { RemoveInfoBar(_infoBar); }
+            finally { _removingInfoBar = false; }
+        }
+        _infoBar = null;
+        _infoBarNotice = notice;
+        if (notice == null) return;
+        var actions = new List<IVsInfoBarActionItem>();
+        foreach (var action in notice.Actions)
+        {
+            if (action.Action != EnvironmentNoticeAction.Dismiss) actions.Add(new InfoBarHyperlink(action.Text, action.Action));
+        }
+        var moniker = notice.Kind is EnvironmentNoticeKind.SignInRequired ? KnownMonikers.StatusInformation : KnownMonikers.StatusWarning;
+        // The close button is the Dismiss action.
+        _infoBar = new InfoBarModel(notice.Message, actions, moniker, isCloseButtonVisible: true);
+        AddInfoBar(_infoBar);
+    }
+
+    private void OnInfoBarActionItemClicked(object sender, InfoBarActionItemEventArgs e)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (_picker == null || !ReferenceEquals(e.InfoBarModel, _infoBar) || e.ActionItem.ActionContext is not EnvironmentNoticeAction action) return;
+        OnUIThread(() => _picker.RunNoticeActionAsync(action), "NoticeAction");
+    }
+
+    private void OnInfoBarClosed(object sender, InfoBarEventArgs e)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (_removingInfoBar || !ReferenceEquals(e.InfoBarModel, _infoBar)) return;
+        var key = _infoBarNotice?.Key;
+        _infoBar = null;
+        if (key != null) _picker?.Dismiss(key);
     }
 
     private async Task<uint> ApplySearchAsync(string searchQuery)

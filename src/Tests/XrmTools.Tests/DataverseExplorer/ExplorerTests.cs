@@ -25,6 +25,14 @@ using XrmTools.Services;
 
 public sealed class ExplorerTests
 {
+    /// <summary>A saved environment at the URL's organization, as the environment selection returns it.</summary>
+    internal static DataverseEnvironment? EnvironmentAt(Uri url) => new()
+    {
+        Name = url.Host,
+        ConnectionString = "AuthType=OAuth;Url=" + url.GetLeftPart(UriPartial.Authority),
+        ProfileId = new Guid(System.Security.Cryptography.MD5.Create().ComputeHash(System.Text.Encoding.UTF8.GetBytes(url.Host))),
+    };
+
     [Fact]
     public void SolutionFlyoutFiltersChoicesAndAppliesScopeToEveryRoot() => OnSta(() =>
     {
@@ -44,7 +52,7 @@ public sealed class ExplorerTests
         using var vm = new DataverseExplorerViewModel(
             [new PluginPackagesCategoryProvider(data.Object), new PluginAssembliesCategoryProvider(data.Object), new TablesCategoryProvider(data.Object)],
             Mock.Of<ILogger>(),
-            getEnvironmentUrl: () => Task.FromResult<Uri?>(new Uri("https://contoso.crm.dynamics.com")), data: data.Object);
+            getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(new Uri("https://contoso.crm.dynamics.com"))), data: data.Object);
         var view = new DataverseExplorerWindowControl { DataContext = vm };
         var picker = Assert.IsType<XrmTools.Shell.Controls.Popup>(view.FindName("SolutionPicker"));
         var search = Assert.IsType<XrmTools.Shell.Controls.TextBox>(view.FindName("SolutionSearch"));
@@ -522,7 +530,7 @@ public sealed class ExplorerTests
             });
         Uri environment = new("https://contoso.crm.dynamics.com");
         using var vm = new DataverseExplorerViewModel([new TablesCategoryProvider(data.Object)], Mock.Of<ILogger>(),
-            getEnvironmentUrl: () => Task.FromResult<Uri?>(environment), data: data.Object);
+            getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(environment)), data: data.Object);
         vm.RefreshAsync().GetAwaiter().GetResult();
         Assert.Same(solution, Assert.Single(vm.ListSolutionsAsync(CancellationToken.None).GetAwaiter().GetResult()));
 
@@ -770,7 +778,7 @@ public sealed class ExplorerTests
             };
             return root;
         });
-        using var vm = new DataverseExplorerViewModel([provider], Mock.Of<ILogger>(), getEnvironmentUrl: () => Task.FromResult<Uri?>(environment));
+        using var vm = new DataverseExplorerViewModel([provider], Mock.Of<ILogger>(), getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(environment)));
         vm.RefreshAsync().GetAwaiter().GetResult();
         var original = vm.RootNodes[0];
         var unrelated = original.Children[1];
@@ -874,7 +882,7 @@ public sealed class ExplorerTests
             };
             return root;
         });
-        using var vm = new DataverseExplorerViewModel([provider], Mock.Of<ILogger>(), getEnvironmentUrl: () => Task.FromResult<Uri?>(environment));
+        using var vm = new DataverseExplorerViewModel([provider], Mock.Of<ILogger>(), getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(environment)));
         vm.RefreshAsync().GetAwaiter().GetResult();
         Assert.Empty(vm.RootNodes[0].Children);
         vm.RefreshRegistrationAsync(new(environment, id, null)).GetAwaiter().GetResult();

@@ -25,6 +25,8 @@ internal class EnvironmentEditorViewModel : ViewModelBase
 
     public Action? RequestFocusOnName { get; set; }
     public Action? RequestFocusOnUrl { get; set; }
+    /// <summary>True when the editor opened with a new environment ready to complete.</summary>
+    internal bool FocusNameOnLoad { get; private set; }
     internal Func<IntPtr>? GetConnectionTestOwner { get; set; }
 
     public ObservableCollection<EnvironmentModel> Environments { get; }
@@ -129,7 +131,7 @@ internal class EnvironmentEditorViewModel : ViewModelBase
         CancelCommand = new RelayCommand<Window>(Cancel, _ => IsIdle || _connectionTestCancellation is { IsCancellationRequested: false });
     }
 
-    public async Task InitializeAsync(DataverseEnvironment? newEnvironment = null)
+    public async Task InitializeAsync(DataverseEnvironment? newEnvironment = null, Guid? selectProfileId = null)
     {
         var options = await GeneralOptions.GetLiveInstanceAsync();
         _useWam = options.UseWindowsAccountManager;
@@ -142,10 +144,11 @@ internal class EnvironmentEditorViewModel : ViewModelBase
             _ => "Global",
         };
 
-        LoadCatalog(await _profiles!.ReadAsync(), await _environmentProvider.GetActiveEnvironmentAsync(false), newEnvironment);
+        LoadCatalog(await _profiles!.ReadAsync(), await _environmentProvider.GetActiveEnvironmentAsync(false), newEnvironment, selectProfileId);
     }
 
-    internal void LoadCatalog(CliProfileCatalog catalog, DataverseEnvironment? activeEnvironment, DataverseEnvironment? newEnvironment = null)
+    internal void LoadCatalog(CliProfileCatalog catalog, DataverseEnvironment? activeEnvironment, DataverseEnvironment? newEnvironment = null,
+        Guid? selectProfileId = null)
     {
         _catalog = catalog;
         Environments.Clear();
@@ -179,7 +182,12 @@ internal class EnvironmentEditorViewModel : ViewModelBase
         }
         else
         {
-            SelectedEnvironment = newEnvironment is null ? Environments[0] : Environments[^1];
+            SelectedEnvironment = newEnvironment is not null
+                ? Environments[^1]
+                : Environments.FirstOrDefault(model => selectProfileId is not null && _originalProfiles.TryGetValue(model, out var saved) &&
+                    saved.Id == selectProfileId) ?? Environments[0];
+            if (newEnvironment is not null)
+                FocusNameOnLoad = true;
         }
     }
 
@@ -317,7 +325,7 @@ internal class EnvironmentEditorViewModel : ViewModelBase
             var global = options.CurrentEnvironmentStorage == SettingsStorageTypes.Options;
             await _profiles!.SaveAsync(catalog.Revision, validated.ToArray(), global ? activeIndex ?? current : current);
             if (!global && active is not null)
-                await _environmentProvider.SetActiveEnvironmentAsync(active.ToEnvironment(), false);
+                await _environmentProvider.SetActiveEnvironmentAsync(active.ToEnvironment());
             else
                 DataverseEnvironmentProvider.NotifyChanged(await _environmentProvider.GetActiveEnvironmentAsync(false));
             TestResult = "Environment saved.";

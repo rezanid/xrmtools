@@ -69,13 +69,16 @@ internal interface IEnvironmentProfileEditor
 [Export]
 [Export(typeof(IEnvironmentProfileEditor))]
 [method: ImportingConstructor]
-internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredentialManager credentials, ITokenExpanderService tokens) : IEnvironmentProfileEditor
+internal sealed class CliEnvironmentProfiles(ICliBackend backend, ICredentialManager credentials, ITokenExpanderService tokens) : IEnvironmentProfileEditor
 {
     private static readonly JsonSerializerOptions Wire = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static readonly Regex NamePattern = new(@"\A[\p{L}\p{Nd}][\p{L}\p{Nd} _-]{0,63}(?<! )\z", RegexOptions.CultureInvariant);
     private static readonly Regex UrlPattern = new(@"\Ahttps://[A-Za-z0-9.-]+\.[A-Za-z0-9.-]+(?::443)?/?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly SemaphoreSlim import = new(1, 1);
     private bool imported;
+
+    private Task<JsonElement> Call(string operation, object arguments, CancellationToken token) =>
+        backend.CallAsync(operation, arguments, null, token);
 
     public async Task<CliProfileCatalog> ReadAsync(CancellationToken token = default)
     {
@@ -113,7 +116,7 @@ internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredenti
             var current = options.CurrentEnvironment;
             var currentProfile = profiles.FirstOrDefault(p => string.Equals(p.Name, current?.Name, StringComparison.OrdinalIgnoreCase))
                 ?? DataverseEnvironmentProvider.MatchByUrl(profiles, current?.Url);
-            var reply = await backend.CallAsync("profiles.importVsix", new
+            var reply = await Call("profiles.importVsix", new
             {
                 importSource = source, profiles = JsonSerializer.SerializeToElement(profiles, Wire),
                 currentIndex = currentProfile is null ? (int?)null : profiles.IndexOf(currentProfile)
@@ -136,26 +139,26 @@ internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredenti
 
     private async Task<CliProfileCatalog> ReadCatalogAsync(CancellationToken token)
     {
-        var reply = await backend.CallAsync("profiles.list", new { }, token).ConfigureAwait(false);
+        var reply = await Call("profiles.list", new { }, token).ConfigureAwait(false);
         return reply.GetProperty("catalog").Deserialize<CliProfileCatalog>(Wire)!;
     }
 
     public Task UseAsync(Guid profileId, CancellationToken token = default) =>
-        backend.CallAsync("profiles.use", new { profileId }, token);
+        Call("profiles.use", new { profileId }, token);
 
     /// <summary>
     /// Replaces the catalog. Rows keep their <see cref="CliEnvironmentProfile.Id"/> when edited or renamed; rows without an ID
     /// are new profiles, and saved profiles missing from <paramref name="profiles"/> are removed.
     /// </summary>
     public Task SaveAsync(Guid revision, CliEnvironmentProfile[] profiles, int? currentIndex, CancellationToken token = default) =>
-        backend.CallAsync("profiles.save", new { revision, profiles = JsonSerializer.SerializeToElement(profiles, Wire), currentIndex }, token);
+        Call("profiles.save", new { revision, profiles = JsonSerializer.SerializeToElement(profiles, Wire), currentIndex }, token);
 
     public async Task TestAsync(string? name, string? connectionString, CliEnvironmentProfile? original, IntPtr owner, bool useWam,
         CancellationToken token)
     {
         var temporaryCredential = "XrmTools Dataverse Test " + Guid.NewGuid().ToString("N");
         var draft = CreateDraft(name, connectionString, original, temporaryCredential);
-        Task SendTestAsync(string method) => backend.CallAsync("profiles.test", new
+        Task SendTestAsync(string method) => Call("profiles.test", new
         {
             profile = JsonSerializer.SerializeToElement(draft, Wire), ownerWindow = owner.ToInt64(), signInMethod = method
         }, token);
@@ -172,7 +175,7 @@ internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredenti
     }
 
     public Task SignOutAsync(Guid profileId, CancellationToken token = default) =>
-        backend.CallAsync("auth.signOut", new { profileId }, token);
+        Call("auth.signOut", new { profileId }, token);
 
     /// <summary>Validates an edited row. It keeps the original's ID, so the backend treats it as an edit, not a new profile.</summary>
     public CliEnvironmentProfile CreateDraft(string? name, string? connectionString, CliEnvironmentProfile? original = null,

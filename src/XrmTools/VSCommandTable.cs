@@ -80,6 +80,8 @@ namespace XrmTools
         public const int SetEntityGeneratorTemplateInSolutionCmdId = 0x0820;
         public const int SetEntityGeneratorTemplateInProjectCmdId = 0x0830;
         public const int SetEnvironmentCmdId = 0x0500;
+        public const int SignInEnvironmentCmdId = 0x0501;
+        public const int SwitchAccountCmdId = 0x0502;
         public const int ManageEnvironmentCmdId = 0x0510;
         public const int ManageEnvironmenGetListCmdId = 0x0511;
         public const int RegisterPluginCmdId = 0x0910;

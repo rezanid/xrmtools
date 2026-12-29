@@ -140,6 +140,8 @@ public class PluginCodeGenerator : BaseCodeGeneratorWithSiteAsync
             InputFileName = inputFileName
         };
 
+        // Generation also runs automatically on save and never begins a gesture, so this authenticates silently and,
+        // when sign-in is needed, reports it instead of opening sign-in UI.
         var currentEnvironment = await EnvironmentProvider.GetActiveEnvironmentAsync(true);
         if (currentEnvironment == null || currentEnvironment == DataverseEnvironment.Empty)
         {

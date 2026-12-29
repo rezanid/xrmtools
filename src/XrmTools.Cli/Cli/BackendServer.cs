@@ -62,6 +62,13 @@ internal sealed record BackendEvent(Guid Id, string Kind)
     public int? HttpStatus { get; init; }
     public Guid? CorrelationId { get; init; }
     public string? ProviderCode { get; init; }
+    /// <summary>On <c>signInRequired</c>: why interaction is needed, such as <c>noSession</c> or <c>additionalAction</c>.</summary>
+    public string? Reason { get; init; }
+    /// <summary>
+    /// On <c>signInRequired</c>: the cached account's display name, when known. On <c>auth.prepare</c> and <c>auth.signIn</c>:
+    /// the signed-in delegated account's display name. Never a token or object ID.
+    /// </summary>
+    public string? Account { get; init; }
     public string? Pipe { get; init; }
     public int? Status { get; init; }
     public Dictionary<string, string[]>? Headers { get; init; }
@@ -225,7 +232,11 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
         };
         return exception switch
         {
-            SignInRequiredException => detail with { Code = "signInRequired", Message = "Sign in to this environment and retry." },
+            SignInRequiredException signIn => detail with
+            {
+                Code = "signInRequired", Message = "Sign in to this environment and retry.",
+                Reason = char.ToLowerInvariant(signIn.Reason.ToString()[0]) + signIn.Reason.ToString()[1..], Account = signIn.Account
+            },
             AuthenticationChangedException => detail with { Code = "bindingChanged", Message = exception.Message },
             ProfileNotFoundException => detail with { Code = "profileNotFound",
                 Message = "The environment was removed or replaced. Select an environment and retry." },
@@ -305,16 +316,17 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 await connections.SignInAsync(signInProfile, ParseMethod(request.SignInMethod), Owner(request),
                     message => emit(new(request.Id, "instruction") { Message = message }), token);
                 // Return the new binding so the host needs no follow-up identity request.
-                return result with { Binding = (await connections.PrepareAsync(signInProfile, token)).ToString() };
+                var signedIn = await connections.PrepareAsync(signInProfile, token);
+                return result with { Binding = signedIn.Binding.ToString(), Account = signedIn.Account };
             case "auth.signOut":
                 await connections.SignOutAsync(await FindAsync(request, state, token), token);
                 return result;
             case "auth.prepare":
                 var prepared = await FindAsync(request, state, token);
-                var binding = await connections.PrepareAsync(prepared, token);
+                var (binding, account) = await connections.PrepareAsync(prepared, token);
                 return result with
                 {
-                    Binding = binding.ToString(),
+                    Binding = binding.ToString(), Account = account,
                     Identity = request.Verify ? await connections.VerifyAsync(prepared, binding, token) : null
                 };
             case "http.send":

@@ -277,6 +277,15 @@ public sealed class SignInRequiredException : ConnectionException
 
     internal SignInRequirement Reason { get; }
     internal ProviderDiagnostics? Provider { get; }
+
+    /// <summary>
+    /// The display name of the cached account that needs interaction, when one is known. A host may show it so the user
+    /// knows which account to choose. It is never a credential, an object ID or a token claim.
+    /// </summary>
+    internal string? Account { get; init; }
+
+    internal static string? DisplayAccount(string? username) =>
+        string.IsNullOrWhiteSpace(username) || username!.Length > 256 || username.Any(char.IsControl) ? null : username.Trim();
 }
 public sealed class WamSignInException : ConnectionException
 {

@@ -325,5 +325,716 @@ namespace XrmTools.Resources {
                 return ResourceManager.GetString("PluginGenerator.TemplatePathNotFound", resourceCulture);
             }
         }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign in to Dataverse.
+        /// </summary>
+        internal static string Auth_DialogTitle {
+            get {
+                return ResourceManager.GetString("Auth.DialogTitle", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to {0} requires signing in to this environment..
+        /// </summary>
+        internal static string Auth_DialogHeadline {
+            get {
+                return ResourceManager.GetString("Auth.DialogHeadline", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign in opens the Microsoft sign-in window. Cancel stops this operation and keeps your current sign-in unchanged..
+        /// </summary>
+        internal static string Auth_DialogFooter {
+            get {
+                return ResourceManager.GetString("Auth.DialogFooter", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to _Environment:.
+        /// </summary>
+        internal static string Auth_EnvironmentLabel {
+            get {
+                return ResourceManager.GetString("Auth.EnvironmentLabel", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to _URL:.
+        /// </summary>
+        internal static string Auth_UrlLabel {
+            get {
+                return ResourceManager.GetString("Auth.UrlLabel", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to _Account:.
+        /// </summary>
+        internal static string Auth_AccountLabel {
+            get {
+                return ResourceManager.GetString("Auth.AccountLabel", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign in.
+        /// </summary>
+        internal static string Auth_SignInButton {
+            get {
+                return ResourceManager.GetString("Auth.SignInButton", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Cancel.
+        /// </summary>
+        internal static string Auth_CancelButton {
+            get {
+                return ResourceManager.GetString("Auth.CancelButton", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to You have not signed in to this environment from Xrm Tools yet..
+        /// </summary>
+        internal static string Auth_Reason_NoSession {
+            get {
+                return ResourceManager.GetString("Auth.Reason.NoSession", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The account previously used for this environment is no longer available..
+        /// </summary>
+        internal static string Auth_Reason_AccountUnavailable {
+            get {
+                return ResourceManager.GetString("Auth.Reason.AccountUnavailable", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to More than one account is cached for this environment. Choose the account to use..
+        /// </summary>
+        internal static string Auth_Reason_AccountAmbiguous {
+            get {
+                return ResourceManager.GetString("Auth.Reason.AccountAmbiguous", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Your saved sign-in has expired or is no longer valid..
+        /// </summary>
+        internal static string Auth_Reason_InteractionRequired {
+            get {
+                return ResourceManager.GetString("Auth.Reason.InteractionRequired", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Microsoft Entra requires additional verification, such as multifactor authentication..
+        /// </summary>
+        internal static string Auth_Reason_AdditionalAction {
+            get {
+                return ResourceManager.GetString("Auth.Reason.AdditionalAction", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Microsoft Entra requires consent before Xrm Tools can access this environment..
+        /// </summary>
+        internal static string Auth_Reason_ConsentRequired {
+            get {
+                return ResourceManager.GetString("Auth.Reason.ConsentRequired", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Your password has expired. Change it when prompted, then continue..
+        /// </summary>
+        internal static string Auth_Reason_PasswordExpired {
+            get {
+                return ResourceManager.GetString("Auth.Reason.PasswordExpired", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to This operation.
+        /// </summary>
+        internal static string Auth_DefaultOperation {
+            get {
+                return ResourceManager.GetString("Auth.DefaultOperation", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Signing in.
+        /// </summary>
+        internal static string Auth_Operation_SignIn {
+            get {
+                return ResourceManager.GetString("Auth.Operation.SignIn", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Switching the account.
+        /// </summary>
+        internal static string Auth_Operation_SwitchAccount {
+            get {
+                return ResourceManager.GetString("Auth.Operation.SwitchAccount", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign-in became necessary after this operation started sending changes to Dataverse. It stopped without retrying. Review what was applied, sign in, and run it again..
+        /// </summary>
+        internal static string Auth_RequiredAfterWrites {
+            get {
+                return ResourceManager.GetString("Auth.RequiredAfterWrites", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The active environment changed while signing in. The sign-in was kept, but the operation stopped. Run it again for the environment you want..
+        /// </summary>
+        internal static string Auth_EnvironmentChanged {
+            get {
+                return ResourceManager.GetString("Auth.EnvironmentChanged", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Environment '{0}' uses application credentials, which do not support interactive sign-in. Check its client ID, tenant and credential in Manage Environments..
+        /// </summary>
+        internal static string Auth_ApplicationProfile {
+            get {
+                return ResourceManager.GetString("Auth.ApplicationProfile", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Open Manage Environments now?.
+        /// </summary>
+        internal static string Auth_OpenManageEnvironments {
+            get {
+                return ResourceManager.GetString("Auth.OpenManageEnvironments", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Signed in to {0}..
+        /// </summary>
+        internal static string Auth_SignedIn {
+            get {
+                return ResourceManager.GetString("Auth.SignedIn", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign-in was cancelled..
+        /// </summary>
+        internal static string Auth_SignInCancelled {
+            get {
+                return ResourceManager.GetString("Auth.SignInCancelled", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Account switch cancelled. {0} keeps its current sign-in..
+        /// </summary>
+        internal static string Auth_SwitchCancelled {
+            get {
+                return ResourceManager.GetString("Auth.SwitchCancelled", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Select a Dataverse environment first..
+        /// </summary>
+        internal static string Auth_NoEnvironment {
+            get {
+                return ResourceManager.GetString("Auth.NoEnvironment", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign-in is required for environment &apos;{0}&apos;. Choose &apos;Sign in to Dataverse environment&apos; from the solution or project context menu, then try again..
+        /// </summary>
+        internal static string Auth_SignInRequiredBackground {
+            get {
+                return ResourceManager.GetString("Auth.SignInRequiredBackground", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Registering plugins.
+        /// </summary>
+        internal static string Auth_Operation_RegisterPlugins {
+            get {
+                return ResourceManager.GetString("Auth.Operation.RegisterPlugins", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Unregistering plugins.
+        /// </summary>
+        internal static string Auth_Operation_UnregisterPlugins {
+            get {
+                return ResourceManager.GetString("Auth.Operation.UnregisterPlugins", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Registering web resources.
+        /// </summary>
+        internal static string Auth_Operation_RegisterWebResources {
+            get {
+                return ResourceManager.GetString("Auth.Operation.RegisterWebResources", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Testing the connection.
+        /// </summary>
+        internal static string Auth_Operation_TestConnection {
+            get {
+                return ResourceManager.GetString("Auth.Operation.TestConnection", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Loading plugin traces.
+        /// </summary>
+        internal static string Auth_Operation_LoadTraces {
+            get {
+                return ResourceManager.GetString("Auth.Operation.LoadTraces", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Changing plugin trace logging.
+        /// </summary>
+        internal static string Auth_Operation_ChangeTraceLogging {
+            get {
+                return ResourceManager.GetString("Auth.Operation.ChangeTraceLogging", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Refreshing Dataverse Explorer.
+        /// </summary>
+        internal static string Auth_Operation_RefreshExplorer {
+            get {
+                return ResourceManager.GetString("Auth.Operation.RefreshExplorer", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Expanding {0} in Dataverse Explorer.
+        /// </summary>
+        internal static string Auth_Operation_ExpandExplorer {
+            get {
+                return ResourceManager.GetString("Auth.Operation.ExpandExplorer", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Listing solutions in Dataverse Explorer.
+        /// </summary>
+        internal static string Auth_Operation_ListSolutions {
+            get {
+                return ResourceManager.GetString("Auth.Operation.ListSolutions", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Signed out of {0}..
+        /// </summary>
+        internal static string Auth_SignedOut {
+            get {
+                return ResourceManager.GetString("Auth.SignedOut", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Dataverse Explorer could not load {0}: {1}.
+        /// </summary>
+        internal static string Explorer_AuthenticationLog {
+            get {
+                return ResourceManager.GetString("Explorer.AuthenticationLog", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Not signed in. Sign in to load this content..
+        /// </summary>
+        internal static string Explorer_SignedOut {
+            get {
+                return ResourceManager.GetString("Explorer.SignedOut", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign-in required. Sign in to load this content..
+        /// </summary>
+        internal static string Explorer_SignInRequired {
+            get {
+                return ResourceManager.GetString("Explorer.SignInRequired", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The application credentials could not be used. Edit the environment to fix them..
+        /// </summary>
+        internal static string Explorer_CredentialsUnavailable {
+            get {
+                return ResourceManager.GetString("Explorer.CredentialsUnavailable", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign-in was cancelled. Refresh or expand to try again..
+        /// </summary>
+        internal static string Explorer_SignInCancelled {
+            get {
+                return ResourceManager.GetString("Explorer.SignInCancelled", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Status unknown.
+        /// </summary>
+        internal static string Picker_StatusUnknown {
+            get {
+                return ResourceManager.GetString("Picker.StatusUnknown", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Connected.
+        /// </summary>
+        internal static string Picker_StatusConnected {
+            get {
+                return ResourceManager.GetString("Picker.StatusConnected", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Signed in as {0}.
+        /// </summary>
+        internal static string Picker_StatusSignedInAs {
+            get {
+                return ResourceManager.GetString("Picker.StatusSignedInAs", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Signed in.
+        /// </summary>
+        internal static string Picker_StatusSignedIn {
+            get {
+                return ResourceManager.GetString("Picker.StatusSignedIn", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Signed out.
+        /// </summary>
+        internal static string Picker_StatusSignedOut {
+            get {
+                return ResourceManager.GetString("Picker.StatusSignedOut", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign-in required.
+        /// </summary>
+        internal static string Picker_StatusSignInRequired {
+            get {
+                return ResourceManager.GetString("Picker.StatusSignInRequired", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Credentials unavailable.
+        /// </summary>
+        internal static string Picker_StatusCredentialsUnavailable {
+            get {
+                return ResourceManager.GetString("Picker.StatusCredentialsUnavailable", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to current.
+        /// </summary>
+        internal static string Picker_Current {
+            get {
+                return ResourceManager.GetString("Picker.Current", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to {0} (not saved).
+        /// </summary>
+        internal static string Picker_UnresolvedCaption {
+            get {
+                return ResourceManager.GetString("Picker.UnresolvedCaption", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Select environment....
+        /// </summary>
+        internal static string Picker_SelectEnvironment {
+            get {
+                return ResourceManager.GetString("Picker.SelectEnvironment", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Filter environments.
+        /// </summary>
+        internal static string Picker_FilterHint {
+            get {
+                return ResourceManager.GetString("Picker.FilterHint", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Search by name or URL.
+        /// </summary>
+        internal static string Picker_FilterToolTip {
+            get {
+                return ResourceManager.GetString("Picker.FilterToolTip", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Dataverse environments.
+        /// </summary>
+        internal static string Picker_ListName {
+            get {
+                return ResourceManager.GetString("Picker.ListName", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to No matching environments..
+        /// </summary>
+        internal static string Picker_NoMatches {
+            get {
+                return ResourceManager.GetString("Picker.NoMatches", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Environment: {0}.
+        /// </summary>
+        internal static string Picker_ButtonName {
+            get {
+                return ResourceManager.GetString("Picker.ButtonName", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign in.
+        /// </summary>
+        internal static string Picker_SignIn {
+            get {
+                return ResourceManager.GetString("Picker.SignIn", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Switch account....
+        /// </summary>
+        internal static string Picker_SwitchAccount {
+            get {
+                return ResourceManager.GetString("Picker.SwitchAccount", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign out.
+        /// </summary>
+        internal static string Picker_SignOut {
+            get {
+                return ResourceManager.GetString("Picker.SignOut", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Edit environment....
+        /// </summary>
+        internal static string Picker_EditEnvironment {
+            get {
+                return ResourceManager.GetString("Picker.EditEnvironment", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Test connection.
+        /// </summary>
+        internal static string Picker_TestConnection {
+            get {
+                return ResourceManager.GetString("Picker.TestConnection", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Add environment....
+        /// </summary>
+        internal static string Picker_Add {
+            get {
+                return ResourceManager.GetString("Picker.Add", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Manage environments....
+        /// </summary>
+        internal static string Picker_Manage {
+            get {
+                return ResourceManager.GetString("Picker.Manage", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to New environment.
+        /// </summary>
+        internal static string Picker_NewEnvironmentName {
+            get {
+                return ResourceManager.GetString("Picker.NewEnvironmentName", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Connected to {0}..
+        /// </summary>
+        internal static string Picker_TestSucceeded {
+            get {
+                return ResourceManager.GetString("Picker.TestSucceeded", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The connection test for {0} failed with HTTP status {1}..
+        /// </summary>
+        internal static string Picker_TestFailed {
+            get {
+                return ResourceManager.GetString("Picker.TestFailed", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Connection test cancelled..
+        /// </summary>
+        internal static string Picker_TestCancelled {
+            get {
+                return ResourceManager.GetString("Picker.TestCancelled", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to No Dataverse environment is selected..
+        /// </summary>
+        internal static string Notice_NoEnvironment {
+            get {
+                return ResourceManager.GetString("Notice.NoEnvironment", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to This solution uses {0}, which is not a saved environment..
+        /// </summary>
+        internal static string Notice_Unresolved {
+            get {
+                return ResourceManager.GetString("Notice.Unresolved", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Create environment.
+        /// </summary>
+        internal static string Notice_CreateEnvironment {
+            get {
+                return ResourceManager.GetString("Notice.CreateEnvironment", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Select existing environment.
+        /// </summary>
+        internal static string Notice_SelectExisting {
+            get {
+                return ResourceManager.GetString("Notice.SelectExisting", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Dismiss.
+        /// </summary>
+        internal static string Notice_Dismiss {
+            get {
+                return ResourceManager.GetString("Notice.Dismiss", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to You are not signed in to {0}..
+        /// </summary>
+        internal static string Notice_SignedOut {
+            get {
+                return ResourceManager.GetString("Notice.SignedOut", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to {0} requires you to sign in again..
+        /// </summary>
+        internal static string Notice_SignInRequired {
+            get {
+                return ResourceManager.GetString("Notice.SignInRequired", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Sign in.
+        /// </summary>
+        internal static string Notice_SignIn {
+            get {
+                return ResourceManager.GetString("Notice.SignIn", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The application credentials for {0} could not be used. {1}.
+        /// </summary>
+        internal static string Notice_CredentialsUnavailable {
+            get {
+                return ResourceManager.GetString("Notice.CredentialsUnavailable", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Edit environment.
+        /// </summary>
+        internal static string Notice_EditEnvironment {
+            get {
+                return ResourceManager.GetString("Notice.EditEnvironment", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Test connection.
+        /// </summary>
+        internal static string Notice_TestConnection {
+            get {
+                return ResourceManager.GetString("Notice.TestConnection", resourceCulture);
+            }
+        }
     }
 }

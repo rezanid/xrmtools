@@ -93,7 +93,7 @@ internal static class MsalFailures
 {
     internal const string ProviderUnavailableMessage = "Microsoft Entra is temporarily unavailable or is throttling requests.";
 
-    internal static SignInRequiredException SignInRequired(MsalUiRequiredException exception) =>
+    internal static SignInRequiredException SignInRequired(MsalUiRequiredException exception, string? account = null) =>
         new(exception.Classification switch
         {
             UiRequiredExceptionClassification.ConsentRequired => SignInRequirement.ConsentRequired,
@@ -101,7 +101,7 @@ internal static class MsalFailures
             UiRequiredExceptionClassification.BasicAction or UiRequiredExceptionClassification.AdditionalAction or
                 UiRequiredExceptionClassification.MessageOnly => SignInRequirement.AdditionalAction,
             _ => SignInRequirement.InteractionRequired
-        }, ProviderDiagnostics.FromMsal(exception));
+        }, ProviderDiagnostics.FromMsal(exception)) { Account = SignInRequiredException.DisplayAccount(account) };
 
     /// <summary>Classifies by MSAL error code, status and type only. Provider messages are never inspected or retained.</summary>
     internal static AuthenticationFailureException Classify(MsalException exception, string fallbackMessage, bool application)

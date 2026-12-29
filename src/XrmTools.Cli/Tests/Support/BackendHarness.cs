@@ -144,13 +144,20 @@ internal sealed class BackendAuthentication : IEnvironmentAuthentication
 {
     public int Acquisitions { get; private set; }
     public string Principal { get; set; } = "user:offline";
+    public string? Account { get; set; }
     public TimeSpan Lifetime { get; set; } = TimeSpan.FromHours(1);
     public (InteractiveSignInMethod, nint)? LastSignIn { get; private set; }
+    public Exception? Failure { get; set; }
+    /// <summary>When set, interactive sign-in waits for it, like an account picker the user has not closed yet.</summary>
+    public Task? HoldSignIn { get; set; }
+    public TaskCompletionSource SignInStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Task<string> GetAccessTokenAsync(EnvironmentProfile profile, CancellationToken token) => Task.FromResult("offline-token");
     public Task<AccessTokenLease> GetTokenLeaseAsync(EnvironmentProfile profile, CancellationToken token)
     {
+        if (Failure is not null)
+            return Task.FromException<AccessTokenLease>(Failure);
         Acquisitions++;
-        return Task.FromResult(new AccessTokenLease("offline-token", DateTimeOffset.UtcNow.Add(Lifetime)) { Principal = Principal });
+        return Task.FromResult(new AccessTokenLease("offline-token", DateTimeOffset.UtcNow.Add(Lifetime)) { Principal = Principal, Account = Account });
     }
     public Task SignInAsync(EnvironmentProfile profile, InteractiveSignInMethod method, Func<string, Task> instructions,
         CancellationToken token) => SignInAsync(profile, method, instructions, token, 0);
@@ -158,7 +165,8 @@ internal sealed class BackendAuthentication : IEnvironmentAuthentication
         CancellationToken token, nint owner)
     {
         LastSignIn = (method, owner);
-        return Task.CompletedTask;
+        SignInStarted.TrySetResult();
+        return HoldSignIn?.WaitAsync(token) ?? Task.CompletedTask;
     }
     public Task SignOutAsync(EnvironmentProfile profile, CancellationToken token) => Task.CompletedTask;
 }

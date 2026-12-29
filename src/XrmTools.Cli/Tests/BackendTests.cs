@@ -1066,6 +1066,37 @@ public sealed class BackendTests
     }
 
     [Fact]
+    public async Task SignInRequirementsCarryTheReasonAndOnlyASafeAccountHint()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Not sent."));
+        backend.Authentication.Failure = new SignInRequiredException(SignInRequirement.AdditionalAction) { Account = "alice@contoso.com" };
+        var required = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId });
+        Assert.Equal(("error", "signInRequired", "additionalAction", "alice@contoso.com"),
+            (required.Kind, required.Code, required.Reason, required.Account));
+
+        Assert.Equal("alice@contoso.com", SignInRequiredException.DisplayAccount(" alice@contoso.com "));
+        Assert.Null(SignInRequiredException.DisplayAccount("alice\r\nInjected: header"));
+        Assert.Null(SignInRequiredException.DisplayAccount(new string('a', 257)));
+        Assert.Null(SignInRequiredException.DisplayAccount(" "));
+    }
+
+    [Fact]
+    public async Task PrepareAndSignInReportTheCachedAccountWithoutDataverseRequests()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Not sent."));
+        // Short-lived tokens are re-read from the provider, like a cache that renews silently.
+        backend.Authentication.Lifetime = TimeSpan.FromMinutes(1);
+        var silent = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId });
+        Assert.Equal(("complete", null), (silent.Kind, silent.Account));
+
+        backend.Authentication.Account = "alice@contoso.com";
+        var known = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId });
+        var signedIn = await backend.CallAsync(new() { Operation = "auth.signIn", ProfileId = backend.ProfileId, SignInMethod = "browser" });
+        Assert.Equal(("alice@contoso.com", "alice@contoso.com"), (known.Account, signedIn.Account));
+        Assert.Equal(known.Binding, signedIn.Binding);
+    }
+
+    [Fact]
     public async Task PrepareBindsWithoutDataverseRequestsAndVerifyRunsWhoAmIOncePerBinding()
     {
         var whoAmI = 0;
@@ -1467,6 +1498,33 @@ public sealed class BackendTests
         });
         Assert.Equal("configuration", result.Code);
         Assert.Equal(0, backend.Authentication.Acquisitions);
+    }
+
+    [Fact]
+    public async Task InteractiveSignInForOneProfileDoesNotBlockAnotherProfile()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var backend = await CreateHarnessAsync((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)));
+        await backend.Profiles.ImportAsync([new EnvironmentProfile("Unrelated", new Uri("https://unrelated.crm.dynamics.com"))], null, token);
+        var unrelated = BackendCatalog.From(await backend.Profiles.ReadCatalogAsync(token)).Profiles.Single(p => p.Name == "Unrelated").Id!.Value;
+        var picker = new TaskCompletionSource();
+        backend.Authentication.HoldSignIn = picker.Task;
+
+        var signIn = new BackendRequest { Id = Guid.NewGuid(), Operation = "auth.signIn", ProfileId = backend.ProfileId, SignInMethod = "wam" };
+        await backend.SendAsync(signIn);
+        await backend.Authentication.SignInStarted.Task.WaitAsync(token);
+
+        // The picker for the first profile stays open while the unrelated profile prepares and sends.
+        var prepared = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = unrelated });
+        Assert.Equal("complete", prepared.Kind);
+        Assert.Equal(204, await backend.TransferAsync(new BackendRequest
+        {
+            Operation = "http.send", ProfileId = unrelated, Method = "GET", Path = DataverseWebApi.ApiRoot + "WhoAmI", Binding = prepared.Binding
+        }, null, Stream.Null));
+
+        picker.SetResult();
+        var completed = await backend.ReceiveAsync();
+        Assert.Equal((signIn.Id, "complete"), (completed.Id, completed.Kind));
     }
 
     private static Task<BackendHarness> CreateHarnessAsync(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) =>

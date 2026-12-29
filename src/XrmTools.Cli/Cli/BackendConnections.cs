@@ -113,11 +113,16 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
         finally { session.Gate.Release(); }
     }
 
-    /// <summary>Silently authenticates and returns the binding for the current identity. No Dataverse request.</summary>
-    internal async Task<OperationBinding> PrepareAsync(EnvironmentProfile profile, CancellationToken cancellationToken)
+    /// <summary>
+    /// Silently authenticates and returns the binding for the current identity, with the delegated account's display name
+    /// when the token cache knows it. No Dataverse request.
+    /// </summary>
+    internal async Task<(OperationBinding Binding, string? Account)> PrepareAsync(EnvironmentProfile profile,
+        CancellationToken cancellationToken)
     {
         var (lease, revision) = await AcquireAsync(profile, cancellationToken);
-        return new(profile.Id, revision, GetSession(profile).StampFor(profile, lease.Principal ?? throw IdentityUnavailable()));
+        return (new(profile.Id, revision, GetSession(profile).StampFor(profile, lease.Principal ?? throw IdentityUnavailable())),
+            lease.Account);
     }
 
     /// <summary>

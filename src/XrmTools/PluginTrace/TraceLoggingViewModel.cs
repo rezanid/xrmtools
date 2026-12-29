@@ -117,6 +117,7 @@ internal sealed class TraceLoggingViewModel : ViewModelBase, IDisposable
     private async Task ChangeAsync(TraceLoggingOption? option)
     {
         if (option == null || !IsAvailable || environment == null || organizationId == Guid.Empty) return;
+        using var gesture = AuthenticationGesture.Begin(Resources.Strings.Auth_Operation_ChangeTraceLogging);
         var target = environment; var id = organizationId; var previous = mode;
         var cancellation = new CancellationTokenSource(); changeCancellation = cancellation; IsAvailable = false;
         try

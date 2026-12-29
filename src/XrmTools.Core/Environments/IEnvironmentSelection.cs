@@ -6,4 +6,7 @@ using System.Threading.Tasks;
 internal interface IEnvironmentSelection
 {
     Task<DataverseEnvironment?> GetSelectedEnvironmentAsync();
+
+    /// <summary>The saved environments and the selection, including a solution or project selection that matches none.</summary>
+    Task<EnvironmentSelectionSnapshot> ReadSelectionAsync();
 }

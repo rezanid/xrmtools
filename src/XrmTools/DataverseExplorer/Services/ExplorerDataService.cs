@@ -92,7 +92,7 @@ internal sealed class ExplorerDataService(
                     (id.HasValue ? " and pluginassemblyid eq " + id : "") + "&$orderby=name";
             queryResponse = await webApi.RetrieveMultipleAsync<PluginAssembly>(query, cancellationToken: cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AuthenticationCoordinator.IsAuthenticationFailure(ex))
         {
             _logger.LogError(ex, "Error loading assemblies from Dataverse.");
             throw;
@@ -147,7 +147,7 @@ internal sealed class ExplorerDataService(
             queryResponse= await webApi.RetrieveMultipleAsync<PluginType>(
                 plugintypesQuery.FormatWith(assembly.AssemblyId), cancellationToken: cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AuthenticationCoordinator.IsAuthenticationFailure(ex))
         {
             _logger.LogError(ex, "Error loading plugin types for assembly {0}", assembly.DisplayName);
             throw;
@@ -185,7 +185,7 @@ internal sealed class ExplorerDataService(
         {
             result = await tableMetadata.ListAsync(logicalName, cancellationToken, solutionId);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AuthenticationCoordinator.IsAuthenticationFailure(ex))
         {
             _logger.LogError(ex, "Error loading tables from Dataverse.");
             throw;
@@ -227,7 +227,7 @@ internal sealed class ExplorerDataService(
         {
             children = await tableMetadata.ReadChildrenAsync(table.LogicalName, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!AuthenticationCoordinator.IsAuthenticationFailure(ex))
         {
             _logger.LogError(ex, "Error loading metadata for table {0}", table.LogicalName);
             throw;

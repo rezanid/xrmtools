@@ -209,4 +209,242 @@ Input file path: {0}</value>
   <data name="CodeGen.TemplateNotFound" xml:space="preserve">
     <value>The template file not found. It might have moved to another location. This is exceptional! your Xrm Tools installation might be damaged. Try reinstalling Xrm Tools.</value>
   </data>
+  <data name="Auth.DialogTitle" xml:space="preserve">
+    <value>Sign in to Dataverse</value>
+  </data>
+  <data name="Auth.DialogHeadline" xml:space="preserve">
+    <value>{0} requires signing in to this environment.</value>
+  </data>
+  <data name="Auth.DialogFooter" xml:space="preserve">
+    <value>Sign in opens the Microsoft sign-in window. Cancel stops this operation and keeps your current sign-in unchanged.</value>
+  </data>
+  <data name="Auth.EnvironmentLabel" xml:space="preserve">
+    <value>_Environment:</value>
+  </data>
+  <data name="Auth.UrlLabel" xml:space="preserve">
+    <value>_URL:</value>
+  </data>
+  <data name="Auth.AccountLabel" xml:space="preserve">
+    <value>_Account:</value>
+  </data>
+  <data name="Auth.SignInButton" xml:space="preserve">
+    <value>Sign in</value>
+  </data>
+  <data name="Auth.CancelButton" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Auth.Reason.NoSession" xml:space="preserve">
+    <value>You have not signed in to this environment from Xrm Tools yet.</value>
+  </data>
+  <data name="Auth.Reason.AccountUnavailable" xml:space="preserve">
+    <value>The account previously used for this environment is no longer available.</value>
+  </data>
+  <data name="Auth.Reason.AccountAmbiguous" xml:space="preserve">
+    <value>More than one account is cached for this environment. Choose the account to use.</value>
+  </data>
+  <data name="Auth.Reason.InteractionRequired" xml:space="preserve">
+    <value>Your saved sign-in has expired or is no longer valid.</value>
+  </data>
+  <data name="Auth.Reason.AdditionalAction" xml:space="preserve">
+    <value>Microsoft Entra requires additional verification, such as multifactor authentication.</value>
+  </data>
+  <data name="Auth.Reason.ConsentRequired" xml:space="preserve">
+    <value>Microsoft Entra requires consent before Xrm Tools can access this environment.</value>
+  </data>
+  <data name="Auth.Reason.PasswordExpired" xml:space="preserve">
+    <value>Your password has expired. Change it when prompted, then continue.</value>
+  </data>
+  <data name="Auth.DefaultOperation" xml:space="preserve">
+    <value>This operation</value>
+  </data>
+  <data name="Auth.Operation.SignIn" xml:space="preserve">
+    <value>Signing in</value>
+  </data>
+  <data name="Auth.Operation.SwitchAccount" xml:space="preserve">
+    <value>Switching the account</value>
+  </data>
+  <data name="Auth.RequiredAfterWrites" xml:space="preserve">
+    <value>Sign-in became necessary after this operation started sending changes to Dataverse. It stopped without retrying. Review what was applied, sign in, and run it again.</value>
+  </data>
+  <data name="Auth.EnvironmentChanged" xml:space="preserve">
+    <value>The active environment changed while signing in. The sign-in was kept, but the operation stopped. Run it again for the environment you want.</value>
+  </data>
+  <data name="Auth.ApplicationProfile" xml:space="preserve">
+    <value>Environment '{0}' uses application credentials, which do not support interactive sign-in. Check its client ID, tenant and credential in Manage Environments.</value>
+  </data>
+  <data name="Auth.OpenManageEnvironments" xml:space="preserve">
+    <value>Open Manage Environments now?</value>
+  </data>
+  <data name="Auth.SignedIn" xml:space="preserve">
+    <value>Signed in to {0}.</value>
+  </data>
+  <data name="Auth.SignInCancelled" xml:space="preserve">
+    <value>Sign-in was cancelled.</value>
+  </data>
+  <data name="Auth.SwitchCancelled" xml:space="preserve">
+    <value>Account switch cancelled. {0} keeps its current sign-in.</value>
+  </data>
+  <data name="Auth.NoEnvironment" xml:space="preserve">
+    <value>Select a Dataverse environment first.</value>
+  </data>
+  <data name="Auth.SignInRequiredBackground" xml:space="preserve">
+    <value>Sign-in is required for environment '{0}'. Choose 'Sign in to Dataverse environment' from the solution or project context menu, then try again.</value>
+    <comment>{0} is the environment name. Shown for automatic work, which never opens sign-in UI.</comment>
+  </data>
+  <data name="Auth.Operation.RegisterPlugins" xml:space="preserve">
+    <value>Registering plugins</value>
+  </data>
+  <data name="Auth.Operation.UnregisterPlugins" xml:space="preserve">
+    <value>Unregistering plugins</value>
+  </data>
+  <data name="Auth.Operation.RegisterWebResources" xml:space="preserve">
+    <value>Registering web resources</value>
+  </data>
+  <data name="Auth.Operation.TestConnection" xml:space="preserve">
+    <value>Testing the connection</value>
+  </data>
+  <data name="Auth.Operation.LoadTraces" xml:space="preserve">
+    <value>Loading plugin traces</value>
+  </data>
+  <data name="Auth.Operation.ChangeTraceLogging" xml:space="preserve">
+    <value>Changing plugin trace logging</value>
+  </data>
+  <data name="Auth.Operation.RefreshExplorer" xml:space="preserve">
+    <value>Refreshing Dataverse Explorer</value>
+  </data>
+  <data name="Auth.Operation.ExpandExplorer" xml:space="preserve">
+    <value>Expanding {0} in Dataverse Explorer</value>
+  </data>
+  <data name="Auth.Operation.ListSolutions" xml:space="preserve">
+    <value>Listing solutions in Dataverse Explorer</value>
+  </data>
+  <data name="Auth.SignedOut" xml:space="preserve">
+    <value>Signed out of {0}.</value>
+  </data>
+  <data name="Explorer.AuthenticationLog" xml:space="preserve">
+    <value>Dataverse Explorer could not load {0}: {1}</value>
+  </data>
+  <data name="Explorer.SignedOut" xml:space="preserve">
+    <value>Not signed in. Sign in to load this content.</value>
+  </data>
+  <data name="Explorer.SignInRequired" xml:space="preserve">
+    <value>Sign-in required. Sign in to load this content.</value>
+  </data>
+  <data name="Explorer.CredentialsUnavailable" xml:space="preserve">
+    <value>The application credentials could not be used. Edit the environment to fix them.</value>
+  </data>
+  <data name="Explorer.SignInCancelled" xml:space="preserve">
+    <value>Sign-in was cancelled. Refresh or expand to try again.</value>
+  </data>
+  <data name="Picker.StatusUnknown" xml:space="preserve">
+    <value>Status unknown</value>
+  </data>
+  <data name="Picker.StatusConnected" xml:space="preserve">
+    <value>Connected</value>
+  </data>
+  <data name="Picker.StatusSignedInAs" xml:space="preserve">
+    <value>Signed in as {0}</value>
+  </data>
+  <data name="Picker.StatusSignedIn" xml:space="preserve">
+    <value>Signed in</value>
+  </data>
+  <data name="Picker.StatusSignedOut" xml:space="preserve">
+    <value>Signed out</value>
+  </data>
+  <data name="Picker.StatusSignInRequired" xml:space="preserve">
+    <value>Sign-in required</value>
+  </data>
+  <data name="Picker.StatusCredentialsUnavailable" xml:space="preserve">
+    <value>Credentials unavailable</value>
+  </data>
+  <data name="Picker.Current" xml:space="preserve">
+    <value>current</value>
+  </data>
+  <data name="Picker.UnresolvedCaption" xml:space="preserve">
+    <value>{0} (not saved)</value>
+  </data>
+  <data name="Picker.SelectEnvironment" xml:space="preserve">
+    <value>Select environment...</value>
+  </data>
+  <data name="Picker.FilterHint" xml:space="preserve">
+    <value>Filter environments</value>
+  </data>
+  <data name="Picker.FilterToolTip" xml:space="preserve">
+    <value>Search by name or URL</value>
+  </data>
+  <data name="Picker.ListName" xml:space="preserve">
+    <value>Dataverse environments</value>
+  </data>
+  <data name="Picker.NoMatches" xml:space="preserve">
+    <value>No matching environments.</value>
+  </data>
+  <data name="Picker.ButtonName" xml:space="preserve">
+    <value>Environment: {0}</value>
+  </data>
+  <data name="Picker.SignIn" xml:space="preserve">
+    <value>Sign in</value>
+  </data>
+  <data name="Picker.SwitchAccount" xml:space="preserve">
+    <value>Switch account...</value>
+  </data>
+  <data name="Picker.SignOut" xml:space="preserve">
+    <value>Sign out</value>
+  </data>
+  <data name="Picker.EditEnvironment" xml:space="preserve">
+    <value>Edit environment...</value>
+  </data>
+  <data name="Picker.TestConnection" xml:space="preserve">
+    <value>Test connection</value>
+  </data>
+  <data name="Picker.Add" xml:space="preserve">
+    <value>Add environment...</value>
+  </data>
+  <data name="Picker.Manage" xml:space="preserve">
+    <value>Manage environments...</value>
+  </data>
+  <data name="Picker.NewEnvironmentName" xml:space="preserve">
+    <value>New environment</value>
+  </data>
+  <data name="Picker.TestSucceeded" xml:space="preserve">
+    <value>Connected to {0}.</value>
+  </data>
+  <data name="Picker.TestFailed" xml:space="preserve">
+    <value>The connection test for {0} failed with HTTP status {1}.</value>
+  </data>
+  <data name="Picker.TestCancelled" xml:space="preserve">
+    <value>Connection test cancelled.</value>
+  </data>
+  <data name="Notice.NoEnvironment" xml:space="preserve">
+    <value>No Dataverse environment is selected.</value>
+  </data>
+  <data name="Notice.Unresolved" xml:space="preserve">
+    <value>This solution uses {0}, which is not a saved environment.</value>
+  </data>
+  <data name="Notice.CreateEnvironment" xml:space="preserve">
+    <value>Create environment</value>
+  </data>
+  <data name="Notice.SelectExisting" xml:space="preserve">
+    <value>Select existing environment</value>
+  </data>
+  <data name="Notice.Dismiss" xml:space="preserve">
+    <value>Dismiss</value>
+  </data>
+  <data name="Notice.SignedOut" xml:space="preserve">
+    <value>You are not signed in to {0}.</value>
+  </data>
+  <data name="Notice.SignInRequired" xml:space="preserve">
+    <value>{0} requires you to sign in again.</value>
+  </data>
+  <data name="Notice.SignIn" xml:space="preserve">
+    <value>Sign in</value>
+  </data>
+  <data name="Notice.CredentialsUnavailable" xml:space="preserve">
+    <value>The application credentials for {0} could not be used. {1}</value>
+  </data>
+  <data name="Notice.EditEnvironment" xml:space="preserve">
+    <value>Edit environment</value>
+  </data>
+  <data name="Notice.TestConnection" xml:space="preserve">
+    <value>Test connection</value>
+  </data>
 </root>

@@ -3,6 +3,7 @@
 using Community.VisualStudio.Toolkit;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
 using System;
 using System.ComponentModel.Composition;
 using System.Linq;
@@ -47,7 +48,29 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
     {
         var componentModel = await Package.GetServiceAsync<SComponentModel, IComponentModel>();
         componentModel?.DefaultCompositionService.SatisfyImportsOnce(this);
+        // Every supported selection path (this combo, the Explorer picker, the editor, Set Environment and solution-scoped
+        // selection) raises EnvironmentChanged, so the combo follows the authoritative selection without polling.
+        DataverseEnvironmentProvider.EnvironmentChanged += OnEnvironmentChanged;
+        Package.DisposalToken.Register(() => DataverseEnvironmentProvider.EnvironmentChanged -= OnEnvironmentChanged);
         await RefreshCurrentEnvironmentAsync();
+    }
+
+    private void OnEnvironmentChanged(DataverseEnvironment environment) =>
+        ShowEnvironment(environment.Name is { Length: > 0 } name ? name : DefaultItem);
+
+    /// <summary>
+    /// Shows a name in the combo. The shell reads the display value only when it updates command UI, which otherwise happens
+    /// at its next idle pass (for example when the mouse moves); <c>UpdateCommandUI</c> asks for that pass now.
+    /// </summary>
+    private void ShowEnvironment(string name)
+    {
+        Volatile.Write(ref _currentEnvironmentName, name);
+        if (Package.DisposalToken.IsCancellationRequested) return;
+        ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(Package.DisposalToken);
+            if (await Package.GetServiceAsync(typeof(SVsUIShell)) is IVsUIShell shell) shell.UpdateCommandUI(0);
+        }).FileAndForget("XrmTools/Environments/UpdateToolbarSelection");
     }
 
     protected override void BeforeQueryStatus(EventArgs e)
@@ -64,7 +87,7 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
         if (args.OutValue != IntPtr.Zero)
         {
             // Must be synchronous - no await allowed before marshaling
-            Marshal.GetNativeVariantForObject(_currentEnvironmentName, args.OutValue);
+            Marshal.GetNativeVariantForObject(Volatile.Read(ref _currentEnvironmentName), args.OutValue);
         }
         else if (args.InValue is string selected)
         {
@@ -79,23 +102,24 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
                 return;
             }
 
+            // The shell reads the display value right after this call returns, before the selection is saved. Show the
+            // choice now; the refresh after saving restores the previous name if the selection fails.
+            if (!string.IsNullOrWhiteSpace(selected)) Volatile.Write(ref _currentEnvironmentName, selected);
             await SetActiveEnvironmentAsync(selected);
         }
     }
 
     private async Task RefreshCurrentEnvironmentAsync()
     {
-        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         try
         {
             var activeEnvironment = await EnvironmentProvider.GetActiveEnvironmentAsync(false);
-            _currentEnvironmentName = activeEnvironment?.Name ?? DefaultItem;
+            ShowEnvironment(activeEnvironment?.Name ?? DefaultItem);
         }
         catch (CliBackendException)
         {
-            _currentEnvironmentName = DefaultItem;
+            ShowEnvironment(DefaultItem);
         }
-        //Command.Text = _currentEnvironmentName;
     }
 
     private async Task SetActiveEnvironmentAsync(string name)
@@ -111,8 +135,8 @@ internal class ManageEnvironmentsCommand : BaseCommand<ManageEnvironmentsCommand
             await VS.MessageBox.ShowErrorAsync("Manage Environments", $"Environment '{name}' not found.");
             return;
         }
-        try { await EnvironmentProvider.SetActiveEnvironmentAsync(environment, true); }
-        catch (OperationCanceledException) { }
+        // Selection is local. Consumers authenticate silently when they next need the environment.
+        try { await EnvironmentProvider.SetActiveEnvironmentAsync(environment); }
         catch (CliBackendException error)
         {
             await VS.MessageBox.ShowErrorAsync("Manage Environments", error.Message);

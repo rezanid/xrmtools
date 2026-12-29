@@ -146,7 +146,7 @@ public sealed class CollectionSessionTests
         var root = new CategoryNode { Id = "Assemblies", IsExpanded = true };
         root.SetArtifactCategory("Assemblies");
         var child = new CustomApiNode { Id = "a", DisplayName = "API", Parent = root }; root.Children.Add(child);
-        using var vm = new DataverseExplorerViewModel([new Provider(root)], Mock.Of<ILogger>(), getEnvironmentUrl: () => Task.FromResult<Uri?>(Environment));
+        using var vm = new DataverseExplorerViewModel([new Provider(root)], Mock.Of<ILogger>(), getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(Environment)));
         vm.InitializeAsync().GetAwaiter().GetResult(); vm.SelectedNode = child;
         vm.ApplySearchAsync("API", false, null).GetAwaiter().GetResult();
         var control = new DataverseExplorerWindowControl { DataContext = vm };

@@ -174,6 +174,12 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
     [Import]
     IEnvironmentSelection EnvironmentSelection { get; set; } = null!;
 
+    [Import]
+    AuthenticationCoordinator Authentication { get; set; } = null!;
+
+    [Import]
+    IEnvironmentActions EnvironmentActions { get; set; } = null!;
+
     static XrmToolsPackage()
     {
         AppDomain.CurrentDomain.AssemblyResolve += CurrentDomain_AssemblyResolve;
@@ -323,7 +329,9 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
                 Commands = ExplorerCommands,
                 CollectionOperations = ExplorerCollectionOperations,
                 Registration = PluginRegistrationService,
-                GetEnvironmentUrl = async () => (await EnvironmentSelection.GetSelectedEnvironmentAsync())?.BaseServiceUrl,
+                GetEnvironment = EnvironmentSelection.GetSelectedEnvironmentAsync,
+                Authentication = Authentication,
+                Actions = EnvironmentActions,
                 Logger = new OutputLogger("Xrm Tools", OutputLoggerService)
             };
         }
@@ -338,12 +346,27 @@ public sealed partial class XrmToolsPackage : ToolkitPackage
 
             StartBackgroundOperations(cancellationToken);
         });
+        NotifyScopedSelectionChanged();
     }
 
     private void OnAfterCloseSolution(CancellationToken cancellationToken)
     {
         FoundNewEnvironmentInfoBar.Close();
         NugetUpdateInfoBar.Close();
+        NotifyScopedSelectionChanged();
+    }
+
+    /// <summary>
+    /// A solution or project scoped selection changes with the open solution. Tells the toolbar, Explorer and editors, so
+    /// they show and use the selection of the solution now open. Local only: no authentication or Dataverse request.
+    /// </summary>
+    private void NotifyScopedSelectionChanged()
+    {
+        JoinableTaskFactory.RunAsync(async () =>
+        {
+            if ((await GeneralOptions.GetLiveInstanceAsync()).CurrentEnvironmentStorage == SettingsStorageTypes.Options) return;
+            DataverseEnvironmentProvider.NotifyChanged(await EnvironmentSelection.GetSelectedEnvironmentAsync());
+        }).FileAndForget("XrmTools/Environments/ScopedSelectionChanged");
     }
 
     private async Task ProposeNewEnvironmentFromSolutionAsync(Community.VisualStudio.Toolkit.Solution? solution)

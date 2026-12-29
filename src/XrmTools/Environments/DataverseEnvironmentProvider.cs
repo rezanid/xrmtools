@@ -33,14 +33,28 @@ public class DataverseEnvironmentProvider : IEnvironmentProvider, IEnvironmentSe
         return environment;
     }
 
-    public async Task<DataverseEnvironment?> GetSelectedEnvironmentAsync()
+    /// <summary>Where the selection is stored. Replaceable in tests, which run without Visual Studio options.</summary>
+    internal Func<Task<SettingsStorageTypes>> ReadStorageAsync { get; set; } =
+        async () => (await GeneralOptions.GetLiveInstanceAsync()).CurrentEnvironmentStorage;
+
+    /// <summary>Writes the selected URL to one solution or project scope, or clears it with null.</summary>
+    internal Func<SettingsStorageTypes, string?, Task> WriteScopeUrlAsync { get; set; }
+
+    public DataverseEnvironmentProvider() => WriteScopeUrlAsync = WriteSettingsScopeUrlAsync;
+
+    public async Task<DataverseEnvironment?> GetSelectedEnvironmentAsync() => (await ReadSelectionAsync().ConfigureAwait(false)).Selected;
+
+    public async Task<EnvironmentSelectionSnapshot> ReadSelectionAsync()
     {
-        var options = await GeneralOptions.GetLiveInstanceAsync();
+        var storage = await ReadStorageAsync().ConfigureAwait(false);
         var catalog = await Profiles.ReadAsync().ConfigureAwait(false);
-        var profile = options.CurrentEnvironmentStorage == SettingsStorageTypes.Options
-            ? catalog.Current
-            : MatchByUrl(catalog.Profiles, await ReadScopeUrlAsync(options.CurrentEnvironmentStorage).ConfigureAwait(false));
-        return profile?.ToEnvironment();
+        var environments = catalog.Profiles.Select(profile => profile.ToEnvironment()).ToArray();
+        if (storage == SettingsStorageTypes.Options)
+            return new(environments, environments.FirstOrDefault(item => item.ProfileId == catalog.CurrentId && item.ProfileId is not null), null);
+        var url = await ReadScopeUrlAsync(storage).ConfigureAwait(false);
+        var profile = MatchByUrl(catalog.Profiles, url);
+        return new(environments, profile is null ? null : environments.First(item => item.ProfileId == profile.Id),
+            profile is null && !string.IsNullOrWhiteSpace(url) ? url!.Trim() : null);
     }
 
     internal static CliEnvironmentProfile? MatchByUrl(IEnumerable<CliEnvironmentProfile> profiles, string? url) =>
@@ -57,51 +71,49 @@ public class DataverseEnvironmentProvider : IEnvironmentProvider, IEnvironmentSe
         _ => null
     };
 
-    public async Task SetActiveEnvironmentAsync(DataverseEnvironment environment, bool allowInteraction)
+    /// <summary>
+    /// Persists the selection and notifies consumers. Selection is local: it never authenticates, acquires a token or sends a
+    /// Dataverse request. Consumers that need the environment authenticate silently when they next use it and report a
+    /// sign-in requirement; explicit Test connection and Sign in remain the interactive actions.
+    /// </summary>
+    public async Task SetActiveEnvironmentAsync(DataverseEnvironment environment)
     {
         if (!environment.IsValid) return;
-        var options = await GeneralOptions.GetLiveInstanceAsync();
-        switch (options.CurrentEnvironmentStorage)
+        var storage = await ReadStorageAsync().ConfigureAwait(false);
+        if (storage == SettingsStorageTypes.Options)
+            await Profiles.UseAsync(CliDataverseConnection.RequireProfileId(environment)).ConfigureAwait(false);
+        else
+            await WriteScopeUrlAsync(storage, environment.Url).ConfigureAwait(false);
+        // Clear competing scopes as before. A project user selection has always left the shared project setting alone.
+        foreach (var scope in new[] { SettingsStorageTypes.Solution, SettingsStorageTypes.SolutionUser, SettingsStorageTypes.Project })
         {
-            case SettingsStorageTypes.Options:
-                await Profiles.UseAsync(CliDataverseConnection.RequireProfileId(environment));
-                SettingsProvider.SolutionSettings.EnvironmentUrl(null);
-                SettingsProvider.SolutionUserSettings.EnvironmentUrl(null);
-                await SettingsProvider.ProjectSettings.EnvironmentUrlAsync(null);
-                break;
-            case SettingsStorageTypes.Solution:
-                SettingsProvider.SolutionSettings.EnvironmentUrl(environment.Url);
-                SettingsProvider.SolutionUserSettings.EnvironmentUrl(null);
-                await SettingsProvider.ProjectSettings.EnvironmentUrlAsync(null);
-                break;
-            case SettingsStorageTypes.SolutionUser:
-                SettingsProvider.SolutionUserSettings.EnvironmentUrl(environment.Url);
-                SettingsProvider.SolutionSettings.EnvironmentUrl(null);
-                await SettingsProvider.ProjectSettings.EnvironmentUrlAsync(null);
-                break;
-            case SettingsStorageTypes.Project:
-                await SettingsProvider.ProjectSettings.EnvironmentUrlAsync(environment.Url);
-                SettingsProvider.SolutionSettings.EnvironmentUrl(null);
-                SettingsProvider.SolutionUserSettings.EnvironmentUrl(null);
-                break;
-            case SettingsStorageTypes.ProjectUser:
-                await SettingsProvider.ProjectUserSettings.EnvironmentUrlAsync(environment.Url);
-                SettingsProvider.SolutionSettings.EnvironmentUrl(null);
-                SettingsProvider.SolutionUserSettings.EnvironmentUrl(null);
-                break;
+            if (scope != storage && !(scope == SettingsStorageTypes.Project && storage == SettingsStorageTypes.ProjectUser))
+                await WriteScopeUrlAsync(scope, null).ConfigureAwait(false);
         }
-        var selected = options.CurrentEnvironmentStorage == SettingsStorageTypes.Options
-            ? environment : await GetSelectedEnvironmentAsync();
-        try
-        {
-            if (allowInteraction && selected is not null)
-                await Connection.PrepareAsync(selected, true, default);
-        }
-        finally { NotifyChanged(selected); }
+        var selected = storage == SettingsStorageTypes.Options ? environment : await GetSelectedEnvironmentAsync().ConfigureAwait(false);
+        NotifyChanged(selected);
     }
 
-    internal static void NotifyChanged(DataverseEnvironment? environment) =>
-        EnvironmentChanged?.Invoke(environment ?? DataverseEnvironment.Empty);
+    private async Task WriteSettingsScopeUrlAsync(SettingsStorageTypes scope, string? url)
+    {
+        switch (scope)
+        {
+            case SettingsStorageTypes.Solution: SettingsProvider.SolutionSettings.EnvironmentUrl(url); break;
+            case SettingsStorageTypes.SolutionUser: SettingsProvider.SolutionUserSettings.EnvironmentUrl(url); break;
+            case SettingsStorageTypes.Project: await SettingsProvider.ProjectSettings.EnvironmentUrlAsync(url); break;
+            case SettingsStorageTypes.ProjectUser: await SettingsProvider.ProjectUserSettings.EnvironmentUrlAsync(url); break;
+        }
+    }
+
+    /// <summary>
+    /// Raises <see cref="EnvironmentChanged"/> without the caller's authentication gesture. Handlers reload editors and
+    /// Explorer; that work is not part of the user's action and must never open sign-in UI.
+    /// </summary>
+    internal static void NotifyChanged(DataverseEnvironment? environment)
+    {
+        using (AuthenticationGesture.Suppress())
+            EnvironmentChanged?.Invoke(environment ?? DataverseEnvironment.Empty);
+    }
 
     public async Task<IList<DataverseEnvironment>> GetAvailableEnvironmentsAsync() =>
         (await Profiles.ReadAsync().ConfigureAwait(false)).Profiles.Select(profile => profile.ToEnvironment()).ToArray();

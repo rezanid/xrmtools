@@ -15,8 +15,15 @@ using System.Threading.Tasks;
 using Microsoft.VisualStudio.Threading;
 using XrmTools.Options;
 
+/// <summary>The request/reply channel to the bundled backend. Tests substitute it; production uses <see cref="CliBackendClient"/>.</summary>
+internal interface ICliBackend
+{
+    Task<JsonElement> CallAsync(string operation, object arguments, Func<JsonElement, Task>? onEvent, CancellationToken token);
+}
+
 [Export]
-internal sealed class CliBackendClient : IDisposable
+[Export(typeof(ICliBackend))]
+internal sealed class CliBackendClient : ICliBackend, IDisposable
 {
     /// <summary>The private protocol shared with the bundled backend. Both ship in the same VSIX.</summary>
     internal const int ProtocolVersion = 2;
@@ -64,6 +71,8 @@ internal sealed class CliBackendClient : IDisposable
         error.Outcome = reply.TryGetProperty("outcome", out var outcome) ? outcome.GetString() : null;
         error.HttpStatus = reply.TryGetProperty("httpStatus", out var status) ? status.GetInt32() : null;
         error.CorrelationId = reply.TryGetProperty("correlationId", out var correlation) ? correlation.GetGuid() : null;
+        error.Reason = reply.TryGetProperty("reason", out var reason) ? reason.GetString() : null;
+        error.Account = reply.TryGetProperty("account", out var account) ? account.GetString() : null;
         return error;
     }
 
@@ -336,6 +345,10 @@ internal class CliBackendException(string? code, string? message)
     public string? Outcome { get; internal set; }
     public int? HttpStatus { get; internal set; }
     public Guid? CorrelationId { get; internal set; }
+    /// <summary>On <c>signInRequired</c>: why interaction is needed, for example <c>noSession</c> or <c>additionalAction</c>.</summary>
+    public string? Reason { get; internal set; }
+    /// <summary>On <c>signInRequired</c>: the cached account's display name, when the backend knows it.</summary>
+    public string? Account { get; internal set; }
     /// <summary>Set once request content started streaming. Such a request cannot be sent again.</summary>
     public bool InputConsumed { get; internal set; }
     /// <summary>True only when no Dataverse request was sent and the request can be rebuilt unchanged.</summary>

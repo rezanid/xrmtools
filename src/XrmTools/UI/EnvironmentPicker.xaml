@@ -1,0 +1,138 @@
+<UserControl x:Class="XrmTools.UI.EnvironmentPicker"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:p="clr-namespace:Microsoft.VisualStudio.PlatformUI;assembly=Microsoft.VisualStudio.Shell.15.0"
+             xmlns:catalog="clr-namespace:Microsoft.VisualStudio.Imaging;assembly=Microsoft.VisualStudio.ImageCatalog"
+             xmlns:imaging="clr-namespace:Microsoft.VisualStudio.Imaging;assembly=Microsoft.VisualStudio.Imaging"
+             xmlns:ctrls="clr-namespace:XrmTools.Shell.Controls"
+             mc:Ignorable="d"
+             UseLayoutRounding="True"
+             d:DesignWidth="320">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="Visible"/>
+        <Style x:Key="ActionButton" TargetType="{x:Type ctrls:Button}" BasedOn="{StaticResource {x:Type ctrls:Button}}">
+            <Setter Property="Kind" Value="Subtle"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Margin" Value="0,1,0,0"/>
+            <Style.Triggers>
+                <!-- Unavailable actions are hidden rather than disabled, so the section lists only what applies. -->
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <!-- Same 28x24 slot as the refresh button below, so both rows align. -->
+        <Border Width="28" Height="24" Margin="0,0,3,0">
+            <imaging:CrispImage Width="16" Height="16" Moniker="{x:Static catalog:KnownMonikers.Web}"/>
+        </Border>
+        <ctrls:Button x:Name="PickerButton" Grid.Column="1" MinWidth="0" Padding="6,1"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                      ToolTip="{Binding CaptionToolTip}" Click="PickerButton_Click">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Caption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" StrokeThickness="1" Margin="6,0,0,0" VerticalAlignment="Center"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ctrls:Button}}}"/>
+            </Grid>
+        </ctrls:Button>
+        <ctrls:Popup x:Name="Dropdown" PlacementTarget="{Binding ElementName=PickerButton}" Placement="Bottom"
+                     AllowsTransparency="True" StaysOpen="False" FocusOnOpen="True"
+                     PreviewKeyDown="Dropdown_PreviewKeyDown" Closed="Dropdown_Closed">
+            <Border x:Name="DropdownContent" MinWidth="260" Padding="8">
+                <StackPanel>
+                    <ctrls:TextBox x:Name="Filter" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock x:Name="NoMatches" Margin="4,6,4,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                               Foreground="{DynamicResource {x:Static p:EnvironmentColors.SystemGrayTextBrushKey}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasMatches}" Value="False">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <ctrls:ListBox x:Name="List" ItemsSource="{Binding FilteredEnvironments}" MaxHeight="280" Margin="0,4,0,0"
+                                   IsTextSearchEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                   PreviewMouseLeftButtonUp="List_PreviewMouseLeftButtonUp">
+                        <ctrls:ListBox.ItemContainerStyle>
+                            <Style TargetType="{x:Type ListBoxItem}" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding AutomationName}"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            </Style>
+                        </ctrls:ListBox.ItemContainerStyle>
+                        <ctrls:ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,2" ToolTip="{Binding Url}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="16"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <!-- The current environment: a check mark and bold name, not colour alone. -->
+                                    <Path Data="M 1 5 L 4 8 L 10 1" StrokeThickness="1.5" VerticalAlignment="Top" Margin="0,4,0,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}"
+                                          Visibility="{Binding IsCurrent, Converter={StaticResource Visible}}"/>
+                                    <StackPanel Grid.Column="1" Margin="2,0,6,0">
+                                        <TextBlock x:Name="ChoiceName" Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Host}" TextTrimming="CharacterEllipsis" Opacity="0.75"/>
+                                    </StackPanel>
+                                    <imaging:CrispImage Grid.Column="2" Width="16" Height="16" VerticalAlignment="Top" Margin="0,1,0,0"
+                                                        Moniker="{Binding StatusMoniker}" ToolTip="{Binding StatusText}"/>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                        <Setter TargetName="ChoiceName" Property="FontWeight" Value="SemiBold"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ctrls:ListBox.ItemTemplate>
+                    </ctrls:ListBox>
+
+                    <!-- Actions for the current environment. Rendering reads the known status only; no authentication. -->
+                    <StackPanel DataContext="{Binding Current}">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <ctrls:Separator Margin="0,6"/>
+                        <TextBlock x:Name="CurrentHeading" Text="{Binding Heading}" TextTrimming="CharacterEllipsis" Margin="6,0,6,2" FontWeight="SemiBold"
+                                   ToolTip="{Binding Url}"/>
+                    </StackPanel>
+                    <StackPanel x:Name="CurrentActions">
+                        <ctrls:Button x:Name="SignInButton" Style="{StaticResource ActionButton}" Command="{Binding SignInCommand}"/>
+                        <ctrls:Button x:Name="SwitchAccountButton" Style="{StaticResource ActionButton}" Command="{Binding SwitchAccountCommand}"/>
+                        <ctrls:Button x:Name="SignOutButton" Style="{StaticResource ActionButton}" Command="{Binding SignOutCommand}"/>
+                        <ctrls:Button x:Name="EditButton" Style="{StaticResource ActionButton}" Command="{Binding EditCommand}"
+                                      Visibility="{Binding Current.IsApplication, Converter={StaticResource Visible}, FallbackValue=Collapsed}"/>
+                        <ctrls:Button x:Name="TestButton" Style="{StaticResource ActionButton}" Command="{Binding TestConnectionCommand}"/>
+                    </StackPanel>
+                    <ctrls:Separator Margin="0,6"/>
+                    <ctrls:Button x:Name="AddButton" Style="{StaticResource ActionButton}" Command="{Binding AddCommand}"/>
+                    <ctrls:Button x:Name="ManageButton" Style="{StaticResource ActionButton}" Command="{Binding ManageCommand}"/>
+                </StackPanel>
+            </Border>
+        </ctrls:Popup>
+    </Grid>
+</UserControl>

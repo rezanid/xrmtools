@@ -19,6 +19,9 @@ public sealed record AccessTokenLease(string Value, DateTimeOffset ExpiresOn)
 {
     public string? Principal { get; init; }
 
+    /// <summary>The signed-in account's display name for a delegated token, when safe to show. Never a token or object ID.</summary>
+    public string? Account { get; init; }
+
     public override string ToString() => nameof(AccessTokenLease);
 }
 
@@ -132,6 +135,7 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
 
     public async Task<AccessTokenLease> GetTokenLeaseAsync(EnvironmentProfile profile, CancellationToken cancellationToken)
     {
+        string? knownAccount = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -150,6 +154,7 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
                     .ConfigureAwait(false);
                 var account = await broker.GetAccountAsync(accountId).ConfigureAwait(false)
                     ?? throw new SignInRequiredException(SignInRequirement.AccountUnavailable);
+                knownAccount = account.Username;
                 var brokerResult = await broker.AcquireTokenSilent(Scopes(profile), account).ExecuteAsync(cancellationToken)
                     .ConfigureAwait(false);
                 return CreateLease(brokerResult);
@@ -163,13 +168,14 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
             if (accounts.Length != 1)
                 throw new SignInRequiredException(accounts.Length == 0 ? SignInRequirement.NoSession : SignInRequirement.AccountAmbiguous);
 
+            knownAccount = accounts[0].Username;
             var result = await app.AcquireTokenSilent(Scopes(profile), accounts[0])
                 .ExecuteAsync(cancellationToken).ConfigureAwait(false);
             return CreateLease(result);
         }
         catch (MsalUiRequiredException exception)
         {
-            throw MsalFailures.SignInRequired(exception);
+            throw MsalFailures.SignInRequired(exception, knownAccount);
         }
         catch (MsalCachePersistenceException)
         {
@@ -188,7 +194,10 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
         var principal = string.IsNullOrWhiteSpace(account) || string.IsNullOrWhiteSpace(result.TenantId)
             ? null
             : $"user:{result.TenantId.ToLowerInvariant()}:{account.ToLowerInvariant()}";
-        return new AccessTokenLease(result.AccessToken, result.ExpiresOn) { Principal = principal };
+        return new AccessTokenLease(result.AccessToken, result.ExpiresOn)
+        {
+            Principal = principal, Account = SignInRequiredException.DisplayAccount(result.Account?.Username)
+        };
     }
 
     public async Task SignOutAsync(EnvironmentProfile profile, CancellationToken cancellationToken)

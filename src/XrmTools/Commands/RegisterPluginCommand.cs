@@ -106,6 +106,8 @@ internal sealed class RegisterPluginCommand : BaseCommand<RegisterPluginCommand>
         await VS.StatusBar.StartAnimationAsync(StatusAnimation.Sync);
         await VS.StatusBar.ShowMessageAsync("Registering plugin(s)...");
         Logger.LogInformation("Starting plugin registration from the Solution Explorer selection.");
+        // The user ran this command, so sign-in may be recovered before the first write; never after one.
+        using var gesture = AuthenticationGesture.Begin(Strings.Auth_Operation_RegisterPlugins);
 
         try
         {

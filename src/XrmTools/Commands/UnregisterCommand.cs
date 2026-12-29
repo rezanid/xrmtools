@@ -74,6 +74,8 @@ internal sealed class UnregisterCommand : BaseCommand<UnregisterCommand>
 
     private static async Task<bool> RunUnregisterAsync(Func<Task<PluginRegistrationResult>> unregister, ILogger logger)
     {
+        // Both callers run after the user confirmed unregistration.
+        using var gesture = AuthenticationGesture.Begin(Strings.Auth_Operation_UnregisterPlugins);
         await VS.StatusBar.StartAnimationAsync(StatusAnimation.General);
         await VS.StatusBar.ShowMessageAsync("Unregistering from Dataverse...");
         try

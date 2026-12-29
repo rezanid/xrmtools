@@ -176,6 +176,8 @@ public partial class DataverseExplorerWindowControl : UserControl
         SetSolutionStatus(_solutions == null ? "Loading solutions..." : null);
         PopulateSolutionChoices();
         SolutionPicker.IsOpen = true;
+        // Opening the list is the user's action, so it may offer sign-in.
+        using var gesture = AuthenticationGesture.Begin(XrmTools.Resources.Strings.Auth_Operation_ListSolutions);
         await LoadSolutionListAsync();
     }
 
@@ -193,6 +195,11 @@ public partial class DataverseExplorerWindowControl : UserControl
             UpdateSolutionSearchStatus();
         }
         catch (OperationCanceledException) { }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            // Expected: the environment needs sign-in. The Explorer notification offers it; no stack trace.
+            if (version == _solutionListVersion) SetSolutionStatus(ex.Message);
+        }
         catch (Exception ex)
         {
             Logger?.LogError(ex, "Could not load Dataverse solutions.");
@@ -300,11 +307,26 @@ public partial class DataverseExplorerWindowControl : UserControl
 
     private void TreeViewItem_Expanded(object sender, System.Windows.RoutedEventArgs e)
     {
-        if (e.OriginalSource is XrmTools.Shell.Controls.TreeViewItem { DataContext: var node } &&
+        if (e.OriginalSource is XrmTools.Shell.Controls.TreeViewItem { DataContext: ExplorerNodeBase node } &&
             DataContext is DataverseExplorerViewModel viewModel)
         {
-            viewModel.NodeExpandedCommand.Execute(node);
+            // Only the user's own click or key press may offer sign-in; the tree also expands items it restores.
+            _ = viewModel.ExpandNodeAsync(node, _deliberateInput);
         }
+    }
+
+    // True while the tree handles the user's mouse or keyboard input. Reset once that input has been processed.
+    private bool _deliberateInput;
+
+    private void BrowseTree_PreviewMouseDown(object sender, MouseButtonEventArgs e) => MarkDeliberateInput();
+
+    private void BrowseTree_PreviewKeyDown(object sender, KeyEventArgs e) => MarkDeliberateInput();
+
+    private void MarkDeliberateInput()
+    {
+        if (_deliberateInput) return;
+        _deliberateInput = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new System.Action(() => _deliberateInput = false));
     }
 
     private void TreeView_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)

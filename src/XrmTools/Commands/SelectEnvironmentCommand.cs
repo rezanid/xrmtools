@@ -80,8 +80,8 @@ internal sealed class SelectEnvironmentCommand : BaseCommand<SelectEnvironmentCo
             return;
         }
 
-        try { await EnvironmentProvider.SetActiveEnvironmentAsync(environment, true); }
-        catch (OperationCanceledException) { }
+        // Selection is local. Consumers authenticate silently when they next need the environment.
+        try { await EnvironmentProvider.SetActiveEnvironmentAsync(environment); }
         catch (CliBackendException error)
         {
             await VS.MessageBox.ShowErrorAsync("Select Environment", error.Message);

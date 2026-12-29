@@ -453,6 +453,17 @@
     <Compile Include="UI\RemovedPluginsDialog.xaml.cs">
       <DependentUpon>RemovedPluginsDialog.xaml</DependentUpon>
     </Compile>
+    <Compile Include="UI\SignInDialog.xaml.cs">
+      <DependentUpon>SignInDialog.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Environments\AuthenticationCoordinator.cs" />
+    <Compile Include="Environments\EnvironmentActions.cs" />
+    <Compile Include="UI\EnvironmentPickerViewModel.cs" />
+    <Compile Include="UI\EnvironmentPicker.xaml.cs">
+      <DependentUpon>EnvironmentPicker.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Environments\VsAuthenticationHost.cs" />
+    <Compile Include="Commands\SignInCommands.cs" />
     <Compile Include="UI\RemovedPluginsViewModel.cs" />
     <Compile Include="UI\VsPluginRegistrationUI.cs" />
     <Compile Include="UI\WebResourceRegistrationUI.cs" />
@@ -661,6 +672,12 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="UI\RemovedPluginsDialog.xaml">
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="UI\EnvironmentPicker.xaml">
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="UI\SignInDialog.xaml">
       <Generator>MSBuild:Compile</Generator>
     </Page>
   </ItemGroup>

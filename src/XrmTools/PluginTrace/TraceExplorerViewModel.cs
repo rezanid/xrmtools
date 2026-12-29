@@ -195,6 +195,8 @@ internal sealed class TraceExplorerViewModel : ViewModelBase, IDisposable
     {
         if (!active || disposed) return;
         if (IsQuerying) { if (!replace) return; queryCancellation!.Cancel(); }
+        // Only a user-initiated query may recover sign-in; polling reports the requirement instead.
+        using var gesture = interactive ? AuthenticationGesture.Begin(Resources.Strings.Auth_Operation_LoadTraces) : null;
         var cancellation = new CancellationTokenSource(); queryCancellation = cancellation; var generation = ++revision;
         NotifyQuery(); if (interactive) Status = "Loading traces…";
         try

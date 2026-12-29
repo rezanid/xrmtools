@@ -257,6 +257,18 @@ sequenceDiagram
 
 ## Visual Studio experience
 
+### Revised UX decisions (approved with M4A)
+
+These decisions refine D5 and supersede conflicting placement details below:
+
+- **Keep the existing toolbar environment combo** as it is. The selection not staying in sync is a known defect, fixed in M4B. Do not add adjacent status text, dynamic toolbar icons or a second toolbar selector.
+- **Add a reusable WPF environment picker to Dataverse Explorer** in M4B, above the existing solution picker. It shows the environment, its full URL and authentication status, and exposes the per-environment actions (Sign in, Switch account, Manage environments).
+- **Keep the existing environment editor** (Manage Environments) as the only UI for configuring profiles. Recovery actions open it; they do not duplicate its fields.
+- **Use native Visual Studio InfoBars at the top of the tool window** for actionable background authentication notices (`IVsInfoBarHost`/`IVsInfoBarUIFactory`, as the existing InfoBars do). Editors use the same native InfoBars on their frame.
+- **Use only supported extensibility.** No visual-tree manipulation, restyling of shell chrome or dynamic toolbar icon tricks.
+
+The toolbar status and actions described in the first bullet below are therefore replaced by the Explorer picker and InfoBars. The confirmation, Explorer, editor and action rules still apply.
+
 **Reuse the toolbar, do not add a second selector.** `V/VSCommandTable.vsct:64–112,348–355` already defines `XrmToolsToolbar`, `XrmToolsToolbarGroup`, a 120-pixel `DropDownCombo` with `DynamicVisibility`/`DefaultInvisible`, a list command and a separate Explorer toolbar. `V/XrmToolsPackage.cs:253–257` initializes both dropdown handlers. `V/Commands/ManageEnvironmentsCommand.cs:48–120,131–190` returns the cached current value and a synchronous array of strings via COM `OutValue`; the list listens for environment changes, the current display refreshes on its own actions. It is not a rich per-row WPF surface.
 
 The project targets .NET Framework 4.8, Toolkit 17 and the VS 17.14 SDK (`V/XrmTools.csproj:23,840–855`, `source.extension.vsixmanifest:15–20`). Microsoft's [Combo element](https://learn.microsoft.com/en-us/visualstudio/extensibility/combo-element?view=vs-2022) documents a non-editable package-filled dropdown and `idCommandList`; [toolbar guidance](https://learn.microsoft.com/en-us/visualstudio/extensibility/adding-a-toolbar?view=vs-2022) documents docking, customization and persisted user placement. The existing toolbar declares an item-context parent (`IDM_VS_CTXT_ITEMNODE`, line 83), unlike the SDK's standalone example. Check actual placement and visibility on a clean and a customized profile before changing flags. These are supported building blocks, not proof of installed visibility or exact rendering.
@@ -405,10 +417,11 @@ Use controlled clocks, barriers, fake providers/HTTP, in-memory IPC, independent
 | M1 — **implemented** | Offline characterization, provider/transport facts and redaction, CLI mapping, exit alignment (including exit 6) and schema/README alignment. No interaction behavior or backend wire code changes. See [M1 implementation](#m1-implementation). | None |
 | M2 — **implemented** | [Profile identity and CLI lifecycle](#m2-implementation) (D2/D6): immutable profile IDs and catalog migration; revision, MSAL partition, tenant hint and WAM marker keyed by ID; rename and cosmetic edits preserve authentication, identity edits invalidate it; `env add` saves only, with `--login` and `--use`; first-profile auto-selection only; `env remove` confirmation with `--yes`/`-y`, clearing a removed selection without fallback; failed login keeps the saved profile; isolated draft testing. Names stay on the wire. | M1 |
 | M3 — **implemented** | [Operation binding, dispatch evidence and backend protocol v2](#m3-implementation): revision-aware common binding, dispatch outcome on every backend and CLI error, guarded WhoAmI once per binding and a matched backend/VSIX handshake. Backend references use profile IDs; ID-based bulk save distinguishes rename, edit, removal and recreation. LSP protocols still take names (M7). | M2 |
-| M4 | VS coordinator, contextual recovery for explicit operations, saved profile actions, unified unresolved-environment recovery (Create environment, Select existing environment, Dismiss) and the existing toolbar snapshot. Migrate Explorer as the first vertical slice. Prove single prompt, cancellation, silent startup and invalidation. | M2–M3 |
-| M5 | Registration/unregister, web resources and bound repositories. Authenticate and bind before writes; stop and report partial outcome when interaction becomes necessary after writes begin. Fake remote fault matrix required. | M3–M4 |
-| M6 | SQL/FetchXML runs and page binding, generation, completion, trace and scoped notices. Ship by consumer with automatic vs explicit tests. Audit PAC retries separately. | M3–M4 |
-| M7 | All LSP status changes and OData run challenge/stamp migration, capture invalidation, no server UI. Package both sides together. | M3–M4 |
+| M4A — **implemented** | [Visual Studio authentication coordinator and contextual recovery](#m4a-implementation): one VSIX-owned coordinator for every interactive sign-in, a themed confirmation dialog, explicit Sign in and Switch account commands, the account hint and sign-in reason on `signInRequired`, write-aware recovery and a testable backend boundary. Consumers are not migrated. | M2–M3 |
+| M4B — **implemented** | [Explorer environment picker, InfoBars, Explorer recovery and toolbar synchronization](#m4b-implementation): a reusable picker above the solution picker, native tool-window InfoBars driven by observed authentication status, unified unresolved-environment recovery (Create environment, Select existing environment, Dismiss), Explorer as the first migrated consumer (one check per load, prompts only for the user's Refresh or expansion, in-place recovery after sign-in) and the toolbar combo stale-name fix. Editor InfoBars move to M6/M7 with their consumers. | M4A |
+| M5 | Registration/unregister, web resources and bound repositories. Authenticate and bind before writes; stop and report partial outcome when interaction becomes necessary after writes begin. Fake remote fault matrix required. | M3–M4A (M4B for notices) |
+| M6 | SQL/FetchXML runs and page binding, generation, completion, trace and scoped notices. Ship by consumer with automatic vs explicit tests. Audit PAC retries separately. | M3–M4A (M4B for notices) |
+| M7 | All LSP status changes and OData run challenge/stamp migration, capture invalidation, no server UI. Package both sides together. | M3–M4A (M4B for notices) |
 | M8 | Phase 2A resolver precedence, repository-bound selection, referenced IDs, organization checks and migration of existing VS solution/project scopes across hosts. Re-run cross-process, package, UX and performance gates before release. | M2–M3 and migrated consumers |
 
 ### Milestone dependency review
@@ -431,6 +444,19 @@ After M3:
 - **M7** still changes three LSP protocols from names to IDs. Until then a rename leaves editors bound to the old name, which then resolves to nothing (or to a new ID) and reloads; it cannot reach the old partition.
 - **M8** resolves repository-bound selections to a `profileId` and reuses the backend contract unchanged.
 
+After M4A:
+
+- **Consumers adopt the coordinator by beginning an `AuthenticationGesture` where the user acts** (command handler, click, keyboard expansion) and passing `allowInteraction: false` from automatic paths. No consumer needs its own semaphore, prompt or retry. Writes sent through `CliDataverseConnection` mark the gesture automatically, so M5 gets the "stop after writes began" rule without new plumbing.
+- **M4B subscribes to `StateChanged`** for InfoBars and Explorer status. It needs no new backend operation; the event is keyed by profile ID, so rename does not orphan a notice.
+- **M5 and M6 replace the remaining `allowInteraction: true` flags** in `PluginRegistrationService`, `WebResourceRegistrationService` and `PluginCodeGenerator` with explicit classification. Since M4A, `true` without an ambient gesture is already treated as background work, so these flags can no longer open UI from automatic paths; M5 additionally authenticates before the first registration lookup.
+- **M7** maps LSP "sign-in required" status onto `ReportSignInRequired`, so editors share the same once-per-profile notice.
+
+After M4B:
+
+- **Status is observed, never fetched.** `AuthenticationCoordinator.GetStatus` and `Report` give every consumer the same per-profile status. M5–M7 call `Report` (or let `PrepareAsync` record) and the Explorer picker and InfoBar follow automatically; they add no UI of their own for the selected environment.
+- **Editor InfoBars belong to M6/M7.** They need the editor consumers to classify their own automatic and explicit work first. They reuse `EnvironmentNotice` and the same notice keys.
+- **M5** can use the Explorer pattern for registration: one `PrepareAsync` under the command's gesture before the first lookup, and `IsAuthenticationFailure` to report without stack traces.
+
 Do not enable repository-bound writes before the corresponding safeguards exist. Each matched protocol change ships with both ends and package tests; remove obsolete paths rather than support indefinite parallel contracts. Future MCP consumes these rules; this milestone does not implement MCP.
 
 ## Approved decisions
@@ -443,7 +469,7 @@ The design was approved with the following decisions. They supersede the corresp
 | D2 — Interaction defaults | The standalone CLI signs in through explicit `env login` (also requested by `env add --login` under D6). Ordinary commands attempt silent authentication and return actionable failures when interaction is required. No `--interactive` or `--non-interactive` flags. Application authentication never falls back to delegated authentication. In the VSIX, explicit operations support contextual authentication recovery; background operations show actionable non-modal notifications; explicit sign-in commands need no redundant confirmation. |
 | D3 — Broker and cancellation | Approved as proposed: browser fallback only for confirmed broker unavailability under an allowed policy; duplicate suppression by gesture/flight, not time; cross-process exclusion, not distributed confirmation UI. |
 | D4 — Identity and safety | Authenticate before sensitive operations and bind them to the environment and identity. Silent renewal is allowed. If interactive authentication becomes necessary after writes begin, stop and report the partial outcome. No continuous monitoring, no additional per-request WhoAmI calls and no privilege-based prompts. Destructive confirmations remain a separate policy. |
-| D5 — Protocol and UX | Approved as proposed, including reuse of the existing VS toolbar with adjacent status and actions. |
+| D5 — Protocol and UX | Approved as proposed, including reuse of the existing VS toolbar. Refined at M4A: keep the toolbar combo (sync fix in M4B), add an Explorer environment picker in M4B, keep the environment editor as the only configuration UI and use native InfoBars; see [Revised UX decisions](#revised-ux-decisions-approved-with-m4a). |
 | D6 — Profile lifecycle | Immutable internal profile IDs independent of display names. Rename preserves authentication. Selection and authentication are independent. `env add` saves by default and authenticates only with `--login`. Only the first profile is selected automatically; `--use` selects explicitly. Saved profiles are retained after a failed login. Removal requires confirmation, bypassable with `--yes`/`-y`. A removed selection is cleared without automatic fallback. The VSIX uses one recovery UX for unresolved environments: Create environment, Select existing environment and Dismiss. Cosmetic edits preserve authentication; identity-related edits invalidate it. Draft connection testing stays isolated. `env edit` remains a documented future enhancement. |
 | D7 — Diagnostics | Approved as proposed: expanded closed error schema, codes and exits; safe-to-repeat meaning of `retryable`; restrictive reference disclosure; exit 6 for semantic validation. |
 | D8 — External boundary | Approved as proposed: PAC identities stay independent; no text-driven replay of effectful PAC operations. |
@@ -619,6 +645,253 @@ The short job's error intervals overlap for every timing. Each relayed request a
 - LSP protocols still use names and URLs (M7). Editors resolve them to IDs internally and cannot reach a removed profile's partition.
 - CLI `retryable` is cleared whenever `outcome` is `unknown`. Because the CLI does not classify each request as a read or a write, a read that timed out after handoff is also reported as not retryable; repeating it remains safe.
 - `env whoami` keeps its own WhoAmI call; it does not use backend binding evidence.
-- The positive VSIX sign-in-then-replay path is covered by backend tests and manual reasoning, not a VSIX unit test, because `CliBackendClient` is concrete.
+- The positive VSIX sign-in-then-replay path is covered by backend tests and manual reasoning, not a VSIX unit test, because `CliBackendClient` is concrete. *Resolved in M4A by `ICliBackend`.*
 - `FrameworkClient/XrmTools.Explorer.FrameworkBenchmark.csproj` was already broken at M2 and is not built by the verifier. It and its `ExplorerBenchmarkWorker` host were not exercised against protocol version 2.
-- Expected-epoch sign-in, account hints, prompt coordination and every M4 UX item remain unimplemented.
+- Expected-epoch sign-in, account hints, prompt coordination and every M4 UX item remain unimplemented. *Account hints and prompt coordination are implemented in M4A; expected-epoch sign-in is deliberately not (see M4A).*
+
+## M4A implementation
+
+M4A adds the Visual Studio side of D2 and D4: one coordinator owns every interactive sign-in started by the VSIX. It reuses the M3 `auth.prepare`/`auth.signIn` operations and bindings, adds no backend operation and no assembly, and leaves consumer migration to M4B–M7.
+
+### Coordinator
+
+`V/Environments/AuthenticationCoordinator.cs` is a MEF singleton used by `CliDataverseConnection.PrepareAsync`, by the replay path in `CliDataverseConnection.SendAsync` and by the explicit commands.
+
+- **Silent first, unchanged fast path.** `PrepareAsync` makes exactly one `auth.prepare` call. On success it returns the binding; the only extra work is a lock and a set lookup. No WhoAmI, no extra token request.
+- **Background never prompts.** A `signInRequired` is reported once per profile through `StateChanged(SignInRequired)`, until a later silent or interactive success raises `SignedIn`, whenever the caller passes `allowInteraction: false`, uses an application profile or **runs outside a user gesture**. This event is the M4B InfoBar and Explorer status integration point. A gesture-less `SendAsync` that receives an unbound `signInRequired` reports it the same way, without an extra `auth.prepare`. For delegated profiles the thrown error keeps its code, outcome, reason and account, and its message names the explicit *Sign in to Dataverse environment* command.
+- **Gestures.** `AuthenticationGesture.Begin(operation)` marks one deliberate user action. It flows through `async` calls (`AsyncLocal`) and carries the operation text shown in the dialog. A gesture recovers at most once per profile; after that it reports the requirement instead of opening a second picker. If a sibling call of the same action failed silently before that action's sign-in finished, it checks silently once more and uses the new sign-in rather than reporting a stale requirement. **Only an ambient, still-running gesture permits a prompt; `allowInteraction: true` alone does not.** Legacy callers that pass `true` from automatic paths, notably `PluginCodeGenerator` running on save, are therefore silent. M4A begins gestures only at entry points that are always user-initiated: Sign in, Switch account, Register plugins, Unregister (project command and Explorer), Register web resources, Test connection in the environment selector, user-initiated Plugin Trace queries (not polling) and trace logging changes.
+- **Gesture propagation.** Background work triggered indirectly by an explicit action must not inherit permission to open UI. Three rules enforce this:
+  - A gesture is bound to its action's lifetime. `Dispose` ends it, and `Current` and the recovery check ignore ended gestures, so fire-and-forget work, timers or continuations that outlive the action report the requirement instead of prompting.
+  - `DataverseEnvironmentProvider.NotifyChanged` and `AuthenticationCoordinator.StateChanged` invoke handlers under `AuthenticationGesture.Suppress()`. Explorer, editor, language-client and trace reloads started from those events run without a gesture, even when the event was raised inside one.
+  - The shared sign-in flight starts under `Suppress()`, so a flight joined by several actions never carries its leader's gesture.
+
+  Entry points that start unrelated background work from inside a gesture should use `Suppress()` for that work.
+- **Selection is independent of authentication.** `IEnvironmentProvider.SetActiveEnvironmentAsync(environment)` no longer has an `allowInteraction` parameter. It persists the selection (`profiles.use` or the configured solution/project setting) and raises `EnvironmentChanged` immediately. It never calls `auth.prepare`, acquires a token, opens UI or sends a Dataverse request, so selecting a signed-out, misconfigured or unreachable environment always succeeds locally. Consumers that need the environment authenticate silently when they next use it and report an actionable requirement; *Test connection*, *Sign in* and *Switch account* remain the interactive actions. Saving in Manage Environments persists without authenticating, as before.
+- **One flight per environment.** Interactive recovery is keyed by profile ID and normalized organization URL. Concurrent callers join the running flight (`JoinableTask.JoinAsync`) and share its result, so six concurrent Explorer loads produce one dialog and one sign-in. The flight starts on the thread pool, so the UI thread is never blocked and the shared task cannot deadlock under JTF.
+- **The leader rechecks silently** before asking, so a sign-in completed by another flight, VS instance or `xrmtools env login` is reused without a prompt. The dialog then shows the latest `reason` and `account`.
+- **No repeated prompt after cancellation.** When a flight fails or is cancelled, the coordinator records a watermark (the latest gesture sequence). Any caller whose gesture began before the watermark receives the same failure without a prompt. This covers sibling requests of the same refresh and slow calls already running. A gesture that begins later, which means a new deliberate user action, prompts immediately; there is no time-based throttle.
+- **Cancellation and shutdown.** The flight continues while at least one caller still waits for it. When the last waiter cancels, the flight's token cancels the dialog or the provider sign-in. `Dispose` (VS shutdown) cancels every flight through a linked shutdown token, and the dialog closes itself on cancellation.
+- **Environment switching.** A recovery that finishes after the selected environment changed keeps the sign-in but fails the operation with `environmentChanged`, so work never resumes against another target. This is conservative: it applies even when the caller named its environment explicitly. Because selection is local, switching completes immediately while a sign-in dialog is open; it does not wait for the dialog.
+- **Independent profiles.** Flights are keyed per profile, and the backend's session gate is per profile identity. An open account picker for one profile delays neither silent preparation nor requests for another.
+- **Writes.** `CliDataverseConnection.SendAsync` marks the ambient gesture as soon as it sends a non-GET/HEAD request that was, or may have been, dispatched. A later `signInRequired` in that gesture fails with “Sign-in became necessary after this operation started sending changes to Dataverse. It stopped without retrying. Review what was applied, sign in, and run it again.” It never prompts. Bound requests and `unknown` outcomes are never recovered or replayed, as in M3.
+- **Application credentials** (`ClientSecret` or `CertificateThumbprint` in the profile) never get a picker. Recovery rethrows the original failure; an explicit Sign in returns `applicationCredentials` and offers to open Manage Environments.
+- **Broker.** The owner HWND comes from `IVsUIShell.GetDialogOwnerHwnd`. WAM is used when enabled in options and an owner exists. Browser is used only after the backend reports `wamUnavailable`, never after denial or cancellation.
+
+```mermaid
+sequenceDiagram
+    participant A as Explorer load A
+    participant B as Explorer load B
+    participant C as Coordinator
+    participant D as Sign-in dialog
+    participant K as Backend
+    A->>C: PrepareAsync (gesture "Refresh")
+    C->>K: auth.prepare
+    K-->>C: signInRequired (reason, account)
+    B->>C: PrepareAsync (same gesture)
+    C->>K: auth.prepare
+    K-->>C: signInRequired
+    Note over C: A starts the flight, B joins it
+    C->>K: auth.prepare (leader recheck)
+    K-->>C: signInRequired
+    C->>D: Confirm (environment, URL, account, operation)
+    D-->>C: Sign in
+    C->>K: auth.signIn (wam, owner HWND)
+    K-->>C: binding
+    C-->>A: binding
+    C-->>B: binding
+```
+
+### Dialog and commands
+
+- `V/UI/SignInDialog.xaml` is a `DialogWindow` using `toolkit:Themes.UseVsTheme`. It shows the operation, an optional reason, and read-only, selectable fields for the environment name, full organization URL and account (hidden when unknown). The footer explains that Sign in opens the Microsoft sign-in window and that Cancel stops the operation and keeps the current sign-in. **Sign in** is the default button and has initial focus; **Cancel** and Escape cancel. Labels have access keys and `AutomationProperties.LabeledBy`. All text comes from `Resources/Strings.resx`. Fields are text, never markup.
+- **Sign in to Dataverse environment** and **Switch Dataverse account…** are added next to *Set Dataverse Environment…* in the solution and project context menus. They open the account picker (`Prompt.SelectAccount`) directly, without confirmation, and join any recovery already running for the environment. The result is shown in the status bar; cancellation is not an error.
+- Cancelling Switch account leaves MSAL's cache and the WAM marker unchanged, so the previous account remains usable. Because the backend's Phase 1G revision mutation does not assume a cancelled provider call left storage untouched, the revision still advances: existing bindings become stale, the next silent prepare rebinds to the same principal, and LSP metadata reloads once.
+- *Select environment* and *Manage environments* only change the selection. They no longer begin a gesture or check sign-in.
+
+### Diagnostics
+
+- `signInRequired` backend events now carry `reason` (`noSession`, `accountUnavailable`, `accountAmbiguous`, `interactionRequired`, `additionalAction`, `consentRequired`, `passwordExpired`) and `account`: the cached MSAL or WAM username, trimmed, at most 256 characters and without control characters. The account is a local display hint shown only to the signed-in Windows user. It is never used to select an identity, and it is not added to the CLI JSON error schema.
+- A cancelled sign-in is `SignInCancelledException`, an `OperationCanceledException`, so consumers stop quietly. Expected sign-in requirements are ordinary `CliBackendException`s with a code; no stack trace is logged by the coordinator.
+- The protocol stays version 2. The new fields are optional and both ends ship together.
+
+### Testability
+
+- `ICliBackend` is the smallest boundary: one `CallAsync` method implemented by `CliBackendClient`. `IAuthenticationHost` isolates the dialog and the owner window. The coordinator takes a `JoinableTaskFactory`, so tests run without Visual Studio.
+- `T/Environments/AuthenticationCoordinatorTests.cs` has 26 deterministic cases. They cover:
+  - Silent success and once-only background reporting.
+  - Interactive calls without a gesture (for example save-triggered generation) never prompting or replaying, and the same call recovering inside a gesture.
+  - Work that outlives its gesture, and `StateChanged` handlers that start recovery work, never prompting.
+  - Prompt content.
+  - Six concurrent callers sharing one prompt, and a sibling whose silent attempt failed before the shared sign-in finished reusing it rather than failing.
+  - A sign-in held open for one profile not delaying silent preparation or a request for an unrelated profile.
+  - Cancellation watermark, including a slow call started before the cancellation, followed by an immediate deliberate retry.
+  - The per-gesture budget.
+  - Writes-started stop.
+  - Application credentials.
+  - Explicit sign-in without confirmation, and WAM-to-browser fallback.
+  - Environment change during sign-in.
+  - Waiter cancellation closing the prompt, then a retry.
+  - Shutdown.
+  - Codes that must not prompt.
+  - A shared failed sign-in.
+  - The end-to-end sign-in-and-replay path through the real `CliWebApiTransport` (`http.send`, `auth.prepare` ×2, `auth.signIn`, `http.send`).
+  - Bound and uncertain requests not being recovered.
+
+  The suite passed 50 consecutive runs together with the selection tests. The six-caller case failed once in 25 runs before the sibling fix, which exposed that race; the new deterministic case covers it. The existing transport tests now use a coordinator whose host fails the test if asked to prompt.
+- `T/Environments/EnvironmentSelectionTests.cs` selects signed-out, invalid-credential (application profile with a missing secret) and unavailable environments, even inside a gesture. Each selection issues only `profiles.use`: no `auth.prepare`, `auth.signIn` or `http.send`, and no prompt. `EnvironmentChanged` is raised once with no ambient gesture, and a later silent use reports the actionable failure. Scoped selection writes only settings. A selection made while another profile's sign-in dialog is open completes immediately, and the interrupted operation then stops with `environmentChanged` while keeping the sign-in.
+- `BackendTests.InteractiveSignInForOneProfileDoesNotBlockAnotherProfile` holds one profile's `auth.signIn` open in the real backend and completes `auth.prepare` and a bound `http.send` for another profile meanwhile.
+- `BackendTests.SignInRequirementsCarryTheReasonAndOnlyASafeAccountHint` covers the wire fields and account sanitization.
+
+### Verification
+
+- **Automated.** `tools/Verify-XrmTools.ps1 -IncludeLiveTests` covers all offline suites, VSIX packaging, both architecture payload smoke tests and the read-only live suite. It ran with an isolated `XRMTOOLS_HOME`; results are reported with the milestone.
+- **Manual checks needed from the maintainer** in the experimental instance with a disposable profile:
+  1. Expired session: run *Test connection* in the environment selector, or apply a Plugin Trace filter. Expect one dialog showing the environment, full URL, account and operation. Cancel produces no further dialog or error stack for that action; repeating the action prompts again.
+  2. Sign in from the dialog with WAM enabled and disabled. Confirm the picker is owned by VS and Explorer loads afterwards.
+  3. *Switch Dataverse account…* then cancel: the previous account still works without a prompt.
+  4. An application profile: *Sign in* offers Manage Environments and never opens a browser.
+  5. Close VS while the dialog is open: shutdown is not blocked.
+  6. Light, dark, blue and high-contrast themes; keyboard-only operation (Alt access keys, Tab order, Enter, Escape); Narrator reads labels and values; 200% DPI with a long URL.
+  7. Expired session: save a plugin definition that triggers code generation. Expect no dialog and no browser, an error naming *Sign in to Dataverse environment*, and successful generation after using that command.
+  8. Select a signed-out environment from the toolbar and from *Set Dataverse Environment…*. Expect the selection to change immediately with no dialog or browser. Open editors and Explorer may report that sign-in is required; *Sign in to Dataverse environment* then restores them.
+
+### Performance
+
+- The successful silent path is unchanged: one `auth.prepare` round trip per prepare, as in M3. The coordinator adds a lock and a hash-set lookup. No benchmark regression is expected and none was measured separately, because the timed backend paths in the M3 benchmarks do not change.
+- The recovery path adds one `auth.prepare` (the leader's recheck) before the dialog. That is local and token-cache-only, and it avoids a needless prompt when another process already signed in. The sign-in reply's binding is used directly, so no identity request follows. Gesture-less requests that need sign-in fail without any additional backend call.
+
+### Limitations
+
+- **Consumers are not migrated.** Explorer, SQL/FetchXML runs and OData execution (language server, M7) keep their M3 silent behavior. Automatic work never prompts. Consequences until M4B–M7:
+  - Plugin code generation no longer opens sign-in UI, even from an explicit *Run Custom Tool*, because the custom tool cannot tell that apart from a save. Before M4A it opened a browser directly. Users sign in with the explicit command and regenerate.
+  - Plugin registration still runs its first lookups through the silent `IWebApiService` path before its interactive check, so an expired session usually fails with the actionable sign-in message rather than recovering. M5 authenticates before the first lookup.
+  - Explorer refresh still fails with the actionable message instead of recovering; M4B adds gestures, InfoBars and reload after sign-in.
+- **No notification UI yet.** `StateChanged` has no subscriber; InfoBars, the Explorer picker and toolbar synchronization are M4B.
+- **Backend gate during sign-in.** The backend still holds its per-profile session gate during an interactive sign-in, so concurrent silent operations for the *same* profile wait for the picker to close. Other profiles are unaffected.
+- **Selection no longer validates sign-in.** Before this change, selecting an environment could prompt. Now a signed-out selection is only discovered when a consumer next needs the environment. Until M4B adds InfoBars and Explorer status, that discovery appears as each consumer's existing error.
+- **Cancelled switch advances the revision** (see above). Avoiding that would need an MSAL staging cache, which is not justified now.
+- **No expected-epoch sign-in.** The flight's silent recheck and the M3 binding checks already prevent resuming under a changed identity.
+- **Explicit commands join a running recovery.** Choosing Switch account while a recovery dialog is open joins it instead of forcing a second picker.
+
+## M4B implementation
+
+M4B makes Dataverse Explorer the first consumer migrated onto the M4A coordinator and adds the Visual Studio surfaces of the revised UX decisions: an environment picker inside Explorer, native tool-window InfoBars and a synchronized toolbar combo. It adds no assembly, no service and no backend operation. The only wire change is an optional `account` field on the `auth.prepare` and `auth.signIn` replies.
+
+### Status model
+
+- `AuthenticationCoordinator` keeps the last **observed** status per profile ID: `SignedIn` (with the account when known), `SignInRequired` (with the backend `reason` and account hint) or `CredentialsUnavailable` (application profiles, with the sanitized backend message). `GetStatus` reads it under a lock; it never authenticates or contacts Dataverse.
+- **Unknown is not signed out.** No entry means nothing has authenticated the profile in this Visual Studio session; the picker shows *Status unknown* with its own glyph. *Signed out* is shown only for `signInRequired` with reason `noSession`, or after *Sign out*. Other reasons show *Sign-in required*.
+- The status is stamped with the profile's identity settings (`ConnectionString`). A rename keeps it; editing the URL, client, tenant or credential reference drops it to unknown, so a status never survives an identity change.
+- `Record` raises `StateChanged` only when the status changes, and always after an interactive sign-in, which may have chosen another account. A silent success without an account keeps the account already known.
+- Recorded by: every `PrepareAsync` (success or requirement), `Report` (any consumer's authentication or application credential failure, including `CliDataverseConnection.SendAsync` for application profiles), `SignInAsync` and `SignOutAsync`. `IsAuthenticationFailure` is the shared classifier: `signInRequired`, `missingCredential`, `authenticationFailed`, or `tokenRejected` with HTTP 401. Connectivity and throttling are not authentication failures and leave the status unchanged.
+- The backend's `auth.prepare` and `auth.signIn` replies now include `account`: the cached MSAL or WAM username already used for the M4A hint, sanitized the same way. It is read from the token lease the backend already holds, so it adds no request.
+
+### Environment picker
+
+`V/UI/EnvironmentPicker.xaml` is a reusable `UserControl` bound to `EnvironmentPickerViewModel`. Explorer hosts it above the solution selector, forming a two-row header: globe and environment, then refresh and solution. Both rows use the same 28×24 leading slot, so they align, and the same `ctrls:Button` + `ctrls:Popup` + `ctrls:TextBox` + `ctrls:ListBox` pattern as the solution picker, so theming, focus and Escape behave the same.
+
+- **List.** Name and host on two lines with character-ellipsis trimming and the full URL as tooltip. The current environment has a check mark and a semibold name (not colour alone) and its automation name ends with “current”. Each row shows a status glyph (`OnlineStatusAvailable`, `OnlineStatusOffline`, `StatusWarning`, `OnlineStatusUnknown`) with the status text as tooltip and in the automation name.
+- **Search** filters by name or URL, case-insensitive and trimmed. Down moves from the filter to the list, Enter selects the highlighted row (or the single match from the filter), Escape closes and returns focus to the button.
+- **Contextual section** for the current environment: “*Name* · *status*”, then only the actions that apply.
+  - Delegated, signed in: *Switch account…*, *Sign out*, *Test connection*.
+  - Delegated, signed out or sign-in required: *Sign in*, *Test connection*.
+  - Delegated, unknown: *Sign in*, *Sign out*, *Test connection* (nothing is claimed about the session).
+  - Application credentials: *Edit environment…*, *Test connection*. Never a delegated action.
+- **Footer.** *Add environment…* and *Manage environments…* open the existing environment editor, with a new row ready (named after the organization when a URL is known, focused on the name field) or with the current profile selected. The editor remains the only configuration UI.
+- **Selection** calls `SetActiveEnvironmentAsync` and nothing else: local, no authentication. The picker updates from `EnvironmentChanged`, like every other consumer, so the toolbar, editor, Set Environment command and solution-scoped selection all converge on the same authoritative selection.
+- **Cost.** Loading reads the local catalog once (`IEnvironmentSelection.ReadSelectionAsync`, which also returns an unresolved solution/project URL from the same read). Opening the list, filtering and rendering status read only in-memory state. A version guard discards an older load that completes after a newer one.
+- All strings are in `Strings.resx`. Labels, the button's automation name (“Environment: *name*”) and the filter's hint are set from resources.
+
+### Native InfoBars
+
+`DataverseExplorerWindow` shows the picker's `Notice` with `ToolWindowPane.AddInfoBar(InfoBarModel)` at the top of the tool window, above both selectors, and listens to `InfoBarActionItemClicked` and `InfoBarClosed`. No custom notification UI.
+
+| Condition | Message | Actions |
+| --- | --- | --- |
+| No environment selected | No Dataverse environment is selected. | Create environment, Select existing environment (when any are saved), close |
+| Solution or project selection names no saved environment | This solution uses *URL*, which is not a saved environment. | Create environment (prefilled with the URL), Select existing environment, close |
+| Delegated profile needs sign-in | You are not signed in to *name*. / *name* requires you to sign in again. | Sign in |
+| Application credentials unusable | The application credentials for *name* could not be used. *backend message* | Edit environment, Test connection |
+
+- Each notice has a key (`none`, `unresolved:<url>`, `signIn:<profile>:<signedOut>`, `credentials:<profile>`). The bar is replaced only when the key changes, so repeated failures never stack bars.
+- The close button is *Dismiss*. A dismissed notice stays hidden until its condition resolves; if the same condition recurs later it is shown again.
+- Notices are only for the selected environment. They clear on sign-in, when the environment changes, and when a status becomes unknown.
+- *Select existing environment* opens the picker's list with the focus in its filter.
+
+### Explorer recovery
+
+- **One check per load.** A full load (initialization, environment change, Refresh) creates the category roots, then calls `PrepareAsync` once for the environment before requesting any category. If that fails with an authentication requirement, no category is requested; every root shows the same concise message and stays expandable. Before M4B each category failed independently, logged a stack trace and showed the 2.10 message.
+- **Only the user's own action may prompt.** The Refresh button runs under a gesture (“Refreshing Dataverse Explorer”), so its single check offers one coordinated sign-in for all categories. The tree marks expansions caused by the user's mouse or keyboard input (`PreviewMouseDown`/`PreviewKeyDown`, reset at input priority) and runs those under a gesture (“Expanding *node* in Dataverse Explorer”). Expansions restored by the tree, search or virtualization, initialization, environment-change reloads and status-driven reloads have no gesture and stay silent. Opening the solution list is also a deliberate action.
+- **A read that fails later** (for example the session expires while Explorer is open) is retried once after a coordinated sign-in, only inside a gesture and only for `signInRequired`. Reads are safe to repeat.
+- **Recovery after sign-in.** When the profile becomes signed in (from the picker, the InfoBar, a command, another Explorer action or another process detected by a later silent check), Explorer loads the blocked nodes in place, keeping expansion, search and the solution filter. If an interactive sign-in chose **another account**, or the user **signed out**, Explorer reloads entirely, so nothing loaded for the previous identity stays visible.
+- **No obsolete results.** Each load runs under a session token that an environment change or a newer load cancels. A preparation or read that finishes for the previous environment is discarded and cannot mark or fill the current tree. M4A's `environmentChanged` check still stops any recovery that completes after the selection changed.
+- **Quiet expected failures.** Authentication requirements, application credential failures and cancelled sign-ins log at most one warning line per load and never a stack trace; `ExplorerDataService` no longer logs them as errors. A cancelled sign-in shows “Sign-in was cancelled. Refresh or expand to try again.”; the next deliberate action may prompt again. Connectivity failures in the check show the backend's sanitized message once and do not prompt.
+- **No selection, no work.** With no environment selected Explorer creates no roots and sends nothing; the InfoBar explains and offers recovery.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant E as Explorer
+    participant C as Coordinator
+    participant I as InfoBar
+    participant K as Backend
+    Note over E: Solution opens (no gesture)
+    E->>C: PrepareAsync
+    C->>K: auth.prepare
+    K-->>C: signInRequired (expired, account)
+    C-->>I: StateChanged → "requires you to sign in again" [Sign in]
+    Note over E: Categories not requested, roots show the requirement
+    U->>I: Sign in
+    I->>C: SignInAsync (gesture, no confirmation)
+    C->>K: auth.signIn
+    K-->>C: binding, account
+    C-->>I: StateChanged(SignedIn, interactive) → bar removed
+    C-->>E: StateChanged → load blocked roots in place
+    E->>K: category reads (http.send)
+```
+
+### Toolbar synchronization
+
+- **Root cause (verified).** The `DropDownCombo`'s display value comes from `ManageEnvironmentsCommand`'s cached `_currentEnvironmentName`. When the user picked an item, the shell asked for the display value right after the `InValue` `Exec` returned, but the cache was only updated after the asynchronous selection finished, so the old name stayed until the shell's next idle `QueryStatus` (typically the mouse moving over the combo). Selections made elsewhere (editor, *Set Dataverse Environment…*, solution-scoped selection) never reached the cache because the command did not listen to `EnvironmentChanged`.
+- **Fix.** The command writes the chosen name before its first `await`, so the shell's immediate read already shows it. It subscribes to `EnvironmentChanged` (unsubscribing on package disposal) and, on every change, updates the cache and calls `IVsUIShell.UpdateCommandUI(0)` on the UI thread, which asks the shell for its command-UI pass now. If saving the selection fails, the post-selection refresh restores the actual name. No polling, no timers, no visual-tree access. The list command already followed `EnvironmentChanged` and is unchanged.
+- **Scoped selection.** With solution or project storage, opening or closing a solution changes the effective selection without any selection call. The package now raises `EnvironmentChanged` after solution open and close for those storage modes, so the toolbar, Explorer and editors follow. With Options storage nothing is raised. This is local: one catalog and settings read, no authentication.
+
+### Verification
+
+- `T/Environments/AuthenticationStatusTests.cs` (8): unknown until observed and reading sends nothing; rename keeps and identity edit forgets; silent success keeps the known account without an event; sign-out is a confirmed signed-out state; a non-`noSession` requirement stays distinct; application credential failures recorded without a prompt; connectivity failures are not authentication failures; interactive sign-in always announces itself with the chosen account.
+- `T/UI/EnvironmentPickerTests.cs` (16): loading and rendering never authenticate (one catalog read, no backend call); filtering by name, URL and host; exactly one current item, following selection made elsewhere; unknown versus signed out (text, glyph, actions); delegated signed-in actions; application profiles without delegated actions; selection is local; actions target the current environment; unresolved selection notice with Create/Select/Dismiss, raised once; dismissal until the condition changes; no-environment notice; one sign-in notice for repeated failures, cleared by sign-in; no notice for another environment; application credential notice; environment change clears an obsolete notice; an older load never overwrites a newer selection.
+- `T/DataverseExplorer/ExplorerAuthenticationTests.cs` (11), run on an STA dispatcher thread as in Visual Studio: automatic loads check once, never prompt and request no category; the user's Refresh offers one sign-in for three categories; a cancelled sign-in is quiet and the next Refresh may prompt; sign-in elsewhere loads blocked roots in place; only a deliberate expansion prompts; an obsolete environment never marks or loads the current view; another account reloads everything; the same account keeps the view; sign-out clears loaded content; no selection loads and authenticates nothing; connectivity failures are reported once without prompting.
+- `BackendTests.PrepareAndSignInReportTheCachedAccountWithoutDataverseRequests` covers the new reply field.
+- Existing Explorer tests moved from a URL delegate to the selected environment.
+- `tools/Verify-XrmTools.ps1 -IncludeLiveTests` with an isolated `XRMTOOLS_HOME`; results are reported with the milestone.
+
+### Performance
+
+- **Rendering paths add nothing remote.** Showing the picker, opening it, filtering and drawing statuses read memory only. Loading the picker is one local catalog read per selection change.
+- **Explorer adds one local `auth.prepare` per full load**, normally answered from the backend's in-memory session without a token request; categories then reuse that session. In exchange, a signed-out environment costs one backend call instead of one failed Dataverse request per category, and no stack traces.
+- **Recovery after sign-in reloads only blocked nodes.** Only an account change or sign-out reloads the whole tree.
+- **Toolbar.** One `UpdateCommandUI` per selection change instead of waiting for idle.
+
+### Manual verification in the experimental instance
+
+Use a disposable profile home. These need a real shell and cannot be established by the automated tests:
+
+1. **Header.** Light, dark, blue and high-contrast themes; 100 %, 150 % and 200 % DPI; a very narrow Explorer and a long environment name and URL. Both rows align, text trims with an ellipsis and the popup matches the button width.
+2. **Keyboard and Narrator.** Tab to the environment button, Enter opens, type to filter, Down into the list, Enter selects, Escape closes and returns focus. Narrator reads “Environment: *name*”, each row's name, host, status and “current”, and the action buttons.
+3. **Toolbar sync.** Pick an environment in the toolbar combo: the new name appears immediately without moving the mouse. Change it from the Explorer picker, *Set Dataverse Environment…* and Manage Environments: the combo follows each time. With solution-scoped storage, switch between two solutions bound to different environments.
+4. **Expired session, background.** Open a solution with Explorer visible: no dialog or browser; one InfoBar “*name* requires you to sign in again” with *Sign in*; roots show the requirement; the Output window has one warning line and no stack trace.
+5. **InfoBar sign-in.** Click *Sign in*: the account picker opens directly (no confirmation); afterwards the bar disappears and the categories load in place.
+6. **Expired session, Refresh.** Exactly one confirmation for all categories; Cancel leaves a quiet message; a second Refresh asks again.
+7. **Deliberate expansion** of a node after the session expires prompts once; collapsing and re-expanding by search or restored state does not.
+8. **Switch account** from the picker to another account: Explorer reloads entirely. Cancel the picker: the previous account keeps working.
+9. **Unresolved environment.** A solution whose `.xrmtools` URL is not saved: the picker shows “*host* (not saved)” and the InfoBar offers Create environment (editor opens with the URL), Select existing environment (picker opens) and close (stays hidden until the condition changes).
+10. **Application profile with a missing secret.** The InfoBar offers Edit environment and Test connection, never Sign in; the picker shows no delegated actions.
+
+### Limitations
+
+- **Toolbar fix is shell-dependent.** `UpdateCommandUI(0)` and writing before the first `await` rely on the shell reading the display value synchronously after `Exec`; this is documented COM combo behavior but needs the manual check above on each supported Visual Studio version.
+- **Deliberate-expansion detection is input-based.** An expansion within the same input-priority dispatch as a click or key press counts as deliberate. Programmatic expansion during that window (for example a search result expanding parents right after a key press in the tree) could prompt. The search box is outside the tree, so typing a search does not qualify.
+- **Status is per Visual Studio session.** It is not persisted, so after restart every profile is unknown until first used. A sign-out by `xrmtools env logout` in another process is discovered on the next silent check, not immediately.
+- **Editor InfoBars** are not implemented; SQL/FetchXML/OData editors keep their current messages until M6/M7.
+- **Registration and generation** are unchanged (M5/M6). Their failures update the shared status when they go through `PrepareAsync`, so the Explorer InfoBar still appears.
+- **No UI automation tests.** The picker control, InfoBar wiring and toolbar combo are covered by view-model tests and manual checks; there is no Visual Studio integration test harness in the repository.

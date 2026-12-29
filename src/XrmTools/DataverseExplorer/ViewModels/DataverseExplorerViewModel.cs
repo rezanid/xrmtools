@@ -17,6 +17,7 @@ using XrmTools.DataverseExplorer.Models;
 using XrmTools.DataverseExplorer.Services;
 using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
+using XrmTools.Resources;
 using XrmTools.Services;
 using XrmTools.UI;
 
@@ -29,9 +30,17 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     private SemaphoreSlim _operations = new(1, 1);
     private readonly Dictionary<ExplorerNodeBase, CancellationTokenSource> _lifetimes = [];
     private readonly IPluginRegistrationService? _registration;
-    private readonly Func<Task<Uri?>>? _getEnvironmentUrl;
+    private readonly Func<Task<DataverseEnvironment?>>? _getEnvironment;
     private readonly IExplorerDataService? _data;
+    private readonly AuthenticationCoordinator? _authentication;
     private Uri? _environmentUrl;
+    private DataverseEnvironment? _environment;
+    // Set while this view prepares authentication, so the resulting status notification does not reload it again.
+    private bool _preparing;
+    // Nodes that could not load because sign-in or application credentials are required. A later sign-in loads them in place.
+    private readonly HashSet<ExplorerNodeBase> _blockedNodes = [];
+    // The account this view's content was loaded with, when known. Another account after an interactive sign-in reloads it.
+    private string? _loadedAccount;
     private bool _disposed;
     private bool _matchCase;
     private TimeSpan? _updatedWithin;
@@ -58,10 +67,62 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     internal async Task<ExplorerSolution[]> ListSolutionsAsync(CancellationToken cancellationToken)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_session.Token, cancellationToken);
-        var solutions = _data == null ? [] : await _data.ListSolutionsAsync(lifetime.Token);
-        lifetime.Token.ThrowIfCancellationRequested();
-        return solutions;
+        try
+        {
+            var solutions = _data == null ? [] : await WithRecoveryAsync(() => _data.ListSolutionsAsync(lifetime.Token), lifetime.Token);
+            lifetime.Token.ThrowIfCancellationRequested();
+            return solutions;
+        }
+        catch (Exception error) when (AuthenticationCoordinator.IsAuthenticationFailure(error) && !lifetime.IsCancellationRequested)
+        {
+            ReportAuthentication(error);
+            throw;
+        }
     }
+
+    /// <summary>
+    /// Runs a read. If sign-in is required and the call belongs to a deliberate user action, offers the coordinated sign-in
+    /// once and reads again. Reads are safe to repeat; background work never prompts.
+    /// </summary>
+    private async Task<T> WithRecoveryAsync<T>(Func<Task<T>> read, CancellationToken token)
+    {
+        try { return await read(); }
+        catch (Exception error) when (!token.IsCancellationRequested && _authentication != null && AuthenticationGesture.Current != null &&
+            _environment is { ProfileId: not null } environment &&
+            AuthenticationCoordinator.FindBackendError(error) is { Code: "signInRequired" })
+        {
+            // A successful sign-in also notifies this view, which then loads the other blocked nodes.
+            await _authentication.PrepareAsync(environment, true, token);
+            token.ThrowIfCancellationRequested();
+            return await read();
+        }
+    }
+
+    private Task WithRecoveryAsync(Func<Task> read, CancellationToken token) =>
+        WithRecoveryAsync(async () => { await read(); return true; }, token);
+
+    private void ReportAuthentication(Exception error)
+    {
+        if (_environment is { } environment && _authentication != null)
+            _authentication.Report(environment, error);
+    }
+
+    /// <summary>Marks a node that could not load because of authentication. Expected, so no stack trace is logged.</summary>
+    private void BlockOnAuthentication(ExplorerNodeBase node, Exception error)
+    {
+        ReportAuthentication(error);
+        node.LoadError = AuthenticationMessage(error);
+        if (_blockedNodes.Count == 0)
+            _logger.LogWarning(string.Format(Strings.Explorer_AuthenticationLog, _environment?.Name, node.LoadError));
+        _blockedNodes.Add(node);
+    }
+
+    private static string AuthenticationMessage(Exception error) =>
+        AuthenticationCoordinator.FindBackendError(error) is { Code: "signInRequired" } required && required.Reason == "noSession"
+            ? Strings.Explorer_SignedOut
+            : AuthenticationCoordinator.FindBackendError(error) is { Code: "signInRequired" }
+                ? Strings.Explorer_SignInRequired
+                : Strings.Explorer_CredentialsUnavailable;
 
     internal async Task SetSolutionAsync(ExplorerSolution? solution)
     {
@@ -107,10 +168,15 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
             root.IsLoading = true;
             root.LoadError = null;
             var replacement = CreateRoot(provider, solutionId);
-            await LoadReplacementAsync(root, replacement, token);
+            await WithRecoveryAsync(() => LoadReplacementAsync(root, replacement, token), token);
             return replacement;
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            if (!token.IsCancellationRequested) BlockOnAuthentication(root, ex);
+            return null;
+        }
         catch (Exception ex)
         {
             if (!token.IsCancellationRequested)
@@ -129,7 +195,7 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         var token = _session.Token;
         try
         {
-            var environment = _getEnvironmentUrl == null ? null : await _getEnvironmentUrl();
+            var environment = _getEnvironment == null ? null : (await _getEnvironment())?.BaseServiceUrl;
             token.ThrowIfCancellationRequested();
             if (environment == null) { WorkspaceNotice = "Select a Dataverse environment first."; return; }
             if (Collection != null) return;
@@ -174,20 +240,75 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     public ICommand NodeExpandedCommand { get; }
 
     public DataverseExplorerViewModel(IEnumerable<IExplorerCategoryProvider> categories, ILogger logger,
-        IPluginRegistrationService? registration = null, Func<Task<Uri?>>? getEnvironmentUrl = null,
-        IExplorerDataService? data = null)
+        IPluginRegistrationService? registration = null, Func<Task<DataverseEnvironment?>>? getEnvironment = null,
+        IExplorerDataService? data = null, AuthenticationCoordinator? authentication = null)
     {
         _categories = categories.OrderBy(category => category.Order).ToList();
         _logger = logger;
         _registration = registration;
-        _getEnvironmentUrl = getEnvironmentUrl;
+        _getEnvironment = getEnvironment;
         _data = data;
+        _authentication = authentication;
         VisibleRoots = new ListCollectionView(RootNodes) { Filter = item => ((ExplorerNodeBase)item).IsVisible };
-        RefreshCommand = new AsyncRelayCommand(RefreshWorkspaceAsync);
+        RefreshCommand = new AsyncRelayCommand(RefreshDeliberatelyAsync);
         CollapseAllCommand = new RelayCommand(CollapseAll);
         NodeExpandedCommand = new AsyncRelayCommand<ExplorerNodeBase>(LoadNodeAsync, AsyncRelayCommandOptions.AllowConcurrentExecutions);
         DataverseEnvironmentProvider.EnvironmentChanged += OnEnvironmentChanged;
         if (_registration != null) _registration.RegistrationChanged += OnRegistrationChanged;
+    }
+
+    /// <summary>The user's Refresh. It may offer sign-in once for all categories; automatic reloads never do.</summary>
+    internal async Task RefreshDeliberatelyAsync()
+    {
+        using var gesture = AuthenticationGesture.Begin(Strings.Auth_Operation_RefreshExplorer);
+        await RefreshWorkspaceAsync();
+    }
+
+    /// <summary>
+    /// Loads an expanded node. <paramref name="deliberate"/> is true only for the user's own click or key press; expansion
+    /// restored by the tree, virtualization or search stays silent.
+    /// </summary>
+    internal async Task ExpandNodeAsync(ExplorerNodeBase? node, bool deliberate)
+    {
+        if (!deliberate)
+        {
+            await LoadNodeAsync(node);
+            return;
+        }
+        using var gesture = AuthenticationGesture.Begin(string.Format(Strings.Auth_Operation_ExpandExplorer, node?.DisplayName));
+        await LoadNodeAsync(node);
+    }
+
+    /// <summary>
+    /// Follows authentication changes for this view's environment, silently. A sign-in loads the nodes that were blocked in
+    /// place, keeping expansion, search and the solution filter. An interactive sign-in with another account, or signing out,
+    /// reloads the whole view so nothing loaded for the previous identity remains.
+    /// </summary>
+    internal Task OnAuthenticationChangedAsync(AuthenticationStateChangedEventArgs change)
+    {
+        if (_disposed || _preparing || _environment?.ProfileId is not { } id || id != change.ProfileId) return Task.CompletedTask;
+        if (change.State == XrmTools.Environments.AuthenticationState.SignedIn)
+        {
+            if (change.Interactive && _loadedAccount != null &&
+                !string.Equals(_loadedAccount, change.Status.Account, StringComparison.OrdinalIgnoreCase))
+                return RefreshAsync();
+            return _blockedNodes.Count > 0 ? RecoverAsync() : Task.CompletedTask;
+        }
+        return change.Status.IsSignedOut && _blockedNodes.Count == 0 && RootNodes.Count > 0 ? RefreshAsync() : Task.CompletedTask;
+    }
+
+    private async Task RecoverAsync()
+    {
+        var blocked = _blockedNodes.ToArray();
+        _blockedNodes.Clear();
+        if (_environment is { } environment) _loadedAccount = _authentication?.GetStatus(environment)?.Account;
+        foreach (var node in blocked)
+        {
+            if (_disposed) return;
+            if (!IsAttached(node) || !node.CanLoadChildren || node.AreChildrenLoaded) continue;
+            node.LoadError = null;
+            await LoadNodeAsync(node);
+        }
     }
 
     private void OnRegistrationChanged(object? sender, PluginRegistrationChangedEventArgs change)
@@ -263,10 +384,16 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         RootNodes.Clear();
         try
         {
-            var environmentUrl = _getEnvironmentUrl == null ? null : await _getEnvironmentUrl();
+            var environment = _getEnvironment == null ? null : await _getEnvironment();
             token.ThrowIfCancellationRequested();
+            var environmentUrl = environment is { IsValid: true } ? environment.BaseServiceUrl : null;
             if (environmentUrl == null || !SameEnvironment(_environmentUrl, environmentUrl)) Solution = null;
             _environmentUrl = environmentUrl;
+            _environment = environment;
+            _blockedNodes.Clear();
+            _loadedAccount = null;
+            // Without an environment there is nothing to load; the environment picker reports it with its own actions.
+            if (_getEnvironment != null && environmentUrl == null) return;
             foreach (var provider in _categories)
             {
                 var root = CreateRoot(provider, Solution?.SolutionId);
@@ -274,10 +401,20 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
                 BindTree(root);
             }
             ApplyFilter();
+            // One authentication check covers every category: at most one prompt for the user's Refresh, and one
+            // reported requirement instead of a failure per category for automatic loads.
+            if (!await PrepareAsync(token)) return;
             // Each category owns its loading and errors; a failed category does not hide the others.
             foreach (var root in RootNodes.ToList())
             {
                 token.ThrowIfCancellationRequested();
+                if (_blockedNodes.Count > 0)
+                {
+                    // Authentication failed for an earlier category; the remaining ones would fail the same way.
+                    root.LoadError ??= RootNodes.Select(node => node.LoadError).FirstOrDefault(error => error != null);
+                    _blockedNodes.Add(root);
+                    continue;
+                }
                 await LoadNodeAsync(root);
             }
         }
@@ -290,6 +427,50 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         {
             if (!token.IsCancellationRequested) IsLoading = false;
         }
+    }
+
+    /// <summary>
+    /// Authenticates for this load: silently, or with the coordinated sign-in when the load is the user's own action. Sends
+    /// no Dataverse request. Returns false, with every category marked, if the environment needs sign-in or credentials.
+    /// </summary>
+    private async Task<bool> PrepareAsync(CancellationToken token)
+    {
+        if (_authentication == null || _environment is not { ProfileId: not null } environment) return true;
+        _preparing = true;
+        try
+        {
+            await _authentication.PrepareAsync(environment, true, token);
+            token.ThrowIfCancellationRequested();
+            _loadedAccount = _authentication.GetStatus(environment)?.Account;
+            return true;
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            // A newer load or the environment change replaced this one; its nodes are no longer shown.
+            throw new OperationCanceledException(token);
+        }
+        catch (Exception error) when (error is OperationCanceledException || AuthenticationCoordinator.IsAuthenticationFailure(error))
+        {
+            // A cancelled sign-in leaves the requirement in place; the categories say so without an error.
+            var message = error is OperationCanceledException ? Strings.Explorer_SignInCancelled : AuthenticationMessage(error);
+            if (error is not OperationCanceledException) ReportAuthentication(error);
+            if (_blockedNodes.Count == 0 && error is not OperationCanceledException)
+                _logger.LogWarning(string.Format(Strings.Explorer_AuthenticationLog, environment.Name, message));
+            foreach (var root in RootNodes)
+            {
+                root.LoadError = message;
+                _blockedNodes.Add(root);
+            }
+            return false;
+        }
+        catch (CliBackendException error)
+        {
+            // Connectivity, throttling or backend failures. The backend message is already sanitized and actionable.
+            foreach (var root in RootNodes) root.LoadError = error.Message;
+            _logger.LogWarning(string.Format(Strings.Explorer_AuthenticationLog, environment.Name, error.Message));
+            return false;
+        }
+        finally { _preparing = false; }
     }
 
     internal async Task LoadNodeAsync(ExplorerNodeBase? node)
@@ -322,13 +503,23 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         {
             node.IsLoading = true;
             node.LoadError = null;
-            await node.LoadChildrenAsync!(token);
+            await WithRecoveryAsync(() => node.LoadChildrenAsync!(token), token);
             token.ThrowIfCancellationRequested();
             node.AreChildrenLoaded = true;
             BindTree(node);
             ApplyFilter();
         }
+        catch (SignInCancelledException) when (!token.IsCancellationRequested)
+        {
+            // The user declined the sign-in; the node stays expandable so a later expansion can offer it again.
+            node.LoadError = Strings.Explorer_SignInCancelled;
+            _blockedNodes.Add(node);
+        }
         catch (OperationCanceledException) { }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            if (!token.IsCancellationRequested) BlockOnAuthentication(node, ex);
+        }
         catch (Exception ex)
         {
             if (!token.IsCancellationRequested)
@@ -361,15 +552,19 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
         {
             node.IsLoading = true;
             node.LoadError = null;
-            var replacement = await reload(token);
+            var replacement = await WithRecoveryAsync(() => reload(token), token);
             token.ThrowIfCancellationRequested();
-            if (replacement != null) await LoadReplacementAsync(node, replacement, token, changedId);
+            if (replacement != null) await WithRecoveryAsync(() => LoadReplacementAsync(node, replacement, token, changedId), token);
             token.ThrowIfCancellationRequested();
             if (!IsAttached(node)) return;
             ReplaceNode(node, replacement);
             ApplyFilter();
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            if (!token.IsCancellationRequested) BlockOnAuthentication(node, ex);
+        }
         catch (Exception ex)
         {
             if (!token.IsCancellationRequested)

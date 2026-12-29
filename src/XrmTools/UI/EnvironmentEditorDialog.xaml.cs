@@ -43,6 +43,10 @@ public partial class EnvironmentEditorDialog : DialogWindow
         {
             vm.AddEnvironmentCommand.Execute(null);
         }
+        else if (vm.FocusNameOnLoad)
+        {
+            vm.RequestFocusOnName();
+        }
     }
 
 }

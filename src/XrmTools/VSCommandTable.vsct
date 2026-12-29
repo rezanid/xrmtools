@@ -356,6 +356,24 @@
           <CanonicalName>.XrmTools.SetEnvironment</CanonicalName>
         </Strings>
       </Button>
+      <!--[Solution and Project Context Menu] > "Sign In to Dataverse..." for the active environment-->
+      <Button guid="XrmToolsCmdSetId" id="SignInEnvironmentCmdId" priority="0x0101" type="Button">
+        <Parent guid="XrmToolsCmdSetId" id="XrmToolsSolutionContextMenuGroup" />
+        <Strings>
+          <ButtonText>Sign In to Dataverse...</ButtonText>
+          <ToolTipText>Sign in to the active Dataverse environment.</ToolTipText>
+          <CanonicalName>.XrmTools.SignIn</CanonicalName>
+        </Strings>
+      </Button>
+      <!--[Solution and Project Context Menu] > "Switch Dataverse Account..." for the active environment-->
+      <Button guid="XrmToolsCmdSetId" id="SwitchAccountCmdId" priority="0x0102" type="Button">
+        <Parent guid="XrmToolsCmdSetId" id="XrmToolsSolutionContextMenuGroup" />
+        <Strings>
+          <ButtonText>Switch Dataverse Account...</ButtonText>
+          <ToolTipText>Choose another account for the active Dataverse environment.</ToolTipText>
+          <CanonicalName>.XrmTools.SwitchAccount</CanonicalName>
+        </Strings>
+      </Button>
       <!--[Project Context Menu] > "Add" > "New plugin definition..."-->
       <Button guid="XrmToolsCmdSetId" id="NewFetchXmlFileCmdId" priority="0x0200" type="Button">
         <Parent guid="guidSHLMainMenu" id="IDG_VS_CTXT_PROJECT_ADD_ITEMS"/>
@@ -551,6 +569,12 @@
     <CommandPlacement guid="XrmToolsCmdSetId" id="SetEnvironmentCmdId" priority="0x0200">
       <Parent guid="XrmToolsCmdSetId" id="XrmToolsProjectContextMenuGroup"/>
     </CommandPlacement>
+    <CommandPlacement guid="XrmToolsCmdSetId" id="SignInEnvironmentCmdId" priority="0x0201">
+      <Parent guid="XrmToolsCmdSetId" id="XrmToolsProjectContextMenuGroup"/>
+    </CommandPlacement>
+    <CommandPlacement guid="XrmToolsCmdSetId" id="SwitchAccountCmdId" priority="0x0202">
+      <Parent guid="XrmToolsCmdSetId" id="XrmToolsProjectContextMenuGroup"/>
+    </CommandPlacement>
     <!--[Main Toolbar] > "Manage Environments..." ComboList-->
     <!--<CommandPlacement guid="XrmToolsCmdSetId" id="XrmToolsToolbarGroup" priority="0x0100">
       <Parent guid="XrmToolsCmdSetId" id="XrmToolsToolbar" />
@@ -613,6 +637,8 @@
       <IDSymbol name="SetEntityGeneratorTemplateInSolutionCmdId" value="0x0820"/>
       <IDSymbol name="SetEntityGeneratorTemplateInProjectCmdId" value="0x0830"/>
       <IDSymbol name="SetEnvironmentCmdId" value="0x0500"/>
+      <IDSymbol name="SignInEnvironmentCmdId" value="0x0501"/>
+      <IDSymbol name="SwitchAccountCmdId" value="0x0502"/>
       <IDSymbol name="ManageEnvironmentCmdId" value="0x0510"/>
       <IDSymbol name="ManageEnvironmenGetListCmdId" value="0x0511"/>
       <IDSymbol name="RegisterPluginCmdId" value="0x0910"/>

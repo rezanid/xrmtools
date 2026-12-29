@@ -12,6 +12,7 @@ using Xunit;
 using Moq;
 using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
+using XrmTools.Tests.Environments;
 using XrmTools.WebApi;
 
 public sealed class CliWebApiTransportTests
@@ -25,7 +26,8 @@ public sealed class CliWebApiTransportTests
         var provider = new Mock<IEnvironmentProvider>(MockBehavior.Strict);
         provider.Setup(p => p.GetActiveEnvironmentAsync(false)).ReturnsAsync(environment);
         var relay = new CliWebApiTransport((_, _, _, _) => throw new CliBackendException("signInRequired", "Sign in first."));
-        var service = new WebApiService(new CliDataverseConnection(null!, relay), provider.Object, Mock.Of<ILogger<WebApiService>>());
+        var coordinator = new FakeBackend().Coordinator(new FakeHost { Confirm = (_, _) => throw new InvalidOperationException("No prompt.") });
+        var service = new WebApiService(new CliDataverseConnection(coordinator, relay), provider.Object, Mock.Of<ILogger<WebApiService>>());
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("WhoAmI", UriKind.Relative));
         var error = await Assert.ThrowsAsync<CliBackendException>(() => service.SendAsync(request, TestContext.Current.CancellationToken));
         Assert.Equal("signInRequired", error.Code);
@@ -132,8 +134,9 @@ public sealed class CliWebApiTransportTests
             }
             throw new CliBackendException("signInRequired", "Sign in first.") { Outcome = outcome };
         });
-        // The backend argument is never used: none of these calls may start sign-in and a replay.
-        var connection = new CliDataverseConnection(null!, relay);
+        // No call may start sign-in and a replay: the host would fail the test if asked.
+        var host = new FakeHost { Confirm = (_, _) => throw new InvalidOperationException("No prompt.") };
+        var connection = new CliDataverseConnection(new FakeBackend().Coordinator(host), relay);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri("accounts", UriKind.Relative))
         {
             Content = streamUpload ? new ByteArrayContent(new byte[16]) : null

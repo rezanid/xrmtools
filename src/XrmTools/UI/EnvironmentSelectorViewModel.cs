@@ -140,6 +140,7 @@ internal class EnvironmentSelectorViewModel : ViewModelBase
         WhoAmIResponse? response = null;
         try
         {
+            using var gesture = AuthenticationGesture.Begin(Strings.Auth_Operation_TestConnection);
             using var request = new WhoAmIRequest();
             using var httpResponse = await connection.SendAsync(environment, request, true, CancellationToken.None);
             httpResponse.EnsureSuccessStatusCode();
