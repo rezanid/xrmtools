@@ -864,7 +864,7 @@ public sealed class DataverseMetadataSessionTests
         var before = await session.GetTableAsync("account", projection);
         var unaffected = await otherSession.GetTableAsync("account", projection);
 
-        using (await otherProcess.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None)) { }
+        using (await otherProcess.ForProfile(Profile).BeginChangeAsync(CancellationToken.None)) { }
         sender.Principal = "identity-b";
 
         await Assert.ThrowsAsync<AuthenticationChangedException>(async () => await session.GetTableAsync("account", projection));
@@ -892,7 +892,7 @@ public sealed class DataverseMetadataSessionTests
         var projection = DataverseTableProjection.SelectedColumns(["name"]);
         var pending = session.GetTableAsync("account", projection);
         await started.Task;
-        using (await otherProcess.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None)) { }
+        using (await otherProcess.ForProfile(Profile).BeginChangeAsync(CancellationToken.None)) { }
         sender.Principal = "identity-b";
         response.SetResult(JsonResponse(NarrowTable));
 
@@ -940,7 +940,7 @@ public sealed class DataverseMetadataSessionTests
         var projection = DataverseTableProjection.SelectedColumns(["name"]);
         var pending = session.GetTableAsync("account", projection);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        using (await otherProcess.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None)) { }
+        using (await otherProcess.ForProfile(Profile).BeginChangeAsync(CancellationToken.None)) { }
         resume.SetResult();
 
         await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
@@ -987,7 +987,7 @@ public sealed class DataverseMetadataSessionTests
         using var revisions = new AuthenticationRevisionStore(directory.Path);
         var sender = new RequestSender((_, _, _) => Task.FromResult(JsonResponse(NarrowTable)));
         var connection = new DataverseEnvironmentConnection(Profile, sender, revisions);
-        using (await revisions.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None))
+        using (await revisions.ForProfile(Profile).BeginChangeAsync(CancellationToken.None))
             Assert.Throws<AuthenticationChangedException>(() => DataverseMetadata.OpenSession(connection, CancellationToken.None));
 
         var session = DataverseMetadata.OpenSession(connection, CancellationToken.None);

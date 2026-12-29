@@ -89,7 +89,9 @@ Search upward from the working directory to the repository root for `xrmtools.js
 | `env import environments.json` | Accept a single profile or collection. Reject name conflicts unless `--force` explicitly permits replacement. Import and export preserve global selection. |
 | `env refresh` | Invalidate metadata for the resolved environment across participating processes, separately from authentication state. |
 
-With `env add --test` or `env update --test`, test the candidate in isolation before saving. A failed test must leave saved configuration unchanged. Selection is independent of authentication. These are [2B.2D target semantics](phase-2b-2d-auth-design.md#approved-decisions); see the [CLI README](../../src/XrmTools.Cli/README.md) for current M1 behavior.
+With the planned `env add --test` or `env update --test`, test the candidate in isolation before saving. A failed test must leave saved configuration unchanged. Selection is independent of authentication.
+
+[2B.2D M2](phase-2b-2d-auth-design.md#m2-implementation) implements immutable identity, selection, explicit login, confirmed removal and silent `env test <name>`. `env test --url` supports isolated application drafts with the existing credential prefix; delegated drafts have no saved session. The table includes future commands and authentication options; see the [CLI README](../../src/XrmTools.Cli/README.md) for available syntax and [upgrade behavior](../../src/XrmTools.Cli/README.md#upgrading-an-existing-profile-directory). `env edit` remains a future enhancement.
 
 ### Authentication
 

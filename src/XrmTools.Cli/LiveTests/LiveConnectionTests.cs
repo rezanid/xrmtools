@@ -113,7 +113,7 @@ public sealed class LiveConnectionTests(LiveSandbox sandbox)
         var added = Assert.Single(await ListAsync());
         Assert.Equal("first", added.GetProperty("name").GetString());
         Assert.Equal(LiveSettings.OrganizationUrl.AbsoluteUri, added.GetProperty("url").GetString());
-        Assert.False(added.GetProperty("isCurrent").GetBoolean());
+        Assert.True(added.GetProperty("isCurrent").GetBoolean());
 
         await Run("env", "use", "first", "-f", "json");
         Assert.True(Assert.Single(await ListAsync()).GetProperty("isCurrent").GetBoolean());
@@ -130,7 +130,7 @@ public sealed class LiveConnectionTests(LiveSandbox sandbox)
         // Profiles reference the credential variable prefix; neither the secret nor a token may be stored.
         sandbox.AssertDirectoryRedacted(home);
 
-        await Run("env", "remove", "second", "-f", "json");
+        await Run("env", "remove", "second", "--yes", "-f", "json");
         Assert.Empty(await ListAsync());
         var unselected = await sandbox.RunCliAsync(["env", "whoami", "-f", "json"], home);
         Assert.Equal(2, unselected.ExitCode);

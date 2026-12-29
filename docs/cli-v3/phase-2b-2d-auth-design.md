@@ -1,6 +1,6 @@
 # Phase 2B.2D — Authentication recovery, diagnostics and user experience
 
-**Status: approved with decisions D1–D8 ([below](#approved-decisions)).** Only [M1](#m1-implementation) is implemented. Evidence for the original investigation: public tag `vsix/2.10.0.231` (`dca07a5`, also the roadmap baseline) and `feature/cli-v3` at `61c8125`. The incident analysis and line references below describe those pre-M1 sources, not an installed VSIX reproduction. The provider event that triggered the incident is unknown. M1 verification separately uses offline fixtures and the existing read-only app-only suite.
+**Status: approved with decisions D1–D8 ([below](#approved-decisions)).** [M1](#m1-implementation) and [M2](#m2-implementation) are implemented. Evidence for the original investigation: public tag `vsix/2.10.0.231` (`dca07a5`, also the roadmap baseline) and `feature/cli-v3` at `61c8125`. The incident analysis and line references below describe those pre-M1 sources, not an installed VSIX reproduction. The provider event that triggered the incident is unknown. The implementation reports use offline fixtures and the existing read-only app-only suite.
 
 **Recommendation:** keep ordinary sends silent. Give each top-level operation an explicit target and intent. Let the host coordinate one recovery when interaction is actually required. Bind the identity before the first remote dependency of a sensitive operation, not just before its first write. Do not put a login-and-retry loop in the HTTP client.
 
@@ -344,12 +344,12 @@ Expected auth state transitions are status, not exceptions to log at every layer
 
 ### Standalone CLI, headless and future clients
 
-Approved target (D2/D6): `env login` is explicit consent; `env add --login` requests that same action after saving. There are **no** `--interactive` or `--non-interactive` flags. Ordinary commands attempt silent acquisition and renewal whether or not a terminal is attached. A delegated challenge exits 3 with guidance for the resolved target. Draft testing must never borrow a saved session or apply changes to a saved profile. Output redirection is not an interaction policy. Do not add an interactive dependency to discovery, help, schema, offline parsing or local configuration inspection. M1 retains the current interactive delegated `env add` and draft `env test` paths; M2 owns the behavior change.
+Implemented in M2 (D2/D6): `env login` is explicit consent; `env add --login` requests that same action after saving. There are **no** `--interactive` or `--non-interactive` flags. Ordinary commands attempt silent acquisition and renewal whether or not a terminal is attached. A delegated challenge exits 3 with guidance for the resolved target. Draft testing must never borrow a saved session or apply changes to a saved profile. Output redirection is not an authentication policy. Do not add an interactive dependency to discovery, help, schema, offline parsing or local configuration inspection.
 
 | Context | Rule |
 | --- | --- |
 | Human terminal | Run `env login --env <name>` (or `env add --login`). Prompts and device-code instructions go to the terminal's stderr, never stdout. Explicit `--method browser`, `wam` or `device-code` selects the method; reject unavailable methods clearly. No automatic device-code fallback. Every other command stays silent and names the login command to run. |
-| CI, scripts, agents and redirected streams | Use ordinary commands with silent renewal and app profiles where possible. Never invoke `env login` or `env add --login` automatically. Until M2 avoid delegated draft tests and use `env add --no-login` for unattended saves. |
+| CI, scripts, agents and redirected streams | Use ordinary commands with silent renewal and app profiles where possible. Never invoke `env login` or `env add --login` automatically. Use plain `env add` for unattended saves and `env remove <name> --yes` only with advance authorization. |
 | Redirected output / JSON | Phase 2A output mode and interaction stay separate. Machine output never contains prompts, device codes or interaction state beyond the structured error. |
 | App, certificate, federation, future managed identity | Resolve references at use. **Never fall back to delegated authentication.** Preserve `{env:...}` and `{cred:...}` references; validate without exporting values. Managed identity is a target design, not a current option; fail closed if unavailable, verify on supported Azure hosts later. |
 | Future MCP/AI | Host enforces workspace, environment and capability policy and never invokes sign-in commands on the agent's behalf. Return safe structured failure and a human handoff, not executable login text as authority or a token tool. Re-resolve after human login; fresh authorization for writes. |
@@ -403,7 +403,7 @@ Use controlled clocks, barriers, fake providers/HTTP, in-memory IPC, independent
 | Slice | Deliverable and exit gate | Depends on |
 | --- | --- | --- |
 | M1 — **implemented** | Offline characterization, provider/transport facts and redaction, CLI mapping, exit alignment (including exit 6) and schema/README alignment. No interaction behavior or backend wire code changes. See [M1 implementation](#m1-implementation). | None |
-| M2 | Profile identity and CLI lifecycle (D2/D6): immutable profile IDs and catalog migration; revision, MSAL partition, tenant hint and WAM marker keyed by ID; rename and cosmetic edits preserve authentication, identity edits invalidate it; `env add` saves only, with `--login` and `--use`; first-profile auto-selection only; `env remove` confirmation with `--yes`/`-y`, clearing a removed selection without fallback; failed login keeps the saved profile; isolated draft testing. Names stay on the wire. | M1 |
+| M2 — **implemented** | [Profile identity and CLI lifecycle](#m2-implementation) (D2/D6): immutable profile IDs and catalog migration; revision, MSAL partition, tenant hint and WAM marker keyed by ID; rename and cosmetic edits preserve authentication, identity edits invalidate it; `env add` saves only, with `--login` and `--use`; first-profile auto-selection only; `env remove` confirmation with `--yes`/`-y`, clearing a removed selection without fallback; failed login keeps the saved profile; isolated draft testing. Names stay on the wire. | M1 |
 | M3 | Revision-aware common binding and dispatch evidence, guarded WhoAmI and matched backend/VSIX handshake. Wire references switch from names to profile IDs in the same protocol change. Test stale actors, version skew and upload boundaries. | M2 |
 | M4 | VS coordinator, contextual recovery for explicit operations, saved profile actions, unified unresolved-environment recovery (Create environment, Select existing environment, Dismiss) and the existing toolbar snapshot. Migrate Explorer as the first vertical slice. Prove single prompt, cancellation, silent startup and invalidation. | M2–M3 |
 | M5 | Registration/unregister, web resources and bound repositories. Authenticate and bind before writes; stop and report partial outcome when interaction becomes necessary after writes begin. Fake remote fault matrix required. | M3–M4 |
@@ -413,7 +413,7 @@ Use controlled clocks, barriers, fake providers/HTTP, in-memory IPC, independent
 
 ### Milestone dependency review
 
-The approved decisions change the order after M1:
+The approved decisions changed the order after M1. The rationale below describes the M1 baseline:
 
 - **Immutable profile IDs move ahead of the protocol work.** Today the profile name is an input to every durable authentication key: the MSAL cache partition and WAM account file (`A/Authentication.cs:270,311–314`), the tenant hint (`A/TenantDiscoveringAuthentication.cs:119–122`), the revision store (`A/AuthenticationRevisionStore.cs:17–30,73–76`; `A/DataverseEnvironmentConnection.cs:14`; `A/RevisionedEnvironmentAuthentication.cs:14,20,29`), the catalog and current selection (`A/ProfileStore.cs`, including legacy `profile-{name}.json`) and the backend/LSP `environment` fields. D6 requires rename to preserve authentication, so these keys must change before anything binds to them. The organization URL already participates in the cache keys, so a URL edit already invalidates and stays an identity edit.
 - **M3 depends on M2**, not only M1. Its binding and handshake should carry the profile ID from the first protocol revision; otherwise the private protocol changes twice.
@@ -479,4 +479,54 @@ No additional token, metadata, WhoAmI or preflight request is needed. A small sh
 - `sql.page` and `profiles.test` keep the legacy `signInRequired` wire code for a Dataverse token rejection.
 - `auth.grant_revoked` and `env.ambiguous` from the proposed table are not emitted: MSAL gives no reliable revocation signal, and ambiguity needs the M8 resolver.
 - `cli.invalid_configuration` was kept instead of renaming it to `env.invalid_configuration`.
-- The profile name is still part of authentication keys until M2.
+- M1 still used names for authentication keys; M2 replaces them.
+
+## M2 implementation
+
+### Identity and local storage
+
+`Connections/ProfileStore.cs` separates `CatalogFile` on disk from `ProfileCatalog` on the v1 wire. The version 2 file holds an ordered `Entries` array of `{ Id, Generation, Configuration }`, optional `CurrentId`, catalog `Revision` and existing `VsixImports`. No ID or generation appears in CLI results, profile wire objects or editor notifications. Three values serve different purposes:
+
+| Value | Lifetime and use |
+| --- | --- |
+| Internal profile ID | A fresh GUID for each insertion, including an import or re-add of a previously saved object. Names and URLs are not identity. Selection, the mapped revision and cache partitions follow this ID. |
+| Authentication generation | Starts at zero. A saved organization, method, client, tenant, application credential reference/prefix or certificate setting change advances it under the catalog lock. Changing the configuration back cannot reopen an earlier partition. |
+| Catalog revision | Optimistic concurrency token for bulk saves, not an authentication revision. Selection changes do not invalidate unrelated sessions. |
+
+The Phase 1G odd/even mapped counter remains separate. `AuthenticationRevisionStore.ForProfile` shares it by ID. `Authentication.cs` includes the ID/generation, cache location, client, tenant and organization in the MSAL and WAM keys; `TenantDiscoveringAuthentication.cs` isolates the tenant hint by partition, client and organization. A rename preserves the ID, generation and sign-in files but advances the counter so old name-bound consumers revalidate. The same partition survives an unchanged configuration save. Removal or an identity edit retires it before deleting matching CLI-owned local files. The cleanup does not enumerate or delete external secrets, Windows credentials, certificates or broker accounts.
+
+### Migration and recovery
+
+1. Read `profiles/catalog.json` once on the normal path. For an unversioned catalog or standalone `profile-*.json` files, acquire `.profiles.lock` and re-read before assigning identities. Preserve catalog order, import history and the selected name's case-insensitive match. Use ordinal file order for standalone profiles; an absent or unmatched standalone `current` stays unselected. Do not select an existing unselected profile during upgrade.
+2. Generate independent IDs, never hashes of names or URLs. Migration is deterministic in ordering, selection and the single result seen by competing processes, **not** in GUID values across independent copies. Fence old name-based readers through the legacy mapped counters. Never copy a token cache, tenant hint or broker marker to an inferred identity. A delegated user runs `env login --env <name>` once again; application references are kept without dereferencing them.
+3. Flush a unique same-directory temporary file, check cancellation, then replace the catalog atomically (move for the first publication). A competing reader can finish its old snapshot. Dispose mutation leases in reverse order. Before publication the original is authoritative; afterwards the new file is authoritative even if cleanup is interrupted. Ignore orphan temporary files, recover abandoned odd counters under their writer locks, and never rebuild a malformed or unsupported catalog from stale standalone files.
+
+**Windows finding:** `File.Move(..., overwrite: true)` intermittently failed with access denied during five-process migration. A single held reader reproduced it even with `FileShare.Delete`. `File.Replace` succeeded with the same handle open. The held-reader test and five-process migration test then passed ten consecutive paired runs. The process test checks one legacy revision advance, unchanged catalog bytes on another read and distinct identities for two profiles sharing a URL.
+
+**Compatibility:** an isolated M1 executable (`20c5715`) rejected both `env list` and `env add` against the migrated fixture with exit 2; the attempted write left its bytes unchanged. Upgrade cooperating processes together. For rollback use a pre-upgrade configuration copy in a separate home. Name-based files, retired revision files and some OS secure-store entries can remain unreachable; retirement does not claim physical erasure or remote sign-out. A local cleanup failure after publication reports that the catalog was already saved.
+
+### CLI and host behavior
+
+- `env add` saves without authenticating and selects only on an empty catalog or with `--use`. `--login` is explicit delegated consent after commit. A failed or cancelled login retains the profile and independent selection; retry `env login`, not `env add`. The old `--no-login` option is removed. Application profiles reject `--login` and never fall back to delegated sign-in.
+- `env test <name>` uses silent WhoAmI. An application draft with `--url` uses only its supplied configuration. A delegated draft has no saved session and returns `auth.sign_in_required` without launching UI. The existing explicit v1 Visual Studio draft method still uses a separate temporary cache.
+- `env remove` confirms the resolved name and URL on stderr, accepts only an affirmative answer, and checks the same saved object again under lock. Decline/EOF exits 130. Non-terminal, JSON and file-output paths require `--yes` / `-y` or exit 2. Removing the current profile clears selection without fallback.
+- Backend v1 and all three editor protocols still take names. SQL, FetchXML and OData metadata resolve the name and URL on selection, discard superseded resolutions, and include the internal ID and mapped revision in local cache keys. The completion path uses the mapping, not a catalog lookup. An old name/URL cannot load metadata for a replacement ID. Explicit sign-in/out recheck the saved binding under the mutation lease; ordinary silent renewal does not perform that extra read.
+- **v1 limitation:** `env rename` and `profiles.rename` are explicit renames. `profiles.save` only describes the final rows and expected revision. It matches existing names case-insensitively and treats an unmatched name as a new row. The VS bulk editor cannot prove a rename versus delete/add; never guess from position or URL. A delete/re-add with identical name and settings inside one unpublished edit is indistinguishable from no change. M3 owns matched ID-aware wire binding. Repository selection, VS interaction changes and `env edit` are not part of M2.
+
+### Measurements
+
+Windows ARM64, .NET 11.0.1, Release `dotnet xrmtools.dll`, isolated synthetic homes with a selected Dev profile and either zero or 49 other profiles. M1 at `20c5715` and M2 used equivalent already-published catalogs. Two runs per build in M1/M2/M2/M1 order for each size, redirected pipes, no credentials or network. Each run discarded three startup samples per command and 100 warm requests. Values are pooled median / p95 in milliseconds; startup includes process launch and output, warm resolution is a unique-ID request and response over one persistent backend per run.
+
+| Operation | Samples per build and size | M1, 1 profile | M2, 1 profile | M1, 50 profiles | M2, 50 profiles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--version` | 42 | 57.679 / 65.124 | 53.515 / 60.891 | 55.365 / 59.693 | 55.351 / 64.088 |
+| `env list -f json` | 42 | 108.514 / 116.255 | 115.499 / 157.071 | 108.690 / 122.431 | 108.600 / 116.993 |
+| `profiles.resolveUrl` | 2,000 | 0.209 / 0.297 | 0.238 / 0.361 | 0.440 / 0.650 | 0.456 / 0.675 |
+
+Warm resolution added 0.029 ms and 0.016 ms at the median respectively. It still opens one authoritative snapshot, now decoding and validating IDs and generations. No timestamp cache or watcher is needed. Listing and default selection now resolve from one snapshot instead of two. The one-profile list median increased by about 7 ms and its p95 by 41 ms; the increase was not present at 50 profiles. Startup tails varied between runs and these measurements do not isolate a cause. They exclude migration and interactive sign-in. No new token, WhoAmI, metadata or network preflight was introduced.
+
+### Verification and boundaries
+
+`tools/Verify-XrmTools.ps1 -IncludeLiveTests` passed the Release build, VSIX inspection and both win-x64 and win-arm64 CLI, backend v1 and SQL/FetchXML/OData LSP smoke runs. Offline: **2,637 passed**, zero failed (Core 330, Meta.Xsd 34, XrmTools 965, WebApi 4, CLI 1,304); only the optional OData ABNF corpus was skipped. All **23 read-only live tests** passed using isolated homes and application credentials. The benchmark project also built.
+
+Offline cases cover migration contention, cancellation, invalid snapshots, imported references, rename and reuse, generation changes and reversal, stale login/logout, tenant hints and synthetic WAM/cache files, prompt rejection, saved versus draft testing, unchanged wire fields and late editor selection. No live delegated login, WAM, Keychain/Secret Service, installed VSIX interactions or Dataverse writes were exercised.

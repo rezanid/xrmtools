@@ -14,7 +14,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
     ODataMetadataCache<ODataEnvironment, Dictionary<string, DataverseTableSuggestion>>? tableCatalog,
     SynchronizationContext dispatcher,
-    Func<string, AuthenticationRevision>? revisions = null)
+    ResolveRevisionAsync? revisions = null)
 {
     private readonly Dictionary<string, OpenSnapshot> documents = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource<bool> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,7 +60,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         Func<ODataExecutionSession>? createExecutionSession = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>>? loadTables = null,
-        Func<string, AuthenticationRevision>? revisions = null)
+        ResolveRevisionAsync? revisions = null)
     {
         using var formatter = new LspFormatter
         {
@@ -171,13 +171,13 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
     public void Exit() => exit.TrySetResult(shutdown);
 
     [JsonRpcMethod("xrmtools/odata/setEnvironment", UseSingleObjectParameterDeserialization = true)]
-    public Task SetEnvironment(EnvironmentSelection selection)
+    public async Task SetEnvironment(EnvironmentSelection selection)
     {
-        if (!initialized || shutdown) return Task.CompletedTask;
+        if (!initialized || shutdown) return;
         var previous = environment;
         var requested = string.IsNullOrWhiteSpace(selection.Name) || string.IsNullOrWhiteSpace(selection.OrganizationUrl)
             ? null : new ODataEnvironment(selection.Name, EnvironmentProfile.ParseOrganizationUrl(selection.OrganizationUrl));
-        selectedEnvironment.Select(requested);
+        if (!await selectedEnvironment.SelectAsync(requested) || shutdown) return;
         var selected = environment;
         bool changed = selected != previous || identityRefresh;
         identityRefresh = false;
@@ -189,7 +189,7 @@ internal sealed partial class ODataLanguageServer(JsonRpc rpc, ODataMetadataCach
         }
         var state = selected is null ? default : metadata.GetOrLoad(selected, retryFailure: !changed);
         ObserveLoad(state.Pending);
-        return UpdateSchemaAsync(state.Value, changed);
+        await UpdateSchemaAsync(state.Value, changed);
     }
 
     private Task RefreshIdentityAsync()

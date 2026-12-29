@@ -2,7 +2,8 @@ namespace XrmTools.Connections;
 
 /// <summary>Coordinates explicit account mutations with other Xrm Tools processes.</summary>
 public sealed class RevisionedEnvironmentAuthentication(
-    IEnvironmentAuthentication inner, AuthenticationRevisionStore revisions) : IEnvironmentAuthentication
+    IEnvironmentAuthentication inner, AuthenticationRevisionStore revisions, IEnvironmentProfileStore? profiles = null)
+    : IEnvironmentAuthentication
 {
     public Task SignInAsync(EnvironmentProfile profile, InteractiveSignInMethod method,
         Func<string, Task> showInstructions, CancellationToken cancellationToken) =>
@@ -11,14 +12,23 @@ public sealed class RevisionedEnvironmentAuthentication(
     public async Task SignInAsync(EnvironmentProfile profile, InteractiveSignInMethod method,
         Func<string, Task> showInstructions, CancellationToken cancellationToken, nint ownerWindow)
     {
-        using var mutation = await revisions.ForProfile(profile.Name).BeginChangeAsync(cancellationToken).ConfigureAwait(false);
+        using var mutation = await revisions.ForProfile(profile).BeginChangeAsync(cancellationToken).ConfigureAwait(false);
+        await CheckProfileAsync(profile, cancellationToken).ConfigureAwait(false);
         await inner.SignInAsync(profile, method, showInstructions, cancellationToken, ownerWindow).ConfigureAwait(false);
     }
 
     public async Task SignOutAsync(EnvironmentProfile profile, CancellationToken cancellationToken)
     {
-        using var mutation = await revisions.ForProfile(profile.Name).BeginChangeAsync(cancellationToken).ConfigureAwait(false);
+        using var mutation = await revisions.ForProfile(profile).BeginChangeAsync(cancellationToken).ConfigureAwait(false);
+        await CheckProfileAsync(profile, cancellationToken).ConfigureAwait(false);
         await inner.SignOutAsync(profile, cancellationToken).ConfigureAwait(false);
+    }
+
+    // A save or removal may have won the writer lock while this explicit operation waited.
+    private async Task CheckProfileAsync(EnvironmentProfile profile, CancellationToken cancellationToken)
+    {
+        if (profiles is not null && profile != await profiles.FindAsync(profile.Name, cancellationToken).ConfigureAwait(false))
+            throw new ProfileConflictException("The selected Dataverse profile changed. Retry the request.");
     }
 
     public async Task<string> GetAccessTokenAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
@@ -26,7 +36,7 @@ public sealed class RevisionedEnvironmentAuthentication(
 
     public async Task<AccessTokenLease> GetTokenLeaseAsync(EnvironmentProfile profile, CancellationToken cancellationToken)
     {
-        var revision = revisions.ForProfile(profile.Name);
+        var revision = revisions.ForProfile(profile);
         var expected = revision.Value;
         if (!AuthenticationRevision.IsStable(expected))
             throw Changed();

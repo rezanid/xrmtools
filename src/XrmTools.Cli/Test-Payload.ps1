@@ -24,8 +24,7 @@ try {
     if ('sql' -notin $help.resources.name) { throw 'SQL resource missing from discovery' }
     $schema = Invoke-Cli sql run --schema | ConvertFrom-Json
     if ($schema.output.'$defs'.json.type -ne 'array') { throw 'Missing SQL row output schema' }
-    Invoke-Cli env add smoke --url https://contoso.crm.dynamics.com --no-login | Out-Null
-    Invoke-Cli env use smoke | Out-Null
+    Invoke-Cli env add smoke --url https://contoso.crm.dynamics.com | Out-Null
     if ((Invoke-Cli env list -f table) -notmatch '^\* smoke\s+https://contoso\.crm\.dynamics\.com/') {
         throw 'Selected profile is missing from CLI output'
     }
@@ -34,7 +33,7 @@ try {
         throw 'Profile envelope is missing data or execution metadata'
     }
     Invoke-Cli env logout | Out-Null
-    Invoke-Cli env remove smoke | Out-Null
+    Invoke-Cli env remove smoke --yes | Out-Null
     if (Invoke-Cli env list -f table) { throw 'Removed profile still appears in CLI output' }
 }
 finally {

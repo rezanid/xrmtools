@@ -4,7 +4,10 @@ using XrmTools.Connections;
 
 namespace XrmTools.Cli;
 
-internal sealed record ODataEnvironment(string Name, Uri OrganizationUrl, long AuthenticationRevision = 0);
+internal sealed record ODataEnvironment(string Name, Uri OrganizationUrl, long AuthenticationRevision = 0)
+{
+    internal Guid ProfileId { get; init; }
+}
 
 // Accessed by the serialized LSP dispatcher. Each fetch publishes its result through its task.
 internal sealed class ODataMetadataCache<TKey, T>(

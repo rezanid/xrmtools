@@ -78,7 +78,7 @@ public sealed partial class ODataLanguageServerTests
         {
             Interlocked.Increment(ref metadataLoads);
             return Task.FromResult(schema);
-        }, revisions: measureRevisions ? revisions.ForProfile : null);
+        }, revisions: measureRevisions ? Fakes.EditorRevisions(revisions) : null);
         await RequestAsync(client, client, "initialize", initialize);
         await NotifyAsync(client, "xrmtools/odata/setEnvironment", new { name = "bench", organizationUrl = "https://bench.example.invalid" });
         await NotifyAsync(client, "textDocument/didOpen", new { textDocument = document });

@@ -37,15 +37,16 @@ internal sealed class CliComposition : IDisposable
         return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
-    private FileEnvironmentProfileStore CreateProfileStore() => new(Path.Combine(dataDirectory.Value, "profiles"), revisions.Value);
+    private FileEnvironmentProfileStore CreateProfileStore() =>
+        new(Path.Combine(dataDirectory.Value, "profiles"), revisions.Value, Path.Combine(dataDirectory.Value, "auth"));
 
     public CliApplication CreateApplication()
     {
         var profiles = new Lazy<IEnvironmentProfileStore>(CreateProfileStore);
         return new CliApplication(typeof(CliComposition).Assembly.GetName().Version!.ToString(3),
-            [new EnvironmentCommands(profiles, profile => CreateAuthentication(profile),
-                profile => new DataverseClient(http.Value, CreateAuthentication(profile)), CreateAppConnection,
-                (profile, showInstructions, token) => TestProfileAsync(profile, InteractiveSignInMethod.Automatic, 0, showInstructions, token)).Group,
+            [new EnvironmentCommands(profiles, profile => CreateAuthentication(profile, profiles.Value),
+                profile => new DataverseClient(http.Value, CreateAuthentication(profile, profiles.Value)), CreateAppConnection,
+                static () => Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected ? null : Console.In).Group,
              new CliGroup("odata", "Work with OData request documents.",
                  [new("lsp", "Run the OData language server over standard I/O.", [], [CliOption.Stdio],
                      ServeODataAsync)]),
@@ -78,14 +79,10 @@ internal sealed class CliComposition : IDisposable
                 await FindProfileAsync(environment, token), table, token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadStringLengthsAsync(connections.Value,
                 await FindProfileAsync(environment, token), table, token),
-            name => revisions.Value.ForProfile(name));
+            environment => ResolveEditorRevisionAsync(profiles.Value, environment, context.CancellationToken));
 
-        async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
-        {
-            var profile = await profiles.Value.FindAsync(environment.Name, token);
-            return profile is not null && profile.OrganizationUrl == environment.OrganizationUrl
-                ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-        }
+        Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token) =>
+            FindEditorProfileAsync(profiles.Value, environment, token);
     }
 
     private async Task ServeFetchXmlAsync(CommandContext context)
@@ -103,14 +100,10 @@ internal sealed class CliComposition : IDisposable
                 connections.Value, await FindProfileAsync(environment, token), column, metadataType, token),
             async (environment, table, token) => await ExplorerTableMetadataReader.ReadDateBehaviorsAsync(connections.Value,
                 await FindProfileAsync(environment, token), table, token),
-            name => revisions.Value.ForProfile(name));
+            environment => ResolveEditorRevisionAsync(profiles.Value, environment, context.CancellationToken));
 
-        async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
-        {
-            var profile = await profiles.Value.FindAsync(environment.Name, token);
-            return profile is not null && profile.OrganizationUrl == environment.OrganizationUrl
-                ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-        }
+        Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token) =>
+            FindEditorProfileAsync(profiles.Value, environment, token);
     }
 
     private async Task ServeODataAsync(CommandContext context)
@@ -128,7 +121,7 @@ internal sealed class CliComposition : IDisposable
             async (environment, column, token) => await (await CreatePublicMetadataSessionAsync(environment, token))
                 .GetColumnDetailsAsync(column.Table, column.Column),
             () => new ODataExecutionSession(AuthenticateAsync, SendRequestAsync), LoadDateBehaviorsAsync, LoadTablesAsync,
-            name => revisions.Value.ForProfile(name));
+            environment => ResolveEditorRevisionAsync(profiles.Value, environment, context.CancellationToken));
 
         async Task<DataverseMetadataSession> CreateMetadataSessionAsync(ODataEnvironment environment, CancellationToken token) =>
             new DataverseMetadataSession(await FindProfileAsync(environment, token), connections.Value, token);
@@ -188,13 +181,24 @@ internal sealed class CliComposition : IDisposable
             return DataverseChoiceOptions.From(options);
         }
 
-        async Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token)
-        {
-            var profile = await profiles.Value.FindAsync(environment.Name, token);
-            if (profile is null || profile.OrganizationUrl != environment.OrganizationUrl)
-                throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
-            return profile;
-        }
+        Task<EnvironmentProfile> FindProfileAsync(ODataEnvironment environment, CancellationToken token) =>
+            FindEditorProfileAsync(profiles.Value, environment, token);
+    }
+
+    private static async Task<EnvironmentProfile> FindEditorProfileAsync(IEnvironmentProfileStore profiles,
+        ODataEnvironment environment, CancellationToken token)
+    {
+        var profile = await profiles.FindAsync(environment.Name, token).ConfigureAwait(false);
+        return profile is not null && profile.Id == environment.ProfileId && profile.OrganizationUrl == environment.OrganizationUrl
+            ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
+    }
+
+    private async Task<AuthenticationRevision?> ResolveEditorRevisionAsync(IEnvironmentProfileStore profiles,
+        ODataEnvironment environment, CancellationToken token)
+    {
+        var profile = await profiles.FindAsync(environment.Name, token).ConfigureAwait(false);
+        return profile is not null && profile.OrganizationUrl == environment.OrganizationUrl
+            ? revisions.Value.ForProfile(profile) : null;
     }
 
     private async Task ServeAsync(CommandContext context)
@@ -207,7 +211,7 @@ internal sealed class CliComposition : IDisposable
     }
 
     private BackendConnections CreateConnections(IEnvironmentProfileStore profiles) =>
-        new(http.Value, profile => CreateAuthentication(profile), revisions.Value,
+        new(http.Value, profile => CreateAuthentication(profile, profiles), revisions.Value,
             async (profile, token) => profile == await profiles.FindAsync(profile.Name, token).ConfigureAwait(false));
 
     private IDataverseConnection CreateAppConnection(AppAuthenticationProfile profile)
@@ -216,18 +220,20 @@ internal sealed class CliComposition : IDisposable
         return new DataverseClient(client, AppCredentialConfiguration.CreateTokenProvider(client, profile));
     }
 
-    private IEnvironmentAuthentication CreateAuthentication(EnvironmentProfile profile, string? cacheDirectory = null)
+    private IEnvironmentAuthentication CreateAuthentication(EnvironmentProfile profile, IEnvironmentProfileStore profiles) =>
+        new RevisionedEnvironmentAuthentication(CreateUserAuthentication(profile, Path.Combine(dataDirectory.Value, "auth")),
+            revisions.Value, profiles);
+
+    private IEnvironmentAuthentication CreateUserAuthentication(EnvironmentProfile profile, string authDirectory)
     {
         var clientId = profile.UserAuthentication?.ClientId ?? AppCredentialConfiguration.ReadId("XRMTOOLS_CLIENT_ID") ?? DefaultClientId;
         var tenantId = profile.UserAuthentication?.TenantId ?? AppCredentialConfiguration.ReadId("XRMTOOLS_TENANT_ID");
-        var authDirectory = cacheDirectory ?? Path.Combine(dataDirectory.Value, "auth");
         IEnvironmentAuthentication CreateMsal(Guid id) =>
             new MsalEnvironmentAuthentication(new EntraPublicClientSettings(clientId, id), authDirectory);
 
-        IEnvironmentAuthentication authentication = tenantId is Guid configured
+        return tenantId is Guid configured
             ? CreateMsal(configured)
             : new TenantDiscoveringAuthentication(http.Value, authDirectory, clientId, CreateMsal);
-        return cacheDirectory is null ? new RevisionedEnvironmentAuthentication(authentication, revisions.Value) : authentication;
     }
 
     private async Task<WhoAmIResult> TestProfileAsync(EnvironmentProfile profile, InteractiveSignInMethod? method, nint owner,
@@ -237,12 +243,12 @@ internal sealed class CliComposition : IDisposable
             return await CreateAppConnection(app).WhoAmIAsync(profile, cancellationToken);
 
         if (method is null)
-            return await new DataverseClient(http.Value, CreateAuthentication(profile)).WhoAmIAsync(profile, cancellationToken);
+            throw new SignInRequiredException();
 
         var directory = Path.Combine(dataDirectory.Value, "auth", "draft-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var authentication = CreateAuthentication(profile, directory);
+            var authentication = CreateUserAuthentication(profile, directory);
             await authentication.SignInAsync(profile, method.Value, showInstructions, cancellationToken, owner);
             return await new DataverseClient(http.Value, authentication).WhoAmIAsync(profile, cancellationToken);
         }

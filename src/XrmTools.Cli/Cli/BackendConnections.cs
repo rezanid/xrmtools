@@ -27,7 +27,7 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
         await session.Gate.WaitAsync(cancellationToken);
         try
         {
-            var revision = revisions?.ForProfile(profile.Name);
+            var revision = revisions?.ForProfile(profile);
             var expected = revision?.Value ?? 0;
             if (revision is not null && !AuthenticationRevision.IsStable(expected) && revision.TryRecover())
                 expected = revision.Value;
@@ -77,7 +77,7 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
     public async Task<HttpResponseMessage> SendAsync(EnvironmentProfile profile, HttpRequestMessage request, CancellationToken cancellationToken,
         string? expectedPrincipal, Func<Task>? readyToSend)
     {
-        var revision = revisions?.ForProfile(profile.Name);
+        var revision = revisions?.ForProfile(profile);
         var expected = revision?.Value ?? 0;
         if (revision is not null && !AuthenticationRevision.IsStable(expected) && revision.TryRecover())
             expected = revision.Value;
@@ -136,7 +136,7 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
                 await userAuthentication(profile).SignOutAsync(profile, cancellationToken);
             else if (revisions is not null)
             {
-                using var mutation = await revisions.ForProfile(profile.Name).BeginChangeAsync(cancellationToken);
+                using var mutation = await revisions.ForProfile(profile).BeginChangeAsync(cancellationToken);
             }
         }
         finally { session.Gate.Release(); }

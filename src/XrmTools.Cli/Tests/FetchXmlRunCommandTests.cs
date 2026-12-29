@@ -344,7 +344,6 @@ public sealed class FetchXmlRunCommandTests
             {
                 await profiles.AddAsync(Fakes.Profile, Token);
                 await profiles.AddAsync(new("qa", new Uri("https://qa.crm.dynamics.com")), Token);
-                await profiles.SetCurrentAsync(Fakes.Profile, Token);
             }
             var command = new FetchXmlRunCommand(new(() => profiles), new(() => new(http, _ => Authentication)));
             var cli = new CliApplication("1.0", [new("fetchxml", "FetchXML", [command.Command])]);

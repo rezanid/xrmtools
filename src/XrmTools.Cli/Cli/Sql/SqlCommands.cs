@@ -52,13 +52,13 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
         }
 
         var explicitProfile = context.Options.GetValueOrDefault("--env");
-        if (action == "validate" && parameters is null && explicitProfile is null &&
-            await profiles.Value.GetCurrentNameAsync(token) is null)
+        var catalog = await profiles.Value.ReadCatalogAsync(token);
+        if (action == "validate" && parameters is null && explicitProfile is null && catalog.Current is null)
         {
             await context.WriteStatusAsync("SQL syntax is valid. Dataverse metadata is unavailable without an environment.");
             return;
         }
-        var profile = await EnvironmentCommands.FindProfileAsync(profiles.Value, context, explicitProfile);
+        var profile = EnvironmentCommands.ResolveProfile(catalog, context, explicitProfile);
         try
         {
             var metadataSession = connections.Value.OpenMetadataSession(profile, token);

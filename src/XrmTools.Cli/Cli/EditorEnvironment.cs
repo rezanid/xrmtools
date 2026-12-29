@@ -2,21 +2,37 @@ using XrmTools.Connections;
 
 namespace XrmTools.Cli;
 
-// Accessed by each language server's serialized dispatcher.
-internal sealed class EditorEnvironment(Func<string, AuthenticationRevision>? revisions)
+internal delegate Task<AuthenticationRevision?> ResolveRevisionAsync(ODataEnvironment environment);
+
+// Resolve the v1 name once on selection, then observe only the mapped ID revision on the hot path.
+internal sealed class EditorEnvironment(ResolveRevisionAsync? revisions)
 {
     private ODataEnvironment? selection;
     private ODataEnvironment? current;
     private AuthenticationRevision? revision;
     private long observed = long.MinValue;
+    private int selectionVersion;
 
-    public void Select(ODataEnvironment? value)
+    public async Task<bool> SelectAsync(ODataEnvironment? value)
     {
-        if (selection == value)
-            return;
+        var version = ++selectionVersion;
+        if (selection != value)
+        {
+            selection = null;
+            revision = null;
+            observed = long.MinValue;
+        }
+        var resolved = value is null || revisions is null ? null : await revisions(value);
+        if (version != selectionVersion)
+            return false;
+        if (revisions is not null && resolved is null)
+            value = null;
+        if (selection == value && revision == resolved)
+            return true;
         selection = value;
-        revision = value is null ? null : revisions?.Invoke(value.Name);
+        revision = resolved;
         observed = long.MinValue;
+        return true;
     }
 
     public ODataEnvironment? Get(out bool changed)
@@ -27,7 +43,7 @@ internal sealed class EditorEnvironment(Func<string, AuthenticationRevision>? re
         {
             observed = value;
             current = selection is not null && AuthenticationRevision.IsStable(value)
-                ? selection with { AuthenticationRevision = value } : null;
+                ? selection with { AuthenticationRevision = value, ProfileId = revision?.ProfileId ?? Guid.Empty } : null;
         }
         return current;
     }

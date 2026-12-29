@@ -74,7 +74,7 @@ public sealed class ProcessTests(ITestOutputHelper log)
         Assert.Contains("Connections:", help.Output);
         Assert.Empty(help.Error);
 
-        var add = await RunProcessAsync(data.Path, "env", "add", "dev", "--url", "https://contoso.crm.dynamics.com", "--no-login");
+        var add = await RunProcessAsync(data.Path, "env", "add", "dev", "--url", "https://contoso.crm.dynamics.com");
         Assert.Equal(0, add.Code);
         Assert.Contains("Added dev", add.Output);
         Assert.Empty(add.Error);
@@ -83,7 +83,8 @@ public sealed class ProcessTests(ITestOutputHelper log)
         Assert.Equal(0, list.Code);
         using var profiles = System.Text.Json.JsonDocument.Parse(list.Output);
         Assert.Equal("dev", profiles.RootElement[0].GetProperty("name").GetString());
-        Assert.False(profiles.RootElement[0].GetProperty("isCurrent").GetBoolean());
+        Assert.True(profiles.RootElement[0].GetProperty("isCurrent").GetBoolean());
+        Assert.Equal(3, profiles.RootElement[0].EnumerateObject().Count());
         Assert.Empty(list.Error);
 
         var selected = await RunProcessAsync(data.Path, "env", "use", "DEV");
@@ -96,13 +97,83 @@ public sealed class ProcessTests(ITestOutputHelper log)
         Assert.Equal(3, failure.Code);
         Assert.Empty(failure.Output);
         Assert.Contains("auth.sign_in_required", failure.Error);
+
+        var declined = await RunProcessWithInputAsync(data.Path, null, "yes\n", "env", "remove", "dev");
+        Assert.Equal(2, declined.Code);
+        Assert.Contains("cli.confirmation_required", declined.Error);
+        Assert.Empty(declined.Output);
+        Assert.Equal(list.Output, (await RunProcessAsync(data.Path, "env", "list")).Output);
+        Assert.Equal(0, (await RunProcessAsync(data.Path, "env", "remove", "dev", "-y")).Code);
+    }
+
+    [Fact]
+    public async Task ConcurrentProcessesMigrateLegacyCatalogOnceAndPreserveSelectionAndReferences()
+    {
+        using var data = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateDirectory(Path.Combine(data.Path, "profiles")).FullName;
+        var path = Path.Combine(directory, "catalog.json");
+        const string source = "11111111222233334444555555555555";
+        const string legacy = """
+            {"Revision":"12345678-1234-1234-1234-123456789012","Current":"BUILD","Profiles":[
+              {"Name":"Dev","OrganizationUrl":"https://contoso.crm.dynamics.com/",
+               "UserAuthentication":{"ClientId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","TenantId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}},
+              {"Name":"Build","OrganizationUrl":"https://contoso.crm.dynamics.com/",
+               "AppAuthentication":{"Kind":3,"ClientId":"cccccccc-cccc-cccc-cccc-cccccccccccc","TenantId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                 "Credentials":"CI","SecretReference":{"Source":2,"Name":"Build reference"}}}],
+             "VsixImports":["11111111222233334444555555555555"]}
+            """;
+        await File.WriteAllTextAsync(path, legacy, token);
+        await File.WriteAllTextAsync(Path.Combine(directory, ".interrupted.tmp"), """{"Version":2,"Entries":[""", token);
+        var auth = Directory.CreateDirectory(Path.Combine(data.Path, "auth")).FullName;
+        const string oldKey = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\ndev\nhttps://contoso.crm.dynamics.com/";
+        var hint = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(oldKey)));
+        var legacyHint = Path.Combine(auth, hint + ".tenant");
+        await File.WriteAllTextAsync(legacyHint, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", token);
+        using var observer = new AuthenticationRevisionStore(Path.Combine(data.Path, "auth-revisions"));
+        using var previous = observer.OpenLegacyRevision("Dev", token);
+        var before = previous.Value;
+        var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => RunProcessAsync(data.Path, "env", "list")));
+        Assert.All(results, result =>
+        {
+            Assert.Equal(0, result.Code);
+            Assert.Equal(results[0].Output, result.Output);
+            Assert.Empty(result.Error);
+        });
+        Assert.Equal(before + 2, previous.Value);
+        var store = new FileEnvironmentProfileStore(directory, observer);
+        var catalog = await store.ReadCatalogAsync(token);
+        Assert.Equal("Build", catalog.Current);
+        Assert.Equal(source, Assert.Single(catalog.VsixImports!));
+        var dev = catalog.Profiles[0];
+        var build = catalog.Profiles[1];
+        Assert.NotEqual(Guid.Empty, dev.Id);
+        Assert.NotEqual(dev.Id, build.Id);
+        var clientId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        Assert.Equal(clientId, dev.UserAuthentication!.ClientId);
+        Assert.Equal(new AppSecretReference(AppSecretSource.WindowsCredentialManager, "Build reference"),
+            build.AppAuthentication!.SecretReference);
+        var snapshot = await File.ReadAllTextAsync(path, token);
+        using var json = System.Text.Json.JsonDocument.Parse(snapshot);
+        Assert.Equal(build.Id, json.RootElement.GetProperty("CurrentId").GetGuid());
+        Assert.False(json.RootElement.TryGetProperty("Profiles", out _));
+        Assert.Equal(0, (await RunProcessAsync(data.Path, "env", "list")).Code);
+        Assert.Equal(snapshot, await File.ReadAllTextAsync(path, token));
+        Assert.Equal(before + 2, previous.Value);
+        Assert.Equal(dev, await store.FindAsync("dev", token));
+        Assert.DoesNotContain(dev.Id.ToString(), results[0].Output);
+        Assert.Equal(legacyHint, Assert.Single(Directory.GetFiles(auth)));
+        using var http = new HttpClient(new StubHttpHandler((_, _) => throw new InvalidOperationException("Unexpected HTTP request.")));
+        var discovery = new TenantDiscoveringAuthentication(http, auth, clientId,
+            _ => throw new InvalidOperationException("Borrowed a legacy tenant hint."));
+        await Assert.ThrowsAsync<SignInRequiredException>(() => discovery.GetAccessTokenAsync(dev, token));
     }
 
     [Fact]
     public async Task WhoAmIRejectsAuthOverrideForUserProfiles()
     {
         using var data = new TemporaryDirectory();
-        var added = await RunProcessAsync(data.Path, "env", "add", "dev", "--url", "https://contoso.crm.dynamics.com", "--no-login");
+        var added = await RunProcessAsync(data.Path, "env", "add", "dev", "--url", "https://contoso.crm.dynamics.com");
         Assert.Equal(0, added.Code);
 
         var failure = await RunProcessAsync(data.Path, "env", "whoami", "--env", "dev", "--auth", "federated", "--format", "json");
@@ -140,6 +211,10 @@ public sealed class ProcessTests(ITestOutputHelper log)
             if (index != 0)
                 settings[prefix + "_TENANT_ID"] = explicitTenant.ToString();
 
+            var incompatible = await RunProcessAsync(data.Path, settings, "env", "add", name,
+                "--url", "https://contoso.crm.dynamics.com", "--auth", auth, "--credentials", prefix, "--login");
+            Assert.Equal(2, incompatible.Code);
+            Assert.Contains("app-only authentication", incompatible.Error);
             var added = await RunProcessAsync(data.Path, settings, "env", "add", name,
                 "--url", "https://contoso.crm.dynamics.com", "--auth", auth, "--credentials", prefix);
             Assert.Equal(0, added.Code);

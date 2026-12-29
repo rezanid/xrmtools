@@ -38,7 +38,7 @@ public sealed class LanguageServerIdentityPerformanceTests
             return Task.FromResult(Enumerable.Range(0, 100)
                 .Select(index => new DataverseTableSuggestion($"table{index:D3}")).ToArray());
         }
-        Func<string, AuthenticationRevision>? revisionProvider = revisionChecks ? revisions.ForProfile : null;
+        ResolveRevisionAsync? revisionProvider = revisionChecks ? Fakes.EditorRevisions(revisions) : null;
         var server = language == "sql"
             ? SqlLanguageServer.RunAsync(serverStream, serverStream, Load,
                 (_, _, _) => throw new InvalidOperationException("No table details expected."), token,

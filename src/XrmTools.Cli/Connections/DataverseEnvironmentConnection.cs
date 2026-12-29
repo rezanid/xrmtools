@@ -11,7 +11,7 @@ public sealed class DataverseEnvironmentConnection
         ArgumentNullException.ThrowIfNull(revisions);
         Profile = profile;
         Sender = sender;
-        Revision = revisions.ForProfile(profile.Name);
+        Revision = revisions.ForProfile(profile);
     }
 
     public EnvironmentProfile Profile { get; }

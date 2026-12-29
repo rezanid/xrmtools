@@ -308,10 +308,10 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
-    private string CacheKey(EnvironmentProfile profile)
+    internal string CacheKey(EnvironmentProfile profile)
     {
-        var identity = $"{Path.GetFullPath(cacheDirectory)}\n{settings.ClientId:D}\n{settings.TenantId:D}\n{profile.Name.ToLowerInvariant()}\n{profile.OrganizationUrl}";
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        var identity = $"{Path.GetFullPath(cacheDirectory)}\n{settings.ClientId:D}\n{settings.TenantId:D}\n{profile.OrganizationUrl}";
+        return profile.AuthenticationPartition + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
     }
 
     private static string[] Scopes(EnvironmentProfile profile) =>

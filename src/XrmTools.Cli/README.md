@@ -82,7 +82,7 @@ xrmtools env whoami --format json
 xrmtools env whoami --env prod --format json
 ```
 
-App-only `env add` saves the profile without signing in or changing the current selection. Set the runtime credential variables before running `whoami`. To test a Windows store certificate for the example above, set `$env:QA_CLIENT_CERTIFICATE_PATH = 'Cert:\CurrentUser\My\<thumbprint>'` in the shell running the CLI.
+App-only `env add` saves without signing in. The first profile becomes current; use `--use` to select a later one. `--login` is not valid for applications. Set the runtime credential variables before running `whoami`. To test a Windows store certificate for the example above, set `$env:QA_CLIENT_CERTIFICATE_PATH = 'Cert:\CurrentUser\My\<thumbprint>'` in the shell running the CLI.
 
 App-only authentication acquires a token for the organization's `/.default` scope. Query requests can reuse that token. Check that `whoami` exits 0 with one JSON object on stdout and that its `userId` matches the Dataverse application user's ID. In an isolated process without the credential variable, expect exit 3 with `auth.credential_missing` on stderr and empty stdout. App-only authentication never falls back to user sign-in.
 
@@ -131,12 +131,13 @@ Explain and translate read table metadata when needed and do not request busines
 
 | Command | Behavior |
 | --- | --- |
-| `xrmtools env add <name> --url <url> [--no-login] [--auth <mode> --credentials <prefix>]` | Save an HTTPS Dataverse environment. User profiles sign in and become current on success unless you use `--no-login`. App-only profiles may use an explicit secret reference. |
-| `xrmtools env test <name> --url <url> [--auth <mode> --credentials <prefix>]` | Test a draft profile and print its WhoAmI result as JSON. A user draft signs in with a temporary cache. App-only drafts accept the same secret references as `env add`. |
-| `xrmtools env rename <profile> <new-name>` | Rename a profile and update the current selection if it points to that profile. A user profile may need a new sign-in because its cache is keyed by name. |
+| `xrmtools env add <name> --url <url> [--login] [--use] [--auth <mode> --credentials <prefix>]` | Save locally. Select only the first profile automatically. `--use` selects explicitly. `--login` requests delegated sign-in after saving. |
+| `xrmtools env test <name>` | Verify a saved profile with silent authentication and WhoAmI, without selecting it. |
+| `xrmtools env test [<name>] --url <url> --auth <mode> --credentials <prefix>` | Test an isolated application draft without saving. A delegated draft cannot borrow a saved session or open a browser; sign in explicitly to a saved profile instead. |
+| `xrmtools env rename <profile> <new-name>` | Change the display name without losing selection or sign-in. |
 | `xrmtools env list` | List saved names and URLs. The terminal table marks the current environment with `*`; JSON exposes `isCurrent`. |
 | `xrmtools env use <name>` | Select a saved profile for subsequent commands. |
-| `xrmtools env remove <name>` | Delete a local profile and clear the selection if it was current. Cached credentials remain in place. |
+| `xrmtools env remove <name> [--yes]` | Confirm removal of the profile and its local sign-in, or pass `--yes` / `-y`. A removed selection is cleared without fallback. External credentials are untouched. |
 | `xrmtools env login [--env <name>] [--method <method>]` | Sign in to the specified or current user profile. Methods are `browser`, `device-code`, and `wam`. Omit the option to use the system browser. |
 | `xrmtools env logout [--env <name>]` | Clear the local CLI sign-in for the specified or current user profile. The profile remains selected. Windows broker accounts and Entra sessions remain available. |
 | `xrmtools env whoami [--env <name>] [--format <format>]` | Show identity for the specified or current environment using that profile's authentication settings. Formats are `text` (default) and `json`. |
@@ -252,9 +253,14 @@ means Dataverse already received and rejected the delegated token (HTTP 401). Ne
 to retry automatically. For `auth.rejected_app`, check the application user and tenant rather than
 running `env login`. For HTTP 403, check authorization rather than refreshing the token.
 
-In M1 only `env login`, `env test`, and `env add` for a user profile can open interactive sign-in.
-Other commands acquire tokens silently. The [approved lifecycle changes](../../docs/cli-v3/phase-2b-2d-auth-design.md#approved-decisions)
-(`env add --login`, `--use`, immutable IDs and removal confirmation) are not yet implemented.
+Only `env login` and `env add --login` can start interactive authentication in the standalone CLI.
+Ordinary commands renew silently or return a structured failure. Application credentials never fall
+back to user sign-in. There are no interaction-policy flags.
+
+`env remove` prompts on stderr only in a human terminal. JSON, file output or redirected streams
+require `--yes` / `-y` (otherwise `cli.confirmation_required`, exit 2). Declining or EOF at the
+prompt cancels removal (exit 130). An intervening profile edit or replacement requires a fresh
+decision (`env.profile_conflict`, exit 10).
 
 ## OData language server
 
@@ -276,13 +282,14 @@ To benchmark local XML parsing and warm column completion without Dataverse, run
 Use the actual organization's HTTPS root URL from your environment.
 
 ```sh
-xrmtools env add dev --url https://contoso.crm4.dynamics.com
+xrmtools env add dev --url https://contoso.crm4.dynamics.com --use
+xrmtools env login --env dev
 xrmtools env list
-xrmtools env whoami
+xrmtools env test dev
 xrmtools env whoami --format json
 ```
 
-By default, `env add` for a user profile signs in and selects the environment after sign-in succeeds. If sign-in fails or is cancelled, the profile stays saved and the previous selection stays current. Use `env add --no-login` to save only, including in scripts. Redirecting input or output does not skip sign-in.
+`env add` saves by default; remove the obsolete `--no-login` from scripts. To sign in immediately, add `--login`. If sign-in fails or is cancelled, the saved profile and the selection made at save time remain in place. Retry with `env login --env dev`, not another `env add`. Adding to a nonempty list with no selection does not select a profile unless you pass `--use`.
 
 Use `env use <name>` to switch the current environment. `env list` marks it with `*`. Use `env remove <name>` to delete a local profile and clear the selection if it was current. `env login` and `env whoami` use the current environment unless you supply `--env <name>`.
 
@@ -291,6 +298,14 @@ With the interim sample registration, login opens your default system browser. U
 Names are case-insensitive and can contain up to 64 letters, digits, spaces, hyphens, or underscores. Start the name with a letter or digit. The organization URL accepts a DNS hostname, HTTPS on the default port, and an optional trailing slash. Validation is local.
 
 Profiles are stored under `XrmTools/Cli/profiles` in the current user's .NET local application data directory. An absolute `XRMTOOLS_HOME` overrides the CLI data directory. Use a directory private to your user. The MSAL cache is scoped by profile, app and tenant and uses Windows DPAPI, macOS Keychain, or Linux Secret Service. On Linux, sign in from a session with an unlocked Secret Service keyring and libsecret available. Sign-in fails if secure storage is unavailable.
+
+### Upgrading an existing profile directory
+
+Upgrade all clients sharing a home together. The first profile access converts the earlier catalog or individual profile files to version 2 in place. Configuration, credential references, order, VS import history and selection are retained. **Sign in once again for each delegated profile** with `xrmtools env login --env <name>`. The CLI never associates old name-based credentials with a new identity. Application profiles need no delegated login.
+
+The catalog is replaced atomically under a local writer lock. Retry after an interrupted conversion; incomplete temporary files are not inputs. If the catalog is invalid or newer than supported, stop and check the version or restore a known-good configuration in an isolated home. Do not delete the catalog to force a retry: retained individual files can be stale. Older CLI builds cannot read the upgraded catalog. Use a separate home with a pre-upgrade configuration copy for rollback.
+
+Use `env rename` to retain authentication. Changes to the organization or authentication settings retire the old sign-in, even if reverted. Recreating a deleted name never restores the old session. Removal retires the partition and deletes matching CLI cache files, not external secrets, certificate files, OS accounts or Entra sessions. Unreachable legacy and OS secure-store entries may remain. `env edit` is a [future enhancement](../../docs/cli-v3/roadmap.md#environment-profile-editing).
 
 See [Output and errors](#output-and-errors) for exit codes.
 
@@ -303,16 +318,16 @@ Browser sign-in uses an MSAL-managed localhost callback during login. Tenant dis
 ## Packaged VSIX smoke test
 
 1. Build the VSIX with Visual Studio MSBuild and install it into a test instance. In the installed extension directory, open `cli/win-x64` or `cli/win-arm64`. Run `.\dotnet\dotnet.exe .\xrmtools.dll` in place of `xrmtools` below. Run `Test-Payload.ps1 -CliPath <path-to-xrmtools.dll>` to check profile operations against the bundled runtime without connecting to Dataverse.
-2. Point `XRMTOOLS_HOME` at a fresh absolute directory. Run `env add dev --url <Dataverse-root-url>` and finish browser sign-in. Check the completion page and confirm `env whoami --format json` returns the three IDs.
+2. Point `XRMTOOLS_HOME` at a fresh absolute directory. Run `env add dev --url <Dataverse-root-url> --login` and finish browser sign-in. Check the completion page and confirm `env whoami --format json` returns the three IDs.
 3. Run `env logout`. Confirm `env list` still marks `dev` as current and `env whoami` asks you to sign in. Run `env login` and verify WhoAmI recovers.
-4. Add a second profile with `--no-login`. Switch to it, remove it, and confirm `env list` has no current marker. Run `env use dev` and verify WhoAmI succeeds again.
+4. Add a second profile with `--use`. Confirm it was selected without a login prompt, remove it with `--yes`, and confirm `env list` has no current marker. Run `env use dev` and verify WhoAmI succeeds again.
 5. In Visual Studio on x64 and ARM64, open **Manage environments**, test a connection, and save it. Open an `.odata` file and run `GET /WhoAmI`. Check that suggestions include tables from the selected environment. Repeat on a test machine without a separately installed .NET 11 runtime.
 6. With a broker-enabled registration, repeat sign-in using Windows Account Manager. For macOS and Linux, publish the standalone CLI and run the browser login, WhoAmI, and logout sequence with Keychain or Secret Service available.
 
 ## Manual smoke test
 
 - Check `xrmtools --help`, `xrmtools env --help`, and `xrmtools --version`.
-- Add a test environment with `--no-login`, select it with `env use <name>`, and open a fresh shell to check that `env list` marks the profile as current. Try adding its name with different capitalization and confirm exit 10 (`env.profile_conflict`).
+- Add a test environment, select it with `env use <name>`, and open a fresh shell to check that `env list` marks the profile as current. Try adding its name with different capitalization and confirm exit 10 (`env.profile_conflict`).
 - Run WhoAmI before login and check stderr for the sign-in command.
 - Run login and complete Entra sign-in in the browser. To test the device-code option, repeat login with `--method device-code` in a tenant that allows it. In a new process with the same data directory and any Entra overrides, run WhoAmI twice and confirm both calls return the same three IDs without a second sign-in prompt.
 - Run WhoAmI with `--format json`, redirect stdout to a file, and parse it as JSON. Start another login and press Ctrl+C to check exit 130.
@@ -346,7 +361,7 @@ Launch the packaged CLI as `dotnet xrmtools.dll backend serve`. The backend acce
 | `profiles.save` | Takes the draft `profiles`, desired `current`, and the previously read `revision`. Commits the entire catalog in one replacement or rejects a stale revision. |
 | `profiles.import` | Takes `profiles` and optional `current`. Appends new names in input order, accepts an identical existing profile on a retry, rejects conflicting names, and preserves an existing current selection. |
 | `profiles.importVsix` | Takes `profiles`, optional `current`, and a Visual Studio settings source ID in `importSource`. Imports each source once, keeps both profiles when names conflict, and returns `renamedProfiles` and the resulting catalog. |
-| `profiles.test` | Takes an unsaved `profile`, optional `signInMethod` and `ownerWindow`. Returns `identity`. For a user draft with no method, attempts silent sign-in. An explicit method uses an isolated draft sign-in cache. |
+| `profiles.test` | Takes an unsaved `profile`, optional `signInMethod` and `ownerWindow`. Returns `identity`. A user draft without an explicit method returns `signInRequired`; an explicit method uses an isolated draft sign-in cache. |
 | `auth.signIn`, `auth.signOut` | Take `environment`. Sign-in accepts `signInMethod` of `auto`, `browser`, `device-code`, or `wam`. Supply a live Windows HWND as a decimal integer in `ownerWindow` for hosted WAM. Display any `instruction` event to the user. |
 | `auth.identity` | Takes `environment` and acquires authentication silently. Returns the authenticated `principal` when available. |
 | `http.send` | Takes `environment`, `method`, and an organization-relative `path` under `/api/data/v9.2/`. Optional `headers` map names to arrays of values. Supply `upload: true` for a request body and optionally its `contentLength` in bytes. Supply `organizationUrl` or `expectedPrincipal` to reject requests when the selected profile's URL or authenticated identity has changed. |
@@ -357,7 +372,9 @@ For `http.send`, connect to the pipe announced in the `upload` event, stream the
 
 Send a Dataverse batch as a `POST` to `/api/data/v9.2/$batch` with a multipart body and matching `Content-Type` header. `DataverseBatchContent` writes operations and change sets incrementally from .NET. The backend streams the multipart response unchanged, including the status of each operation. Clients should inspect the individual responses. The backend does not automatically replay writes or batches.
 
-The catalog is written to `profiles/catalog.json`. Older CLI profile files are read until the first successful catalog write and remain on disk as a recovery copy. Visual Studio uses the backend bundled with the extension. It imports existing environment options once per Visual Studio settings instance. Successful imports are silent, and a notification reports naming conflicts or profiles that could not be converted. Environment-variable and Windows Credential Manager references are preserved, and migrated literal app secrets are stored in the Windows credential store. Prefer one profile per Dataverse URL for project or solution settings that store only the URL. If there are several profiles at that URL, resolution uses the first match in catalog order.
+The catalog is written to `profiles/catalog.json` ([upgrade notes](#upgrading-an-existing-profile-directory)). The backend still speaks v1: `profiles.save` matches names in the supplied revision. An unmatched name is a new profile, not a rename inferred from the URL or list position. Use `profiles.rename` or CLI `env rename` for an identity-preserving rename.
+
+Visual Studio uses the backend bundled with the extension. It imports existing environment options once per Visual Studio settings instance. Successful imports are silent, and a notification reports naming conflicts or profiles that could not be converted. Environment-variable and Windows Credential Manager references are preserved, and migrated literal app secrets are stored in the Windows credential store. Prefer one profile per Dataverse URL for project or solution settings that store only the URL. If there are several profiles at that URL, resolution uses the first match in catalog order.
 
 ### Backend benchmarks
 

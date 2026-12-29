@@ -14,7 +14,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     ODataMetadataCache<(ODataEnvironment Environment, string Table), DataverseTableMetadata>? tableDetails,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string MetadataType), DataverseChoiceOptions>? choices,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
-    Func<string, AuthenticationRevision>? revisions = null)
+    ResolveRevisionAsync? revisions = null)
 {
     private readonly Dictionary<string, FetchXmlEditorDocument> documents = new(StringComparer.Ordinal);
     private readonly HashSet<Task> observedLoads = [];
@@ -38,7 +38,7 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
         Func<ODataEnvironment, string, CancellationToken, Task<DataverseTableMetadata>>? loadTable = null,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
-        Func<string, AuthenticationRevision>? revisions = null)
+        ResolveRevisionAsync? revisions = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var dispatcher = new NonConcurrentSynchronizationContext(sticky: true);
@@ -277,10 +277,10 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
     }
 
     [JsonRpcMethod("xrmtools/fetchxml/setEnvironment", UseSingleObjectParameterDeserialization = true)]
-    public Task SetEnvironment(EnvironmentSelection selection)
+    public async Task SetEnvironment(EnvironmentSelection selection)
     {
         if (!initialized || shutdown)
-            return Task.CompletedTask;
+            return;
 
         ODataEnvironment? selected = null;
         if (!string.IsNullOrWhiteSpace(selection.Name) && !string.IsNullOrWhiteSpace(selection.OrganizationUrl))
@@ -289,14 +289,14 @@ internal sealed partial class FetchXmlLanguageServer(JsonRpc rpc, Synchronizatio
             catch (Exception exception) when (exception is ConnectionConfigurationException or ArgumentException) { }
         }
         var previous = environment;
-        selectedEnvironment.Select(selected);
+        if (!await selectedEnvironment.SelectAsync(selected) || shutdown) return;
         selected = environment;
         if (previous == selected)
-            return Task.CompletedTask;
+            return;
         identityRefresh = false;
         if (selected is not null)
             _ = BindMetadata();
-        return RefreshDiagnosticsAsync();
+        await RefreshDiagnosticsAsync();
     }
 
     private Task RefreshIdentityAsync()

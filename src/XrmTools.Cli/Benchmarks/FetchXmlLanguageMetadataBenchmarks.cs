@@ -91,7 +91,7 @@ public class FetchXmlLanguageMetadataBenchmarks
                 connections, Profile(environment), column, type, token),
             (environment, table, token) => ExplorerTableMetadataReader.ReadDateBehaviorsAsync(
                 connections, Profile(environment), table, token),
-            RevisionChecks ? revisions!.ForProfile : null);
+            RevisionChecks ? environment => Task.FromResult<AuthenticationRevision?>(revisions!.ForProfile(Profile(environment))) : null);
         formatter = new();
         client = new(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();
@@ -333,8 +333,9 @@ public class FetchXmlLanguageMetadataBenchmarks
         _ => ExplorerTag
     }).Length;
 
-    private static EnvironmentProfile Profile(ODataEnvironment environment) =>
-        new(environment.Name, environment.OrganizationUrl);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, EnvironmentProfile> profiles = new();
+    private EnvironmentProfile Profile(ODataEnvironment environment) =>
+        profiles.GetOrAdd(environment.Name, static (name, url) => new(name, url), environment.OrganizationUrl);
 
     private static int CursorAfter(string text, string marker)
     {

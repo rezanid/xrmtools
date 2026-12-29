@@ -57,7 +57,7 @@ internal sealed class BackendHarness : IAsyncDisposable
         var harness = new BackendHarness(profile, send, cancellationToken, draftIdentity, timeout);
         try
         {
-            await harness.Profiles.AddAsync(profile, cancellationToken);
+            await harness.Profiles.ImportAsync([profile], null, cancellationToken);
             return harness;
         }
         catch

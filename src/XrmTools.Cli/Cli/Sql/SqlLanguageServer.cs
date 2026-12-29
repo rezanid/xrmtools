@@ -22,7 +22,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     ODataMetadataCache<(ODataEnvironment Environment, DataverseChoiceColumn Column, string Type), DataverseChoiceOptions>? choices,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, string?>>? dateBehaviors,
     ODataMetadataCache<(ODataEnvironment Environment, string Table), IReadOnlyDictionary<string, int?>>? stringLengths,
-    Func<string, AuthenticationRevision>? revisions = null)
+    ResolveRevisionAsync? revisions = null)
 {
     internal static readonly DataverseTableProjection MetadataProjection = new(
         DataverseTableFields.DisplayName | DataverseTableFields.TableType | DataverseTableFields.Description |
@@ -85,7 +85,7 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
         Func<ODataEnvironment, DataverseChoiceColumn, string, CancellationToken, Task<DataverseChoiceOptions>>? loadChoices = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, string?>>>? loadDateBehaviors = null,
         Func<ODataEnvironment, string, CancellationToken, Task<IReadOnlyDictionary<string, int?>>>? loadStringLengths = null,
-        Func<string, AuthenticationRevision>? revisions = null)
+        ResolveRevisionAsync? revisions = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var formatter = new LspFormatter
@@ -237,16 +237,16 @@ internal sealed class SqlLanguageServer(JsonRpc rpc,
     }
 
     [JsonRpcMethod("xrmtools/sql/setEnvironment", UseSingleObjectParameterDeserialization = true)]
-    public Task SetEnvironment(EnvironmentSelection selection)
+    public async Task SetEnvironment(EnvironmentSelection selection)
     {
-        if (shutdown) return Task.CompletedTask;
-        selectedEnvironment.Select(!string.IsNullOrWhiteSpace(selection.Name) &&
+        if (shutdown) return;
+        if (!await selectedEnvironment.SelectAsync(!string.IsNullOrWhiteSpace(selection.Name) &&
             Uri.TryCreate(selection.OrganizationUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
-            ? new(selection.Name, url) : null);
+            ? new(selection.Name, url) : null) || shutdown) return;
         _ = environment;
         identityRefresh = false;
         environmentRevision++;
-        return Task.WhenAll(documents.ToArray().Select(pair => ValidateAsync(pair.Key, pair.Value)));
+        await Task.WhenAll(documents.ToArray().Select(pair => ValidateAsync(pair.Key, pair.Value)));
     }
 
     private Task RefreshIdentityAsync()

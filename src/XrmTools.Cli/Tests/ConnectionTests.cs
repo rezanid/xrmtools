@@ -35,13 +35,13 @@ public sealed class ConnectionTests
 
         Assert.Empty(await store.ListAsync(TestContext.Current.CancellationToken));
         await other.AddAsync(new EnvironmentProfile("Dev", new Uri("https://other.crm.dynamics.com")), TestContext.Current.CancellationToken);
-        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var saved = await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
         var reopened = new FileEnvironmentProfileStore(Path.Combine(temp.Path, "first"));
-        Assert.Equal(Fakes.Profile, await reopened.FindAsync("dEv", TestContext.Current.CancellationToken));
-        Assert.Equal(Fakes.Profile, Assert.Single(await reopened.ListAsync(TestContext.Current.CancellationToken)));
+        Assert.Equal(saved, await reopened.FindAsync("dEv", TestContext.Current.CancellationToken));
+        Assert.Equal(saved, Assert.Single(await reopened.ListAsync(TestContext.Current.CancellationToken)));
         await Assert.ThrowsAnyAsync<ConnectionConfigurationException>(() =>
             reopened.AddAsync(new EnvironmentProfile("dev", new Uri("https://other.crm.dynamics.com")), TestContext.Current.CancellationToken));
-        Assert.Equal(Fakes.Profile, await reopened.FindAsync("DEV", TestContext.Current.CancellationToken));
+        Assert.Equal(saved, await reopened.FindAsync("DEV", TestContext.Current.CancellationToken));
         Assert.Equal("other.crm.dynamics.com", Assert.Single(await other.ListAsync(TestContext.Current.CancellationToken)).OrganizationUrl.Host);
     }
 
@@ -54,7 +54,7 @@ public sealed class ConnectionTests
 
         var results = await Task.WhenAll(AddAsync(first), AddAsync(second));
         Assert.Equal(1, results.Count(result => result));
-        Assert.Equal(Fakes.Profile, Assert.Single(await first.ListAsync(TestContext.Current.CancellationToken)));
+        Assert.Equivalent(Fakes.Profile, Assert.Single(await first.ListAsync(TestContext.Current.CancellationToken)));
         Assert.Single(Directory.GetFiles(temp.Path, "catalog.json"));
 
         static async Task<bool> AddAsync(IEnvironmentProfileStore store)
@@ -92,9 +92,78 @@ public sealed class ConnectionTests
         var reopened = new FileEnvironmentProfileStore(temp.Path);
         Assert.Equal("Dev", (await reopened.ReadCatalogAsync(token)).Current);
         Assert.True(File.Exists(legacy));
-        await reopened.RemoveAsync(Fakes.Profile, token);
+        await reopened.RemoveAsync((await reopened.FindAsync("Dev", token))!, token);
         Assert.Null(await reopened.FindAsync("Dev", token));
         Assert.Null(await reopened.GetCurrentNameAsync(token));
+    }
+
+    [Fact]
+    public async Task MigrationReplacesCatalogWithoutDisruptingAnOpenReader()
+    {
+        using var home = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(home.Path, "catalog.json");
+        const string legacy = """
+            {"Revision":"12345678-1234-1234-1234-123456789012","Profiles":[{"Name":"Dev","OrganizationUrl":"https://dev.crm.dynamics.com/"}]}
+            """;
+        await File.WriteAllTextAsync(path, legacy, token);
+        using var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
+        var store = new FileEnvironmentProfileStore(home.Path);
+        var migrated = await store.ReadCatalogAsync(token);
+        Assert.Null(migrated.Current);
+        Assert.Equal(legacy, await reader.ReadToEndAsync(token));
+        Assert.Equal(Assert.Single(migrated.Profiles), await store.FindAsync("dev", token));
+    }
+
+    [Fact]
+    public async Task CancelledMigrationLeavesOriginalIntactAndRetryInvalidatesOldReaders()
+    {
+        using var home = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(home.Path, "catalog.json");
+        const string legacy = """
+            {"Revision":"12345678-1234-1234-1234-123456789012","Current":"Dev",
+             "Profiles":[{"Name":"Dev","OrganizationUrl":"https://contoso.crm.dynamics.com/"}]}
+            """;
+        await File.WriteAllTextAsync(path, legacy, token);
+        using var revisions = new AuthenticationRevisionStore(Path.Combine(home.Path, "revisions"));
+        var store = new FileEnvironmentProfileStore(home.Path, revisions);
+        using var old = revisions.OpenLegacyRevision("dev", token);
+        using (await old.BeginChangeAsync(token))
+        {
+            using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var pending = store.ReadCatalogAsync(cancelled.Token);
+            cancelled.CancelAfter(100);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Equal(legacy, await File.ReadAllTextAsync(path, token));
+        }
+        var before = old.Value;
+        var migrated = await store.ReadCatalogAsync(token);
+        Assert.Equal(before + 2, old.Value);
+        Assert.Equal("Dev", migrated.Current);
+        Assert.Equal(migrated.Revision, (await store.ReadCatalogAsync(token)).Revision);
+        Assert.Equal(0, revisions.ForProfile(Assert.Single(migrated.Profiles)).Value);
+    }
+
+    [Theory]
+    [InlineData("""{"Version":3,"Revision":"11111111-2222-3333-4444-555555555555","Profiles":[]}""")]
+    [InlineData("""{"Revision":"11111111-2222-3333-4444-555555555555","Profiles":[{"Name":"Dev","OrganizationUrl":"https://dev.example.com"},{"Name":"DEV","OrganizationUrl":"https://qa.example.com"}]}""")]
+    [InlineData("""{"Revision":"11111111-2222-3333-4444-555555555555","Profiles":[],"Current":"Dev"}""")]
+    [InlineData("""{"Version":2,"Revision":"11111111-2222-3333-4444-555555555555","Entries":[{"Id":"11111111-2222-3333-4444-555555555555","Configuration":{"Name":"Dev","OrganizationUrl":"https://dev.example.com"}}]}""")]
+    [InlineData("""{"Version":2,"Revision":"11111111-2222-3333-4444-555555555555","Entries":[],"CurrentId":"22222222-3333-4444-5555-666666666666"}""")]
+    [InlineData("""{"Version":2,"Revision":"11111111-2222-3333-4444-555555555555","Entries":[{"Id":"11111111-2222-3333-4444-555555555555","Generation":0,"Configuration":{"Name":"Dev","OrganizationUrl":"https://dev.example.com"}},{"Id":"11111111-2222-3333-4444-555555555555","Generation":0,"Configuration":{"Name":"QA","OrganizationUrl":"https://qa.example.com"}}]}""")]
+    public async Task InvalidCatalogIsNeverReplacedOrReconstructedFromLegacyFiles(string invalid)
+    {
+        using var home = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(home.Path, "catalog.json");
+        await File.WriteAllTextAsync(path, invalid, token);
+        await File.WriteAllTextAsync(Path.Combine(home.Path, "profile-dev.json"),
+            """{"Name":"Dev","OrganizationUrl":"https://dev.example.com"}""", token);
+        var store = new FileEnvironmentProfileStore(home.Path);
+        await Assert.ThrowsAsync<ConnectionConfigurationException>(() => store.ReadCatalogAsync(token));
+        await Assert.ThrowsAsync<ConnectionConfigurationException>(() => store.AddAsync(Fakes.Other, token));
+        Assert.Equal(invalid, await File.ReadAllTextAsync(path, token));
     }
 
     [Fact]

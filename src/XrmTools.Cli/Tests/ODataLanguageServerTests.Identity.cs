@@ -8,6 +8,35 @@ namespace XrmTools.Cli.Tests;
 public sealed partial class ODataLanguageServerTests
 {
     [Fact]
+    public async Task SelectionIgnoresSupersededLookupsAndUsesTheRecreatedProfilesIdentity()
+    {
+        using var directory = new TemporaryDirectory();
+        using var revisions = new AuthenticationRevisionStore(directory.Path);
+        var pending = new TaskCompletionSource<AuthenticationRevision?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lookups = 0;
+        var active = Fakes.Profile;
+        var editor = new EditorEnvironment(_ => ++lookups == 2 ? pending.Task
+            : Task.FromResult<AuthenticationRevision?>(revisions.ForProfile(active)));
+        var selection = new ODataEnvironment(active.Name, active.OrganizationUrl);
+        Assert.True(await editor.SelectAsync(selection));
+        var original = editor.Get(out _)!;
+        Assert.Equal(active.Id, original.ProfileId);
+        var switching = editor.SelectAsync(new("Other", active.OrganizationUrl));
+        Assert.Null(editor.Get(out _));
+        active = active.AsNew();
+        Assert.True(await editor.SelectAsync(selection));
+        pending.SetResult(revisions.ForProfile(Fakes.Other));
+        Assert.False(await switching);
+        var current = editor.Get(out _)!;
+        Assert.Equal(active.Id, current.ProfileId);
+        Assert.Equal(original.AuthenticationRevision, current.AuthenticationRevision);
+        Assert.NotEqual(original, current);
+        Assert.Same(current, editor.Get(out var changed));
+        Assert.False(changed);
+        Assert.Equal(3, lookups);
+    }
+
+    [Fact]
     public async Task IdentityChangeDiscardsLateSchemaForTheSameProfile()
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -29,7 +58,7 @@ public sealed partial class ODataLanguageServerTests
                 return Task.FromResult(newSchema);
             oldStarted.TrySetResult();
             return old.Task;
-        }, revisions: reader.ForProfile);
+        }, revisions: Fakes.EditorRevisions(reader));
         using var formatter = new SystemTextJsonFormatter();
         using var client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();
@@ -41,7 +70,7 @@ public sealed partial class ODataLanguageServerTests
         await client.NotifyWithParameterObjectAsync("xrmtools/odata/setEnvironment",
             new { name = "Dev", organizationUrl = "https://contoso.crm.dynamics.com/" });
         await oldStarted.Task.WaitAsync(token);
-        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         await WaitForContactAsync();
         old.SetResult(oldSchema);
         await WaitForContactAsync();

@@ -123,8 +123,8 @@ public sealed class TenantDiscoveringAuthentication(
 
     private string TenantPath(EnvironmentProfile profile)
     {
-        var identity = $"{clientId:D}\n{profile.Name.ToLowerInvariant()}\n{profile.OrganizationUrl.AbsoluteUri}";
-        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        var identity = $"{clientId:D}\n{profile.OrganizationUrl.AbsoluteUri}";
+        var key = profile.AuthenticationPartition + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
         return Path.Combine(directory, key + ".tenant");
     }
 

@@ -8,30 +8,31 @@ namespace XrmTools.Connections;
 /// <summary>Shares opaque, per-profile authentication revisions between local processes.</summary>
 public sealed class AuthenticationRevisionStore(string directory) : IDisposable
 {
-    private readonly Dictionary<string, AuthenticationRevision> revisions =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Guid, AuthenticationRevision> revisions = new();
     private readonly object gate = new();
     private readonly CancellationTokenSource shutdown = new();
     private int disposalStarted;
 
-    public AuthenticationRevision ForProfile(string profileName)
+    public AuthenticationRevision ForProfile(EnvironmentProfile profile)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposalStarted) != 0, this);
-            EnvironmentProfile.ValidateName(profileName);
-            if (!revisions.TryGetValue(profileName, out var revision))
+            if (!revisions.TryGetValue(profile.Id, out var revision))
             {
-                try { revision = new AuthenticationRevision(directory, profileName, shutdown.Token); }
+                try { revision = new AuthenticationRevision(directory, profile.Id.ToString("N"), shutdown.Token) { ProfileId = profile.Id }; }
                 catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
                 {
                     throw new ObjectDisposedException(nameof(AuthenticationRevisionStore));
                 }
-                revisions.Add(profileName, revision);
+                revisions.Add(profile.Id, revision);
             }
             return revision;
         }
     }
+
+    internal AuthenticationRevision OpenLegacyRevision(string name, CancellationToken cancellationToken) =>
+        new(directory, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant()))), cancellationToken);
 
     public void Dispose()
     {
@@ -59,6 +60,7 @@ public sealed class AuthenticationRevisionStore(string directory) : IDisposable
 /// </summary>
 public sealed class AuthenticationRevision : IDisposable
 {
+    internal Guid ProfileId { get; init; }
     private const int Size = sizeof(long);
     private readonly string lockPath;
     private readonly MemoryMappedFile mapping;
@@ -70,10 +72,9 @@ public sealed class AuthenticationRevision : IDisposable
     private int activeOperations;
     private bool disposed;
 
-    internal AuthenticationRevision(string directory, string profileName, CancellationToken initializationToken)
+    internal AuthenticationRevision(string directory, string key, CancellationToken initializationToken)
     {
         Directory.CreateDirectory(directory);
-        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(profileName.ToUpperInvariant())));
         var path = Path.Combine(directory, key + ".revision");
         lockPath = Path.Combine(directory, key + ".lock");
         using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);

@@ -118,7 +118,7 @@ internal static class CliErrors
         {
             target is null ? "Run 'xrmtools env login --env <environment>' and retry."
                 : invocation!.TargetSaved ? $"Run {LoginCommand(target)} and retry."
-                : "Run the command again and complete the sign-in."
+                : "A delegated draft has no saved session. Save it with 'xrmtools env add <profile> --url <url> --login', then test the saved profile."
         };
         if (signIn.Reason switch
         {

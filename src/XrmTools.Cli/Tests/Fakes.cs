@@ -5,7 +5,11 @@ namespace XrmTools.Cli.Tests;
 
 internal static class Fakes
 {
-    internal static readonly EnvironmentProfile Profile = new("Dev", new Uri("https://contoso.crm.dynamics.com"));
+    internal static readonly EnvironmentProfile Profile = new("Dev", new Uri("https://contoso.crm.dynamics.com"))
+        { Id = new Guid("a0000000-0000-0000-0000-000000000001") };
+    internal static readonly EnvironmentProfile Other = new("Other", Profile.OrganizationUrl);
+    internal static ResolveRevisionAsync EditorRevisions(AuthenticationRevisionStore revisions) =>
+        environment => Task.FromResult<AuthenticationRevision?>(revisions.ForProfile(environment.Name == Other.Name ? Other : Profile));
     internal static readonly WhoAmIResult Identity = new(
         Guid.Parse("11111111-1111-1111-1111-111111111111"),
         Guid.Parse("22222222-2222-2222-2222-222222222222"),
@@ -18,10 +22,10 @@ internal static class Fakes
 
     internal static CliApplication CreateApplication(IEnvironmentProfileStore profiles,
         Func<IEnvironmentAuthentication> authentication, Func<IDataverseConnection> dataverse,
-        Func<AppAuthenticationProfile, IDataverseConnection>? appDataverse = null) =>
+        Func<AppAuthenticationProfile, IDataverseConnection>? appDataverse = null, TextReader? confirmationInput = null) =>
         new("1.0.0", [new EnvironmentCommands(new(() => profiles), _ => authentication(), _ => dataverse(),
             appDataverse ?? (_ => throw new InvalidOperationException("Unexpected app-only authentication.")),
-            (_, _, _) => throw new InvalidOperationException("Unexpected profile test.")).Group]);
+            () => confirmationInput).Group]);
 }
 
 internal sealed class TemporaryDirectory : IDisposable

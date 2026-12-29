@@ -33,7 +33,7 @@ public sealed class FetchXmlLanguageServerTests
                 return Task.FromResult<DataverseTableSuggestion[]>([new("contact")]);
             requested.TrySetResult();
             return old.Task;
-        }, revisions: reader.ForProfile);
+        }, revisions: Fakes.EditorRevisions(reader));
         using var formatter = new SystemTextJsonFormatter();
         using var client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();
@@ -45,7 +45,7 @@ public sealed class FetchXmlLanguageServerTests
         await client.NotifyWithParameterObjectAsync("textDocument/didOpen",
             new { textDocument = new { uri, version = 1, text = prefix + "' /></fetch>" } });
         await requested.Task.WaitAsync(token);
-        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         Assert.Equal("contact", await CompleteAsync());
         old.SetResult([new("account")]);
         Assert.Equal("contact", await CompleteAsync());

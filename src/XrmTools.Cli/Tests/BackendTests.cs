@@ -675,8 +675,7 @@ public sealed class BackendTests
         Assert.Contains("SQL (7,7)", invalidSelection.Message);
         Assert.Equal(0, dataRequests);
         var other = new EnvironmentProfile("Other", new Uri("https://other.crm.dynamics.com/"));
-        await backend.Profiles.AddAsync(other, TestContext.Current.CancellationToken);
-        await backend.Profiles.SetCurrentAsync(other, TestContext.Current.CancellationToken);
+        await backend.Profiles.AddAsync(other, TestContext.Current.CancellationToken, use: true);
         using var output = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(page, null, output));
         using var result = JsonDocument.Parse(output.ToArray());
@@ -1052,7 +1051,7 @@ public sealed class BackendTests
         var retried = await backend.CallAsync(request);
         Assert.Contains(source, retried.Catalog!.VsixImports!);
         Assert.Empty(retried.RenamedProfiles!);
-        Assert.Equal(Fakes.Profile, Assert.Single(retried.Catalog.Profiles));
+        Assert.Equivalent(Fakes.Profile, Assert.Single(retried.Catalog.Profiles));
     }
 
     [Fact]
@@ -1111,7 +1110,9 @@ public sealed class BackendTests
         var result = await backend.CallAsync(new() { Operation = "profiles.import", Profiles = [Fakes.Profile, later], Current = "dev" });
         Assert.Equal("complete", result.Kind);
         var lookup = await backend.CallAsync(new() { Operation = "profiles.resolveUrl", OrganizationUrl = later.OrganizationUrl.AbsoluteUri });
-        Assert.Equal(Fakes.Profile, lookup.Profile);
+        Assert.Equivalent(Fakes.Profile, lookup.Profile);
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(lookup, BackendJson.Default.BackendEvent);
+        Assert.Equal(["name", "organizationUrl"], wire.GetProperty("profile").EnumerateObject().Select(item => item.Name));
         var before = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
         Assert.Equal("complete", (await backend.CallAsync(new()
         {
@@ -1135,7 +1136,7 @@ public sealed class BackendTests
         Assert.Equal(2, (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog?.Profiles.Length);
         var saved = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [later], Current = "Alpha", Revision = after.Revision });
         Assert.Equal("complete", saved.Kind);
-        Assert.Equal(later, Assert.Single((await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!.Profiles));
+        Assert.Equivalent(later, Assert.Single((await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!.Profiles));
     }
 
     [Fact]
@@ -1145,7 +1146,9 @@ public sealed class BackendTests
         var draft = new EnvironmentProfile("Unsaved", Fakes.Profile.OrganizationUrl);
         var tested = await backend.CallAsync(new() { Operation = "profiles.test", Profile = draft, SignInMethod = "wam", OwnerWindow = 42 });
         Assert.Equal(Fakes.Identity, tested.Identity);
-        Assert.Equal((draft, InteractiveSignInMethod.Wam, (nint)42), backend.LastDraft);
+        Assert.Equivalent(draft, backend.LastDraft!.Value.Item1);
+        Assert.Equal(InteractiveSignInMethod.Wam, backend.LastDraft.Value.Item2);
+        Assert.Equal((nint)42, backend.LastDraft.Value.Item3);
         Assert.Null(await backend.Profiles.FindAsync(draft.Name, TestContext.Current.CancellationToken));
 
         var signedIn = await backend.CallAsync(new() { Operation = "auth.signIn", Environment = "Dev", SignInMethod = "wam", OwnerWindow = 43 });

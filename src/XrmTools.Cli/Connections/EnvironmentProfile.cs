@@ -5,6 +5,17 @@ namespace XrmTools.Connections;
 
 public sealed partial record EnvironmentProfile
 {
+    // Drafts have their own ephemeral identity. Only the local catalog persists these fields.
+    internal Guid Id { get; init; } = Guid.NewGuid();
+    internal long AuthenticationGeneration { get; init; }
+    internal string AuthenticationPartition => $"{Id:N}-{AuthenticationGeneration:x}-";
+
+    internal EnvironmentProfile AsNew() => this with { Id = Guid.NewGuid(), AuthenticationGeneration = 0 };
+
+    internal bool SameConfiguration(EnvironmentProfile other) =>
+        OrganizationUrl == other.OrganizationUrl && AppAuthentication == other.AppAuthentication &&
+        UserAuthentication == other.UserAuthentication;
+
     [JsonConstructor]
     public EnvironmentProfile(string name, Uri organizationUrl, AppAuthenticationProfile? appAuthentication = null, UserAuthenticationProfile? userAuthentication = null)
     {
@@ -18,7 +29,7 @@ public sealed partial record EnvironmentProfile
         UserAuthentication = userAuthentication;
     }
 
-    public string Name { get; }
+    public string Name { get; internal init; }
     public Uri OrganizationUrl { get; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

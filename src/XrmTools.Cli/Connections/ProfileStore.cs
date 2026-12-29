@@ -5,10 +5,11 @@ namespace XrmTools.Connections;
 
 public interface IEnvironmentProfileStore
 {
+    Task<ProfileCatalog> ReadCatalogAsync(CancellationToken cancellationToken);
     Task<string?> GetCurrentNameAsync(CancellationToken cancellationToken);
     Task SetCurrentAsync(EnvironmentProfile profile, CancellationToken cancellationToken);
     Task RemoveAsync(EnvironmentProfile profile, CancellationToken cancellationToken);
-    Task AddAsync(EnvironmentProfile profile, CancellationToken cancellationToken);
+    Task<EnvironmentProfile> AddAsync(EnvironmentProfile profile, CancellationToken cancellationToken, bool use = false);
     Task RenameAsync(string name, string newName, CancellationToken cancellationToken);
     Task<EnvironmentProfile?> FindAsync(string name, CancellationToken cancellationToken);
     Task<IReadOnlyList<EnvironmentProfile>> ListAsync(CancellationToken cancellationToken);
@@ -18,20 +19,48 @@ public sealed record ProfileCatalog(Guid Revision, string? Current, EnvironmentP
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string[]? VsixImports { get; init; }
+
+    internal EnvironmentProfile? Find(string? name) =>
+        Array.Find(Profiles, profile => string.Equals(profile.Name, name, StringComparison.OrdinalIgnoreCase));
 }
 
-public sealed class FileEnvironmentProfileStore(string directory, AuthenticationRevisionStore? revisions = null) : IEnvironmentProfileStore
+// Deliberately not the v1 wire shape. An old reader must reject this file rather than
+// dropping IDs on its next write. Profiles and Current are read only during migration.
+internal sealed class CatalogFile
 {
+    public required Guid Revision { get; init; }
+    public int? Version { get; init; }
+    public Guid? CurrentId { get; init; }
+    public CatalogEntry[]? Entries { get; init; }
+    public string[]? VsixImports { get; init; }
+    public EnvironmentProfile[]? Profiles { get; init; }
+    public string? Current { get; init; }
+}
+
+internal readonly record struct CatalogEntry(Guid Id, [property: JsonRequired] long Generation, EnvironmentProfile Configuration);
+
+public sealed class FileEnvironmentProfileStore(string directory, AuthenticationRevisionStore? revisions = null,
+    string? authenticationDirectory = null) : IEnvironmentProfileStore
+{
+    private const int CatalogVersion = 2;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private string CatalogPath => Path.Combine(directory, "catalog.json");
 
-    public Task AddAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
-        UpdateAsync(catalog =>
+    public async Task<EnvironmentProfile> AddAsync(EnvironmentProfile profile, CancellationToken cancellationToken, bool use = false)
+    {
+        var saved = profile.AsNew();
+        await UpdateAsync(catalog =>
         {
-            if (Find(catalog, profile.Name) is not null)
+            if (catalog.Find(profile.Name) is not null)
                 throw new ProfileConflictException($"Environment '{profile.Name}' already exists.");
-            return catalog with { Profiles = [.. catalog.Profiles, profile] };
-        }, cancellationToken);
+            return catalog with
+            {
+                Current = use || catalog.Profiles.Length == 0 ? saved.Name : catalog.Current,
+                Profiles = [.. catalog.Profiles, saved]
+            };
+        }, cancellationToken).ConfigureAwait(false);
+        return saved;
+    }
 
     public Task RemoveAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
         UpdateAsync(catalog =>
@@ -48,7 +77,7 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         UpdateAsync(catalog =>
         {
             EnsureStored(catalog, profile);
-            return catalog with { Current = profile.Name };
+            return catalog.Current == profile.Name ? catalog : catalog with { Current = profile.Name };
         }, cancellationToken);
 
     public Task RenameAsync(string name, string newName, CancellationToken cancellationToken)
@@ -57,11 +86,10 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         EnvironmentProfile.ValidateName(newName);
         return UpdateAsync(catalog =>
         {
-            var profile = Find(catalog, name)
-                ?? throw new ProfileNotFoundException(name);
-            if (!Names.Equals(name, newName) && Find(catalog, newName) is not null)
+            var profile = catalog.Find(name) ?? throw new ProfileNotFoundException(name);
+            if (!Names.Equals(name, newName) && catalog.Find(newName) is not null)
                 throw new ProfileConflictException($"Environment '{newName}' already exists.");
-            var replacement = new EnvironmentProfile(newName, profile.OrganizationUrl, profile.AppAuthentication, profile.UserAuthentication);
+            var replacement = profile with { Name = newName };
             return catalog with
             {
                 Current = Names.Equals(catalog.Current, name) ? newName : catalog.Current,
@@ -75,7 +103,22 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         {
             if (catalog.Revision != expectedRevision)
                 throw new ProfileConflictException("The environment catalog changed. Reload it before saving.");
-            return catalog with { Current = current, Profiles = profiles };
+            // v1 bulk saves identify existing rows by name within the expected snapshot.
+            // A different name is a new row, never an inferred rename based on URL or position.
+            ValidateCatalog(new ProfileCatalog(Guid.Empty, current, profiles));
+            var saved = Array.ConvertAll(profiles, profile =>
+            {
+                var original = catalog.Find(profile.Name);
+                if (original is null)
+                    return profile.AsNew();
+                return profile with
+                {
+                    Id = original.Id,
+                    AuthenticationGeneration = original.SameConfiguration(profile)
+                        ? original.AuthenticationGeneration : checked(original.AuthenticationGeneration + 1)
+                };
+            });
+            return catalog with { Current = current, Profiles = saved };
         }, cancellationToken);
 
     public Task ImportAsync(EnvironmentProfile[] profiles, string? current, CancellationToken cancellationToken)
@@ -88,9 +131,8 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
             {
                 var existing = merged.Find(item => Names.Equals(item.Name, profile.Name));
                 if (existing is null)
-                    merged.Add(profile);
-                else if (existing.OrganizationUrl != profile.OrganizationUrl ||
-                    existing.AppAuthentication != profile.AppAuthentication || existing.UserAuthentication != profile.UserAuthentication)
+                    merged.Add(profile.AsNew());
+                else if (!existing.SameConfiguration(profile))
                     throw new ConnectionConfigurationException($"Environment '{profile.Name}' conflicts with an existing profile.");
             }
             return merged.Count == catalog.Profiles.Length && (current is null || catalog.Current is not null)
@@ -115,9 +157,8 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
                 var name = profile.Name;
                 var existing = merged.Find(item => Names.Equals(item.Name, name));
                 if (existing is null)
-                    merged.Add(profile);
-                else if (existing.OrganizationUrl != profile.OrganizationUrl ||
-                    existing.AppAuthentication != profile.AppAuthentication || existing.UserAuthentication != profile.UserAuthentication)
+                    merged.Add(profile.AsNew());
+                else if (!existing.SameConfiguration(profile))
                 {
                     for (var index = 1; ; index++)
                     {
@@ -138,7 +179,7 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
     }
 
     public async Task<EnvironmentProfile?> FindAsync(string name, CancellationToken cancellationToken) =>
-        Find(await ReadCatalogAsync(cancellationToken).ConfigureAwait(false), EnvironmentProfile.ValidateName(name));
+        (await ReadCatalogAsync(cancellationToken).ConfigureAwait(false)).Find(EnvironmentProfile.ValidateName(name));
 
     public async Task<IReadOnlyList<EnvironmentProfile>> ListAsync(CancellationToken cancellationToken) =>
         (await ReadCatalogAsync(cancellationToken).ConfigureAwait(false)).Profiles.OrderBy(profile => profile.Name, Names).ToArray();
@@ -149,17 +190,86 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
     public async Task<ProfileCatalog> ReadCatalogAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var file = await ReadFileAsync(cancellationToken).ConfigureAwait(false);
+        if (file is { Version: not null })
+            return OpenCatalog(file);
+        if (file is null)
+        {
+            try
+            {
+                if (!Directory.EnumerateFiles(directory, "profile-*.json").Any())
+                    return new ProfileCatalog(Guid.Empty, null, []);
+            }
+            catch (DirectoryNotFoundException) { return new ProfileCatalog(Guid.Empty, null, []); }
+        }
+
+        // Another process may have migrated or edited the snapshot while we waited.
+        using var mutation = await LockAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadLockedAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<CatalogFile?> ReadFileAsync(CancellationToken cancellationToken)
+    {
         try
         {
-            var catalog = await ReadAsync(CatalogPath, ProfileJson.Default.ProfileCatalog, cancellationToken).ConfigureAwait(false);
-            ValidateCatalog(catalog);
-            return catalog;
+            return await ReadAsync(CatalogPath, ProfileJson.Default.CatalogFile, cancellationToken).ConfigureAwait(false);
         }
-        catch (FileNotFoundException) { }
-        catch (DirectoryNotFoundException) { }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
         catch (JsonException) { throw InvalidCatalog(); }
+    }
 
-        // Retain the old files as a recovery copy. The first successful write publishes the new catalog atomically.
+    private static ProfileCatalog OpenCatalog(CatalogFile file)
+    {
+        if (file.Version != CatalogVersion || file.Revision == Guid.Empty || file.Entries is null ||
+            file.Profiles is not null || file.Current is not null)
+            throw InvalidCatalog();
+
+        var ids = new HashSet<Guid>(file.Entries.Length);
+        string? current = null;
+        var profiles = new EnvironmentProfile[file.Entries.Length];
+        for (int i = 0; i < profiles.Length; i++)
+        {
+            var entry = file.Entries[i];
+            if (entry.Configuration is null || entry.Id == Guid.Empty || !ids.Add(entry.Id) || entry.Generation < 0)
+                throw InvalidCatalog();
+            profiles[i] = entry.Configuration with { Id = entry.Id, AuthenticationGeneration = entry.Generation };
+            if (entry.Id == file.CurrentId)
+                current = profiles[i].Name;
+        }
+        if (file.CurrentId is not null && current is null)
+            throw InvalidCatalog();
+        var catalog = new ProfileCatalog(file.Revision, current, profiles) { VsixImports = file.VsixImports };
+        ValidateCatalog(catalog);
+        return catalog;
+    }
+
+    private async Task<ProfileCatalog> ReadLockedAsync(CancellationToken cancellationToken)
+    {
+        var file = await ReadFileAsync(cancellationToken).ConfigureAwait(false);
+        if (file is { Version: not null })
+            return OpenCatalog(file);
+
+        ProfileCatalog legacy;
+        if (file is null)
+        {
+            legacy = await ReadLegacyFilesAsync(cancellationToken).ConfigureAwait(false);
+            if (legacy.Profiles.Length == 0)
+                return legacy;
+        }
+        else
+        {
+            if (file.Profiles is null || file.Entries is not null || file.CurrentId is not null)
+                throw InvalidCatalog();
+            legacy = new(file.Revision, file.Current, file.Profiles) { VsixImports = file.VsixImports };
+            ValidateCatalog(legacy);
+        }
+        // Legacy configurations deserialize with fresh identities. Never copy a name-keyed cache.
+        return await PublishAsync(legacy, legacy, cancellationToken, migrating: true).ConfigureAwait(false);
+    }
+
+    private async Task<ProfileCatalog> ReadLegacyFilesAsync(CancellationToken cancellationToken)
+    {
         try
         {
             var profiles = new List<EnvironmentProfile>();
@@ -172,14 +282,13 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
                         throw InvalidCatalog();
                     profiles.Add(profile);
                 }
-                catch (FileNotFoundException) { }
+                catch (FileNotFoundException) { throw InvalidCatalog(); }
             }
             var current = await ReadLegacyCurrentAsync(cancellationToken).ConfigureAwait(false);
             var catalog = new ProfileCatalog(Guid.Empty, profiles.Find(item => Names.Equals(item.Name, current))?.Name, [.. profiles]);
             ValidateCatalog(catalog);
             return catalog;
         }
-        catch (DirectoryNotFoundException) { return new ProfileCatalog(Guid.Empty, null, []); }
         catch (JsonException) { throw InvalidCatalog(); }
     }
 
@@ -192,31 +301,66 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
     private async Task UpdateAsync(Func<ProfileCatalog, ProfileCatalog> update, CancellationToken cancellationToken)
     {
         using var mutation = await LockAsync(cancellationToken).ConfigureAwait(false);
-        var current = await ReadCatalogAsync(cancellationToken).ConfigureAwait(false);
+        var current = await ReadLockedAsync(cancellationToken).ConfigureAwait(false);
         var updated = update(current);
         if (ReferenceEquals(updated, current))
             return;
         ValidateCatalog(updated);
-        updated = updated with { Revision = Guid.NewGuid(), Current = Find(updated, updated.Current)?.Name };
+        await PublishAsync(current, updated, cancellationToken, migrating: false).ConfigureAwait(false);
+    }
+
+    private async Task<ProfileCatalog> PublishAsync(ProfileCatalog current, ProfileCatalog updated,
+        CancellationToken cancellationToken, bool migrating)
+    {
+        var selected = updated.Find(updated.Current);
+        updated = updated with { Revision = Guid.NewGuid(), Current = selected?.Name };
+        var file = new CatalogFile
+        {
+            Revision = updated.Revision,
+            Version = CatalogVersion,
+            CurrentId = selected?.Id,
+            Entries = Array.ConvertAll(updated.Profiles, profile => new CatalogEntry(profile.Id, profile.AuthenticationGeneration, profile)),
+            VsixImports = updated.VsixImports
+        };
         var temporary = Path.Combine(directory, $".{Guid.NewGuid():N}.tmp");
         var changes = new List<IDisposable>();
+        var retired = new List<EnvironmentProfile>();
         try
         {
-            if (revisions is not null)
+            foreach (var previous in current.Profiles.OrderBy(profile => profile.Id))
             {
-                var names = current.Profiles.Select(profile => profile.Name)
-                    .Concat(updated.Profiles.Select(profile => profile.Name))
-                    .Distinct(Names)
-                    .Where(name => Find(current, name) != Find(updated, name))
-                    .OrderBy(name => name, Names);
-                foreach (var name in names)
-                    changes.Add(await revisions.ForProfile(name).BeginChangeAsync(cancellationToken).ConfigureAwait(false));
+                if (migrating)
+                {
+                    if (revisions is null) continue;
+                    var legacy = revisions.OpenLegacyRevision(previous.Name, cancellationToken);
+                    changes.Add(legacy);
+                    changes.Add(await legacy.BeginChangeAsync(cancellationToken).ConfigureAwait(false));
+                    continue;
+                }
+                var next = Array.Find(updated.Profiles, profile => profile.Id == previous.Id);
+                if (next == previous) continue;
+                if (next is null || previous.AuthenticationGeneration != next.AuthenticationGeneration)
+                    retired.Add(previous);
+                // Invalidate outstanding name-based v1 bindings on rename without deleting sign-in state.
+                if (revisions is not null)
+                    changes.Add(await revisions.ForProfile(previous).BeginChangeAsync(cancellationToken).ConfigureAwait(false));
             }
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 4096, FileOptions.Asynchronous))
-                await JsonSerializer.SerializeAsync(stream, updated, ProfileJson.Default.ProfileCatalog, cancellationToken).ConfigureAwait(false);
+            {
+                await JsonSerializer.SerializeAsync(stream, file, ProfileJson.Default.CatalogFile, cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, CatalogPath, overwrite: true);
+            // On Windows MoveFileEx can deny replacement while another process is reading
+            // the old snapshot, even with FileShare.Delete. ReplaceFile allows those readers.
+            if (File.Exists(CatalogPath))
+                File.Replace(temporary, CatalogPath, destinationBackupFileName: null);
+            else
+                File.Move(temporary, CatalogPath);
+            foreach (var profile in retired)
+                RemoveLocalCache(profile);
+            return updated;
         }
         finally
         {
@@ -232,6 +376,32 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
                 if (failures is not null)
                     throw new AggregateException("Could not complete authentication revision updates.", failures);
             }
+        }
+    }
+
+    private void RemoveLocalCache(EnvironmentProfile profile)
+    {
+        if (authenticationDirectory is null || profile.AppAuthentication is not null)
+            return;
+        // A retired partition is unreachable even if the process stops just after the catalog swap.
+        try
+        {
+            var prefix = profile.AuthenticationPartition;
+            foreach (var path in Directory.EnumerateFiles(authenticationDirectory, prefix + "*"))
+            {
+                var name = Path.GetFileName(path);
+                if (name.Length <= prefix.Length + 64 || !name.StartsWith(prefix, StringComparison.Ordinal) ||
+                    name.AsSpan(prefix.Length, 64).ContainsAnyExcept("0123456789abcdef"))
+                    continue;
+                if (name[(prefix.Length + 64)..] is ".tenant" or ".wam-account" or ".msal" or ".msal.lockfile" or ".login.lock")
+                    File.Delete(path);
+            }
+        }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new AuthenticationFailureException(AuthenticationFailureKind.StorageUnavailable,
+                "The profile catalog was saved, but some retired local sign-in files could not be removed.");
         }
     }
 
@@ -258,27 +428,29 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         return await JsonSerializer.DeserializeAsync(stream, type, cancellationToken).ConfigureAwait(false) ?? throw new JsonException();
     }
 
-    private static EnvironmentProfile? Find(ProfileCatalog catalog, string? name) =>
-        Array.Find(catalog.Profiles, profile => Names.Equals(profile.Name, name));
-
     private static void EnsureStored(ProfileCatalog catalog, EnvironmentProfile profile)
     {
-        if (Find(catalog, profile.Name) != profile)
+        if (catalog.Find(profile.Name) != profile)
             throw new ProfileConflictException($"Environment '{profile.Name}' changed or was removed. Retry with a saved profile.");
     }
 
     private static void ValidateCatalog(ProfileCatalog catalog)
     {
-        var names = new HashSet<string>(Names);
-        if (catalog.Profiles is null || catalog.Profiles.Any(profile => profile is null || !names.Add(profile.Name)) ||
-            (catalog.Current is not null && !names.Contains(catalog.Current)))
+        if (catalog.Profiles is null)
+            throw InvalidCatalog();
+        var names = new HashSet<string>(catalog.Profiles.Length, Names);
+        foreach (var profile in catalog.Profiles)
+            if (profile is null || !names.Add(profile.Name))
+                throw InvalidCatalog();
+        if (catalog.Current is not null && !names.Contains(catalog.Current))
             throw InvalidCatalog();
     }
 
     private static ConnectionConfigurationException InvalidCatalog() =>
-        new("The environment catalog is invalid. Check for duplicate names, malformed profiles, or a missing current profile.");
+        new("The environment catalog is invalid or unsupported. Check the version, profile names, identities and current selection.");
 }
 
-[JsonSerializable(typeof(ProfileCatalog))]
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(CatalogFile))]
 [JsonSerializable(typeof(EnvironmentProfile))]
 internal sealed partial class ProfileJson : JsonSerializerContext;

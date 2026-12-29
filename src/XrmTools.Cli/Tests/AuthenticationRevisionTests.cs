@@ -10,11 +10,10 @@ public sealed class AuthenticationRevisionTests
     {
         using var directory = new TemporaryDirectory();
         using var revisions = new AuthenticationRevisionStore(directory.Path);
-        var revision = revisions.ForProfile("Dev");
+        var revision = revisions.ForProfile(Fakes.Profile);
         var initial = revision.Value;
         using var http = new HttpClient();
-        var connection = new DataverseEnvironmentConnection(
-            new EnvironmentProfile("Dev", new Uri("https://example.crm.dynamics.com/")),
+        var connection = new DataverseEnvironmentConnection(Fakes.Profile,
             new DataverseWebApi(http, new RollingAuthentication()), revisions);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
@@ -78,7 +77,7 @@ public sealed class AuthenticationRevisionTests
             Console.WriteLine("revision-child-ready");
             await Console.Out.FlushAsync(TestContext.Current.CancellationToken);
             await Console.In.ReadLineAsync(TestContext.Current.CancellationToken);
-            using (await revisions.ForProfile("Dev").BeginChangeAsync(TestContext.Current.CancellationToken)) { }
+            using (await revisions.ForProfile(Fakes.Profile).BeginChangeAsync(TestContext.Current.CancellationToken)) { }
             return;
         }
         if (Environment.GetEnvironmentVariable("XRMTOOLS_REVISION_TEST_SIGNOUT") == "1")
@@ -87,7 +86,7 @@ public sealed class AuthenticationRevisionTests
             await authentication.SignOutAsync(Fakes.Profile, TestContext.Current.CancellationToken);
             return;
         }
-        using var mutation = await revisions.ForProfile("Dev").BeginChangeAsync(TestContext.Current.CancellationToken);
+        using var mutation = await revisions.ForProfile(Fakes.Profile).BeginChangeAsync(TestContext.Current.CancellationToken);
         Console.WriteLine("revision-child-ready");
         await Console.Out.FlushAsync(TestContext.Current.CancellationToken);
         await Task.Delay(Timeout.InfiniteTimeSpan, TestContext.Current.CancellationToken);
@@ -113,7 +112,7 @@ public sealed class AuthenticationRevisionTests
             Assert.Equal(0, first.ExitCode);
             Assert.Equal(0, second.ExitCode);
             using var observer = new AuthenticationRevisionStore(directory.Path);
-            Assert.Equal(4, observer.ForProfile("Dev").Value);
+            Assert.Equal(4, observer.ForProfile(Fakes.Profile).Value);
         }
         finally
         {
@@ -203,9 +202,9 @@ public sealed class AuthenticationRevisionTests
         using var directory = new TemporaryDirectory();
         using var first = new AuthenticationRevisionStore(directory.Path);
         using var second = new AuthenticationRevisionStore(directory.Path);
-        var writer = first.ForProfile("Dev");
-        var reader = second.ForProfile("dev");
-        var other = second.ForProfile("Other");
+        var writer = first.ForProfile(Fakes.Profile);
+        var reader = second.ForProfile(Fakes.Profile);
+        var other = second.ForProfile(Fakes.Other);
         var initial = reader.Value;
         using (await writer.BeginChangeAsync(TestContext.Current.CancellationToken))
         {
@@ -223,10 +222,10 @@ public sealed class AuthenticationRevisionTests
     {
         using var directory = new TemporaryDirectory();
         using var observer = new AuthenticationRevisionStore(directory.Path);
-        var observed = observer.ForProfile("Dev");
+        var observed = observer.ForProfile(Fakes.Profile);
         var initial = observed.Value;
         var store = new AuthenticationRevisionStore(directory.Path);
-        var revision = store.ForProfile("Dev");
+        var revision = store.ForProfile(Fakes.Profile);
         var mutation = await revision.BeginChangeAsync(TestContext.Current.CancellationToken);
         store.Dispose();
         Assert.False(AuthenticationRevision.IsStable(observed.Value));
@@ -235,7 +234,7 @@ public sealed class AuthenticationRevisionTests
         Assert.True(AuthenticationRevision.IsStable(observed.Value));
         Assert.NotEqual(initial, observed.Value);
         Assert.Throws<ObjectDisposedException>(() => revision.Value);
-        Assert.Throws<ObjectDisposedException>(() => store.ForProfile("Dev"));
+        Assert.Throws<ObjectDisposedException>(() => store.ForProfile(Fakes.Profile));
         store.Dispose();
     }
 
@@ -244,14 +243,14 @@ public sealed class AuthenticationRevisionTests
     {
         using var directory = new TemporaryDirectory();
         using (var seed = new AuthenticationRevisionStore(directory.Path))
-            _ = seed.ForProfile("Dev");
+            _ = seed.ForProfile(Fakes.Profile);
         var revisionPath = Directory.GetFiles(directory.Path, "*.revision").Single();
         var lockPath = Directory.GetFiles(directory.Path, "*.lock").Single();
         File.WriteAllBytes(revisionPath, BitConverter.GetBytes(1L));
         File.Delete(lockPath);
         Directory.CreateDirectory(lockPath);
         using var store = new AuthenticationRevisionStore(directory.Path);
-        var error = Record.Exception(() => store.ForProfile("Dev"));
+        var error = Record.Exception(() => store.ForProfile(Fakes.Profile));
         Assert.True(error is IOException or UnauthorizedAccessException);
         File.Move(revisionPath, revisionPath + ".closed");
     }
@@ -262,8 +261,8 @@ public sealed class AuthenticationRevisionTests
         using var directory = new TemporaryDirectory();
         using var owner = new AuthenticationRevisionStore(directory.Path);
         var waiter = new AuthenticationRevisionStore(directory.Path);
-        using var held = await owner.ForProfile("Dev").BeginChangeAsync(TestContext.Current.CancellationToken);
-        var pending = waiter.ForProfile("Dev").BeginChangeAsync(TestContext.Current.CancellationToken);
+        using var held = await owner.ForProfile(Fakes.Profile).BeginChangeAsync(TestContext.Current.CancellationToken);
+        var pending = waiter.ForProfile(Fakes.Profile).BeginChangeAsync(TestContext.Current.CancellationToken);
         waiter.Dispose();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
@@ -274,7 +273,7 @@ public sealed class AuthenticationRevisionTests
     {
         using var directory = new TemporaryDirectory();
         using (var seed = new AuthenticationRevisionStore(directory.Path))
-            _ = seed.ForProfile("Dev");
+            _ = seed.ForProfile(Fakes.Profile);
         var revisionPath = Directory.GetFiles(directory.Path, "*.revision").Single();
         var lockPath = Directory.GetFiles(directory.Path, "*.lock").Single();
         File.WriteAllBytes(revisionPath, []);
@@ -282,7 +281,7 @@ public sealed class AuthenticationRevisionTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var store = new AuthenticationRevisionStore(directory.Path);
-        var initialization = Task.Run(() => store.ForProfile("Dev"), timeout.Token);
+        var initialization = Task.Run(() => store.ForProfile(Fakes.Profile), timeout.Token);
         try
         {
             while (true)
@@ -304,10 +303,10 @@ public sealed class AuthenticationRevisionTests
         using var first = new AuthenticationRevisionStore(directory.Path);
         using var second = new AuthenticationRevisionStore(directory.Path);
         using var observer = new AuthenticationRevisionStore(directory.Path);
-        var reader = observer.ForProfile("Dev");
+        var reader = observer.ForProfile(Fakes.Profile);
         int active = 0;
         var token = TestContext.Current.CancellationToken;
-        await Task.WhenAll(WriteAsync(first.ForProfile("Dev")), WriteAsync(second.ForProfile("Dev")));
+        await Task.WhenAll(WriteAsync(first.ForProfile(Fakes.Profile)), WriteAsync(second.ForProfile(Fakes.Profile)));
         Assert.Equal(64, reader.Value);
 
         async Task WriteAsync(AuthenticationRevision revision)
@@ -328,26 +327,73 @@ public sealed class AuthenticationRevisionTests
     }
 
     [Fact]
+    public async Task SavingConfigurationPreservesIdentityButRetiresEveryChangedAuthenticationPartition()
+    {
+        using var directory = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        using var revisions = new AuthenticationRevisionStore(Path.Combine(directory.Path, "revisions"));
+        var store = new FileEnvironmentProfileStore(Path.Combine(directory.Path, "profiles"), revisions);
+        var saved = await store.AddAsync(Fakes.Profile, token);
+        var revision = revisions.ForProfile(saved);
+        var initial = revision.Value;
+        var snapshot = await store.ReadCatalogAsync(token);
+        await store.SaveAsync(snapshot.Revision, [new("Dev", saved.OrganizationUrl)], "dev", token);
+        Assert.Equal(saved, await store.FindAsync("Dev", token));
+        Assert.Equal(initial, revision.Value);
+        await store.SaveAsync((await store.ReadCatalogAsync(token)).Revision, [new("DEV", saved.OrganizationUrl)], "Dev", token);
+        var cosmetic = (await store.FindAsync("dev", token))!;
+        Assert.Equal(saved.AuthenticationPartition, cosmetic.AuthenticationPartition);
+
+        var client = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var url = saved.OrganizationUrl;
+        var partitions = new HashSet<string> { saved.AuthenticationPartition };
+        EnvironmentProfile[] edits =
+        [
+            new("Dev", new Uri("https://changed.crm.dynamics.com/")),
+            new("Dev", url),
+            new("Dev", url, userAuthentication: new(client, tenant)),
+            new("Dev", url, userAuthentication: new(client, Guid.NewGuid())),
+            new("Dev", url, new(AppCredentialKind.ClientSecret, client, tenant, "BUILD")),
+            new("Dev", url, new(AppCredentialKind.ClientSecret, client, tenant, "BUILD", new(AppSecretSource.EnvironmentVariable, "BUILD_OVERRIDE"))),
+            new("Dev", url, new(AppCredentialKind.Certificate, client, tenant, "BUILD", certificateStorePath: @"Cert:\CurrentUser\My\example")),
+            new("Dev", url, new(AppCredentialKind.Certificate, client, tenant, "BUILD", certificateStorePath: @"Cert:\CurrentUser\My\replacement")),
+            saved
+        ];
+        foreach (var edit in edits)
+        {
+            var before = revision.Value;
+            snapshot = await store.ReadCatalogAsync(token);
+            await store.SaveAsync(snapshot.Revision, [edit], "Dev", token);
+            var after = (await store.FindAsync("Dev", token))!;
+            Assert.Equal(saved.Id, after.Id);
+            Assert.True(partitions.Add(after.AuthenticationPartition));
+            Assert.NotEqual(before, revision.Value);
+            Assert.True(AuthenticationRevision.IsStable(revision.Value));
+        }
+        await Assert.ThrowsAsync<ProfileConflictException>(() => store.RemoveAsync(saved, token));
+    }
+
+    [Fact]
     public async Task ProfileEditsOnlyInvalidateChangedProfiles()
     {
         using var directory = new TemporaryDirectory();
         using var revisions = new AuthenticationRevisionStore(Path.Combine(directory.Path, "revisions"));
         var store = new FileEnvironmentProfileStore(Path.Combine(directory.Path, "profiles"), revisions);
         var token = TestContext.Current.CancellationToken;
-        await store.AddAsync(Fakes.Profile, token);
-        var other = new EnvironmentProfile("Other", Fakes.Profile.OrganizationUrl);
-        await store.AddAsync(other, token);
-        var devRevision = revisions.ForProfile("Dev").Value;
-        var otherRevision = revisions.ForProfile("Other").Value;
-        await store.SetCurrentAsync(Fakes.Profile, token);
-        Assert.Equal(devRevision, revisions.ForProfile("Dev").Value);
-        Assert.Equal(otherRevision, revisions.ForProfile("Other").Value);
+        var dev = await store.AddAsync(Fakes.Profile, token);
+        var other = await store.AddAsync(Fakes.Other, token);
+        var devRevision = revisions.ForProfile(dev).Value;
+        var otherRevision = revisions.ForProfile(other).Value;
+        await store.SetCurrentAsync(other, token);
+        Assert.Equal(devRevision, revisions.ForProfile(dev).Value);
+        Assert.Equal(otherRevision, revisions.ForProfile(other).Value);
         var catalog = await store.ReadCatalogAsync(token);
         var changed = new EnvironmentProfile("Dev", Fakes.Profile.OrganizationUrl,
             userAuthentication: new UserAuthenticationProfile(Guid.NewGuid()));
         await store.SaveAsync(catalog.Revision, [changed, other], catalog.Current, token);
-        Assert.NotEqual(devRevision, revisions.ForProfile("Dev").Value);
-        Assert.Equal(otherRevision, revisions.ForProfile("Other").Value);
+        Assert.NotEqual(devRevision, revisions.ForProfile(dev).Value);
+        Assert.Equal(otherRevision, revisions.ForProfile(other).Value);
     }
 
     [Fact]
@@ -362,7 +408,7 @@ public sealed class AuthenticationRevisionTests
         var token = TestContext.Current.CancellationToken;
         var pending = authentication.GetTokenLeaseAsync(Fakes.Profile, token);
         await started.Task.WaitAsync(token);
-        using (await revisions.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await revisions.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         finish.SetResult(new("test", DateTimeOffset.UtcNow.AddHours(1)) { Principal = "old" });
         await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
     }
@@ -376,7 +422,7 @@ public sealed class AuthenticationRevisionTests
         using var http = new HttpClient();
         var authentication = new RollingAuthentication();
         var connections = new BackendConnections(http, _ => authentication, reader);
-        var revision = reader.ForProfile("Dev");
+        var revision = reader.ForProfile(Fakes.Profile);
         var token = TestContext.Current.CancellationToken;
         var initial = revision.Value;
         await connections.GetTokenLeaseAsync(Fakes.Profile, token);
@@ -387,7 +433,7 @@ public sealed class AuthenticationRevisionTests
         Assert.NotEqual(initial, revision.Value);
         var afterSwitch = revision.Value;
         authentication.Principal = "user:third";
-        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         Assert.Equal("user:third", (await connections.GetTokenLeaseAsync(Fakes.Profile, token)).Principal);
         Assert.NotEqual(afterSwitch, revision.Value);
     }
@@ -406,9 +452,32 @@ public sealed class AuthenticationRevisionTests
         authentication.Principal = "user:second";
         Assert.Equal("user:first", (await connections.GetTokenLeaseAsync(Fakes.Profile, token)).Principal);
         Assert.Equal(1, authentication.Acquisitions);
-        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         Assert.Equal("user:second", (await connections.GetTokenLeaseAsync(Fakes.Profile, token)).Principal);
         Assert.Equal(2, authentication.Acquisitions);
+    }
+
+    [Fact]
+    public async Task StaleLoginAndLogoutCannotMutateRetiredOrRecreatedProfiles()
+    {
+        using var directory = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        using var revisions = new AuthenticationRevisionStore(Path.Combine(directory.Path, "revisions"));
+        var store = new FileEnvironmentProfileStore(Path.Combine(directory.Path, "profiles"), revisions);
+        var original = await store.AddAsync(Fakes.Profile, token);
+        var inner = new FakeAuthentication();
+        var auth = new RevisionedEnvironmentAuthentication(inner, revisions, store);
+        await store.RemoveAsync(original, token);
+        var replacement = await store.AddAsync(original, token);
+        var revision = revisions.ForProfile(replacement).Value;
+        await Assert.ThrowsAsync<ProfileConflictException>(() =>
+            auth.SignInAsync(original, InteractiveSignInMethod.Browser, _ => Task.CompletedTask, token));
+        await Assert.ThrowsAsync<ProfileConflictException>(() => auth.SignOutAsync(original, token));
+        Assert.Equal(0, inner.InteractiveCalls);
+        Assert.Equal(0, inner.SignOutCalls);
+        Assert.Equal(revision, revisions.ForProfile(replacement).Value);
+        await auth.SignInAsync(replacement, InteractiveSignInMethod.Browser, _ => Task.CompletedTask, token);
+        Assert.Equal(1, inner.InteractiveCalls);
     }
 
     [Fact]
@@ -436,7 +505,7 @@ public sealed class AuthenticationRevisionTests
         var catalog = await profiles.ReadCatalogAsync(token);
         await profiles.SaveAsync(catalog.Revision, [changed], catalog.Current, token);
         await Assert.ThrowsAsync<ProfileConflictException>(() => connections.GetTokenLeaseAsync(original, token));
-        await connections.GetTokenLeaseAsync(changed, token);
+        await connections.GetTokenLeaseAsync((await profiles.FindAsync(changed.Name, token))!, token);
         Assert.Equal(3, checks);
     }
 
@@ -458,7 +527,7 @@ public sealed class AuthenticationRevisionTests
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("/api/data/v9.2/WhoAmI", UriKind.Relative));
         var pending = connections.SendAsync(Fakes.Profile, request, token, null, null);
         await started.Task.WaitAsync(token);
-        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         response.SetResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
         await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
     }
@@ -492,7 +561,7 @@ public sealed class AuthenticationRevisionTests
         await connections.GetTokenLeaseAsync(Fakes.Profile, token);
         var pending = connections.GetTokenLeaseAsync(Fakes.Profile, token);
         await authentication.Started.Task.WaitAsync(token);
-        using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(token)) { }
         authentication.Finish.SetResult(new("test", DateTimeOffset.UtcNow.AddHours(1)) { Principal = "user:second" });
         await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
     }
@@ -503,8 +572,8 @@ public sealed class AuthenticationRevisionTests
         using var directory = new TemporaryDirectory();
         using var first = new AuthenticationRevisionStore(directory.Path);
         using var second = new AuthenticationRevisionStore(directory.Path);
-        var writer = first.ForProfile("Dev");
-        var contender = second.ForProfile("Dev");
+        var writer = first.ForProfile(Fakes.Profile);
+        var contender = second.ForProfile(Fakes.Profile);
         using var mutation = await writer.BeginChangeAsync(TestContext.Current.CancellationToken);
         var active = writer.Value;
         using var cancellation = new CancellationTokenSource();

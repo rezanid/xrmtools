@@ -9,6 +9,62 @@ public sealed class TenantDiscoveryTests
     private static readonly Guid ClientId = Guid.Parse("22222222-2222-2222-2222-222222222222");
 
     [Fact]
+    public async Task RenameKeepsOnlyTheOriginalProfilesSignInAndRecreationCannotRecoverIt()
+    {
+        using var data = new TemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var authPath = Path.Combine(data.Path, "auth");
+        using var revisions = new AuthenticationRevisionStore(Path.Combine(data.Path, "revisions"));
+        var store = new FileEnvironmentProfileStore(Path.Combine(data.Path, "profiles"), revisions, authPath);
+        var dev = await store.AddAsync(Fakes.Profile, token);
+        var other = await store.AddAsync(Fakes.Other, token);
+        var requests = 0;
+        using var http = new HttpClient(new StubHttpHandler((_, _) =>
+        {
+            requests++;
+            return Task.FromResult(Redirect($"https://login.microsoftonline.com/{Tenant}/oauth2/authorize"));
+        }));
+        var fake = new FakeAuthentication();
+        var discovery = new TenantDiscoveringAuthentication(http, authPath, ClientId, _ => fake);
+        await discovery.SignInAsync(dev, InteractiveSignInMethod.Browser, _ => Task.CompletedTask, token);
+        var msal = new MsalEnvironmentAuthentication(new(ClientId, Guid.Parse(Tenant)), authPath);
+        var key = msal.CacheKey(dev);
+        var wam = Path.Combine(authPath, key + ".wam-account");
+        var cache = Path.Combine(authPath, key + ".msal");
+        var otherCache = Path.Combine(authPath, msal.CacheKey(other) + ".msal");
+        var unrelated = Path.Combine(authPath, key + ".pfx");
+        foreach (var path in new[] { wam, cache, otherCache, unrelated })
+            await File.WriteAllTextAsync(path, "isolated fixture", token);
+
+        await store.RenameAsync("dev", "Renamed Dev", token);
+        var renamed = (await store.FindAsync("Renamed Dev", token))!;
+        Assert.Equal(dev.Id, renamed.Id);
+        Assert.Equal(renamed.Name, await store.GetCurrentNameAsync(token));
+        Assert.Equal(key, msal.CacheKey(renamed));
+        Assert.Same(revisions.ForProfile(dev), revisions.ForProfile(renamed));
+        Assert.True(File.Exists(wam));
+        Assert.True(File.Exists(cache));
+        Assert.Equal("test-access-token", await discovery.GetAccessTokenAsync(renamed, token));
+        await Assert.ThrowsAsync<SignInRequiredException>(() => discovery.GetAccessTokenAsync(other, token));
+
+        await store.RemoveAsync(renamed, token);
+        Assert.False(File.Exists(wam));
+        Assert.False(File.Exists(cache));
+        Assert.True(File.Exists(otherCache));
+        Assert.True(File.Exists(unrelated));
+        Assert.Empty(Directory.EnumerateFiles(authPath, "*.tenant"));
+        var recreated = await store.AddAsync(renamed, token);
+        Assert.NotEqual(renamed.Id, recreated.Id);
+        Assert.NotEqual(key, msal.CacheKey(recreated));
+        Assert.NotSame(revisions.ForProfile(renamed), revisions.ForProfile(recreated));
+        await Assert.ThrowsAsync<SignInRequiredException>(() => discovery.GetAccessTokenAsync(recreated, token));
+        Assert.Null(await store.GetCurrentNameAsync(token));
+        Assert.Equal(1, requests);
+        Assert.Equal(1, fake.InteractiveCalls);
+        Assert.Equal(1, fake.SilentCalls);
+    }
+
+    [Fact]
     public async Task LoginRemembersTheDiscoveredTenantForSilentAuthentication()
     {
         using var data = new TemporaryDirectory();

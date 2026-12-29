@@ -31,18 +31,18 @@ public sealed class SqlLanguageServerMetadataTests
             }
             return Task.FromResult<DataverseTableSuggestion[]>([new("contact")]);
         }, (_, _, _) => throw new InvalidOperationException("No table details expected."),
-            timeout.Token, reader.ForProfile);
+            timeout.Token, Fakes.EditorRevisions(reader));
         const string uri = "file:///identity.xsql";
         const string text = "SELECT name FROM ";
         await server.SetEnvironmentAsync("Dev", "https://contoso.crm.dynamics.com/");
         await server.OpenAsync(uri, text);
         var pending = server.CompleteAsync(uri, text.Length, timeout.Token);
         await oldStarted.Task.WaitAsync(timeout.Token);
-        using (await writer.ForProfile("Dev").BeginChangeAsync(timeout.Token)) { }
+        using (await writer.ForProfile(Fakes.Profile).BeginChangeAsync(timeout.Token)) { }
         oldResult.SetResult([new("account")]);
         Assert.Empty((await pending).EnumerateArray());
         Assert.Equal("contact", await server.FirstCompletionLabelAsync(uri, text.Length, timeout.Token));
-        using (await writer.ForProfile("Other").BeginChangeAsync(timeout.Token)) { }
+        using (await writer.ForProfile(Fakes.Other).BeginChangeAsync(timeout.Token)) { }
         Assert.Equal("contact", await server.FirstCompletionLabelAsync(uri, text.Length, timeout.Token));
         Assert.Equal(2, Volatile.Read(ref loads));
     }
@@ -149,7 +149,7 @@ public sealed class SqlLanguageServerMetadataTests
         public static async Task<LspHarness> StartAsync(
             Func<ODataEnvironment, CancellationToken, Task<DataverseTableSuggestion[]>> loadTables,
             Func<ODataEnvironment, string, CancellationToken, Task<DataverseTableMetadata>> loadDetails,
-            CancellationToken token, Func<string, AuthenticationRevision>? revisions = null)
+            CancellationToken token, ResolveRevisionAsync? revisions = null)
         {
             var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
             var (clientStream, serverStream) = FullDuplexStream.CreatePair();

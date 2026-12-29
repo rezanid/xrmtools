@@ -71,7 +71,7 @@ public class SqlLanguageMetadataBenchmarks
                 connections, Profile(environment), table, token),
             (environment, table, token) => ExplorerTableMetadataReader.ReadStringLengthsAsync(
                 connections, Profile(environment), table, token),
-            RevisionChecks ? revisions!.ForProfile : null);
+            RevisionChecks ? environment => Task.FromResult<AuthenticationRevision?>(revisions!.ForProfile(Profile(environment))) : null);
         formatter = new SystemTextJsonFormatter();
         client = new JsonRpc(new HeaderDelimitedMessageHandler(clientStream, clientStream, formatter));
         client.StartListening();
@@ -192,8 +192,9 @@ public class SqlLanguageMetadataBenchmarks
         return items.GetArrayLength();
     }
 
-    private static EnvironmentProfile Profile(ODataEnvironment environment) =>
-        new(environment.Name, environment.OrganizationUrl);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, EnvironmentProfile> profiles = new();
+    private EnvironmentProfile Profile(ODataEnvironment environment) =>
+        profiles.GetOrAdd(environment.Name, static (name, url) => new(name, url), environment.OrganizationUrl);
 
     private static byte[] CreateCatalog()
     {
