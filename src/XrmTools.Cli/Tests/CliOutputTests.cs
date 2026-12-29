@@ -66,8 +66,10 @@ public sealed class CliOutputTests
         Assert.Equal(0, envelope.RootElement.GetProperty("meta").GetProperty("count").GetInt32());
     }
 
-    [Fact]
-    public async Task StreamFailureDoesNotCompleteEnvelopeOrReplaceFile()
+    [Theory]
+    [InlineData("json")]
+    [InlineData("ndjson")]
+    public async Task StreamFailureDoesNotCompleteEnvelopeOrReplaceFile(string format)
     {
         using var folder = new TemporaryDirectory();
         using var stdout = new StringWriter();
@@ -82,25 +84,31 @@ public sealed class CliOutputTests
             throw new HttpRequestException("token-bearing server message");
         }), "dev"));
         using var stderr = new StringWriter();
-        var code = await app.RunAsync(["fixture", "run", "--include-meta"], stdout, stderr, TestContext.Current.CancellationToken, true);
+        string[] args = format == "json" ? ["--include-meta"] : ["--format", "ndjson"];
+        var code = await app.RunAsync(["fixture", "run", .. args], stdout, stderr, TestContext.Current.CancellationToken, true);
         Assert.Equal(8, code);
-        Assert.Contains("""{"data":[{"name":"first"}""", stdout.ToString());
+        Assert.Contains(format == "json" ? """{"data":[{"name":"first"}""" : """{"name":"first"}""", stdout.ToString());
         Assert.DoesNotContain("\"meta\"", stdout.ToString());
         using var error = JsonDocument.Parse(stderr.ToString());
         Assert.Equal("network.failed", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.False(error.RootElement.GetProperty("error").GetProperty("retryable").GetBoolean());
         Assert.DoesNotContain("token-bearing", stderr.ToString());
-        Assert.Equal(8, (await RunAsync(app, true, "-o", target, "--include-meta")).Code);
+        var fileResult = await RunAsync(app, true, "-o", target, "--format", format);
+        Assert.Equal(8, fileResult.Code);
+        using var fileError = JsonDocument.Parse(fileResult.Error);
+        Assert.True(fileError.RootElement.GetProperty("error").GetProperty("retryable").GetBoolean());
         Assert.Equal("original", await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
         Assert.Single(Directory.EnumerateFiles(folder.Path));
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Unauthorized, 3, "auth.failed")]
+    [InlineData(HttpStatusCode.Unauthorized, 3, "auth.token_rejected")]
     [InlineData(HttpStatusCode.Forbidden, 4, "dataverse.forbidden")]
     [InlineData(HttpStatusCode.NotFound, 5, "dataverse.not_found")]
     [InlineData(HttpStatusCode.BadRequest, 7, "dataverse.failed")]
     [InlineData(HttpStatusCode.GatewayTimeout, 8, "network.timeout")]
     [InlineData(HttpStatusCode.Conflict, 10, "dataverse.conflict")]
+    [InlineData(HttpStatusCode.TooManyRequests, 7, "dataverse.throttled")]
     public async Task MapsHttpStatusWithoutEmittingRemoteExceptionText(HttpStatusCode status, int expected, string errorCode)
     {
         var response = await RunAsync(MakeApp(_ => throw new HttpRequestException("sensitive", null, status)), true);

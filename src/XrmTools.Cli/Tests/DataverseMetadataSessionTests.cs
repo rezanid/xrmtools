@@ -867,7 +867,7 @@ public sealed class DataverseMetadataSessionTests
         using (await otherProcess.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None)) { }
         sender.Principal = "identity-b";
 
-        await Assert.ThrowsAsync<ConnectionException>(async () => await session.GetTableAsync("account", projection));
+        await Assert.ThrowsAsync<AuthenticationChangedException>(async () => await session.GetTableAsync("account", projection));
         Assert.Same(unaffected, await otherSession.GetTableAsync("account", projection));
         var replacement = DataverseMetadata.OpenSession(new(Profile, sender, revisions), CancellationToken.None);
         Assert.NotSame(before, await replacement.GetTableAsync("account", projection));
@@ -896,8 +896,8 @@ public sealed class DataverseMetadataSessionTests
         sender.Principal = "identity-b";
         response.SetResult(JsonResponse(NarrowTable));
 
-        await Assert.ThrowsAsync<ConnectionException>(() => pending);
-        await Assert.ThrowsAsync<ConnectionException>(async () => await session.GetTableAsync("account", projection));
+        await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
+        await Assert.ThrowsAsync<AuthenticationChangedException>(async () => await session.GetTableAsync("account", projection));
         sender.Respond = (_, _, _) => Task.FromResult(JsonResponse(NarrowTable));
         var replacement = DataverseMetadata.OpenSession(new(Profile, sender, revisions), CancellationToken.None);
         Assert.Single((await replacement.GetTableAsync("account", projection)).Columns);
@@ -943,8 +943,8 @@ public sealed class DataverseMetadataSessionTests
         using (await otherProcess.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None)) { }
         resume.SetResult();
 
-        await Assert.ThrowsAsync<ConnectionException>(() => pending);
-        await Assert.ThrowsAsync<ConnectionException>(async () => await session.GetTableAsync("account", projection));
+        await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
+        await Assert.ThrowsAsync<AuthenticationChangedException>(async () => await session.GetTableAsync("account", projection));
     }
 
     [Fact]
@@ -955,7 +955,7 @@ public sealed class DataverseMetadataSessionTests
         var sender = new RequestSender((_, _, _) => Task.FromResult(JsonResponse(NarrowTable))) { Principal = null };
         var session = DataverseMetadata.OpenSession(new(Profile, sender, revisions), CancellationToken.None);
 
-        await Assert.ThrowsAsync<ConnectionException>(() =>
+        await Assert.ThrowsAsync<AuthenticationFailureException>(() =>
             session.GetTableAsync("account", DataverseTableProjection.SelectedColumns(["name"])));
         Assert.Equal(0, sender.RequestCount);
     }
@@ -988,7 +988,7 @@ public sealed class DataverseMetadataSessionTests
         var sender = new RequestSender((_, _, _) => Task.FromResult(JsonResponse(NarrowTable)));
         var connection = new DataverseEnvironmentConnection(Profile, sender, revisions);
         using (await revisions.ForProfile(Profile.Name).BeginChangeAsync(CancellationToken.None))
-            Assert.Throws<ConnectionException>(() => DataverseMetadata.OpenSession(connection, CancellationToken.None));
+            Assert.Throws<AuthenticationChangedException>(() => DataverseMetadata.OpenSession(connection, CancellationToken.None));
 
         var session = DataverseMetadata.OpenSession(connection, CancellationToken.None);
         Assert.Single((await session.GetTableAsync("account", DataverseTableProjection.SelectedColumns(["name"]))).Columns);

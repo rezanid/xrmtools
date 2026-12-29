@@ -364,7 +364,7 @@ public sealed class AuthenticationRevisionTests
         await started.Task.WaitAsync(token);
         using (await revisions.ForProfile("Dev").BeginChangeAsync(token)) { }
         finish.SetResult(new("test", DateTimeOffset.UtcNow.AddHours(1)) { Principal = "old" });
-        await Assert.ThrowsAsync<ConnectionException>(() => pending);
+        await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
     }
 
     [Fact]
@@ -435,7 +435,7 @@ public sealed class AuthenticationRevisionTests
             userAuthentication: new UserAuthenticationProfile(Guid.NewGuid()));
         var catalog = await profiles.ReadCatalogAsync(token);
         await profiles.SaveAsync(catalog.Revision, [changed], catalog.Current, token);
-        await Assert.ThrowsAsync<ConnectionConfigurationException>(() => connections.GetTokenLeaseAsync(original, token));
+        await Assert.ThrowsAsync<ProfileConflictException>(() => connections.GetTokenLeaseAsync(original, token));
         await connections.GetTokenLeaseAsync(changed, token);
         Assert.Equal(3, checks);
     }
@@ -460,7 +460,7 @@ public sealed class AuthenticationRevisionTests
         await started.Task.WaitAsync(token);
         using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
         response.SetResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
-        await Assert.ThrowsAsync<ConnectionException>(() => pending);
+        await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
     }
 
     [Fact]
@@ -476,7 +476,7 @@ public sealed class AuthenticationRevisionTests
         await connections.GetTokenLeaseAsync(Fakes.Profile, token);
         authentication.Principal = "user:second";
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("/api/data/v9.2/WhoAmI", UriKind.Relative));
-        await Assert.ThrowsAsync<ConnectionException>(() => connections.SendAsync(Fakes.Profile, request, token, null, null));
+        await Assert.ThrowsAsync<AuthenticationChangedException>(() => connections.SendAsync(Fakes.Profile, request, token, null, null));
     }
 
     [Fact]
@@ -494,7 +494,7 @@ public sealed class AuthenticationRevisionTests
         await authentication.Started.Task.WaitAsync(token);
         using (await writer.ForProfile("Dev").BeginChangeAsync(token)) { }
         authentication.Finish.SetResult(new("test", DateTimeOffset.UtcNow.AddHours(1)) { Principal = "user:second" });
-        await Assert.ThrowsAsync<ConnectionException>(() => pending);
+        await Assert.ThrowsAsync<AuthenticationChangedException>(() => pending);
     }
 
     [Fact]

@@ -31,12 +31,18 @@ internal static class SqlPlanningService
         => await PrepareAsync(source, query,
             new DelegateMetadataSession(loadMetadata, loadDateBehaviors, loadStringLengths, token), token, parameters);
 
-    internal static async Task<SqlPlan> PrepareAsync(string source, SqlSelect query,
+    internal static Task<SqlPlan> PrepareAsync(string source, SqlSelect query,
         IDataverseMetadataSession metadataSession, CancellationToken token,
         IReadOnlyDictionary<string, string>? parameters = null)
     {
         token.ThrowIfCancellationRequested();
-        var values = CheckParameters(query, parameters);
+        return PrepareWithCheckedParametersAsync(source, query, metadataSession, token, CheckParameters(query, parameters));
+    }
+
+    internal static async Task<SqlPlan> PrepareWithCheckedParametersAsync(string source, SqlSelect query,
+        IDataverseMetadataSession metadataSession, CancellationToken token, IReadOnlyDictionary<string, string>? values)
+    {
+        token.ThrowIfCancellationRequested();
         var metadata = await LoadMetadataAsync(query, metadataSession);
         query = ExpandWildcards(query, metadata, out var wildcards);
         var (output, _, bound, having) = await BindColumnsAsync(query, metadata, values, metadataSession, token);
@@ -403,7 +409,7 @@ internal static class SqlPlanningService
         public Task<DataverseTableMetadata>? Read { get; set; }
     }
 
-    private static Dictionary<string, string>? CheckParameters(SqlSelect query, IReadOnlyDictionary<string, string>? supplied)
+    internal static Dictionary<string, string>? CheckParameters(SqlSelect query, IReadOnlyDictionary<string, string>? supplied)
     {
         Dictionary<string, string>? values = null;
         if (supplied is { Count: > 0 })

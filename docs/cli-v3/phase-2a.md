@@ -77,24 +77,24 @@ Search upward from the working directory to the repository root for `xrmtools.js
 | --- | --- |
 | `env list` | List saved profiles and identify the global selection. |
 | `env get dev` | Inspect local configuration and references without connecting or displaying resolved secrets. |
-| `env add dev --url <url>` | Validate configuration and save. Interactive profiles initiate sign-in by default unless `--no-login` is supplied. Allow application profiles with references unavailable until execution. |
-| `env update dev [options]` | Change supplied fields only. Remove incompatible settings on authentication-method changes. Failed updates preserve the original profile. |
-| `env rename dev development` | Rename without losing configuration. |
+| `env add dev --url <url>` | Validate and save. `--login` requests sign-in after saving; a failed login retains the profile. Select the first profile only, or select explicitly with `--use`. Allow application profiles with references unavailable until execution. |
+| `env update dev [options]` | Change supplied fields only. Cosmetic edits retain authentication; identity changes invalidate it. Remove incompatible settings on authentication-method changes. Failed updates preserve the original profile. |
+| `env rename dev development` | Preserve the immutable internal ID, selection and authentication across display-name changes. |
 | `env test dev` | Resolve credentials, authenticate and verify connectivity. Also support unsaved drafts, for example `env test --url <url> --auth managed-identity`. |
 | `env login -e dev` | Sign in interactively. Support `--method browser`, `device-code` and `wam` where available. |
 | `env whoami -e dev` | Return the authenticated Dataverse identity, including user, business unit and organization IDs. |
 | `env logout -e dev` / `env logout --all` | Clear local sign-in state for the target or all profiles. Retain configuration. |
-| `env remove dev` | Confirm unless `-y` was given. Remove only this profile and its cached authentication state. Clear its global selection without choosing a replacement. Preserve external credentials, certificates, environment variables, repository bindings and other profiles. No `remove --all`. |
+| `env remove dev` | Confirm unless `--yes`/`-y` was given. Remove only this profile and its cached authentication state. Clear its global selection without choosing a replacement. Preserve external credentials, certificates, environment variables, repository bindings and other profiles. No `remove --all`. |
 | `env export dev -o dev.json` / `env export --all -o environments.json` | Export configuration and unresolved references only. Exclude credentials, tokens and caches. |
 | `env import environments.json` | Accept a single profile or collection. Reject name conflicts unless `--force` explicitly permits replacement. Import and export preserve global selection. |
 | `env refresh` | Invalidate metadata for the resolved environment across participating processes, separately from authentication state. |
 
-With `env add --test` or `env update --test`, test the candidate before saving. A failed test must leave saved configuration unchanged. Only explicit selection changes the global default, except clearing it when removing the selected profile.
+With `env add --test` or `env update --test`, test the candidate in isolation before saving. A failed test must leave saved configuration unchanged. Selection is independent of authentication. These are [2B.2D target semantics](phase-2b-2d-auth-design.md#approved-decisions); see the [CLI README](../../src/XrmTools.Cli/README.md) for current M1 behavior.
 
 ### Authentication
 
 ```shell
-xrmtools env add dev --url <url> --no-login
+xrmtools env add dev --url <url>
 xrmtools env add app --url <url> --auth client-secret --client-id "{env:DEV_CLIENT_ID}" --tenant-id "{env:DEV_TENANT_ID}" --client-secret "{env:DEV_SECRET}"
 xrmtools env add cert --url <url> --auth certificate --client-id <guid> --tenant-id <guid> --certificate ./app.pfx --certificate-password "{cred:DevCertificate:password}"
 xrmtools env add ci --url <url> --auth federated --client-id <guid> --tenant-id <guid> --token-file ./federated-token
@@ -108,7 +108,7 @@ xrmtools env add host --url <url> --auth managed-identity --test
 
 ## Interaction and authorization
 
-Prompt only when interactive. Redirected stdin disables prompts. `--non-interactive` also prohibits authentication UI. Silent renewal remains available. Report missing inputs together and fail when required approval is unavailable.
+Prompt only when interactive. Redirected stdin disables prompts. Authentication UI opens only from explicit sign-in commands such as `env login`; ordinary commands renew silently and fail with a login suggestion when interaction is required. There is no `--non-interactive` flag ([2B.2D decision D2](phase-2b-2d-auth-design.md#approved-decisions)). Report missing inputs together and fail when required approval is unavailable.
 
 | Option | Scope |
 | --- | --- |
@@ -117,7 +117,7 @@ Prompt only when interactive. Redirected stdin disables prompts. `--non-interact
 | `--allow-delete` | Explicitly authorize implicit destructive cleanup. |
 | `--allow-env-mismatch` | Authorize a write outside the repository target in unattended execution. |
 
-Apply independent safeguards together. Neither `--non-interactive` nor a configuration file grants destructive authorization.
+Apply independent safeguards together. Neither redirected input nor a configuration file grants destructive authorization.
 
 ## Query inputs and parameters
 
@@ -199,7 +199,7 @@ Use `table`, `column`, `relationship`, `key`, `optionset`, `message`, `customapi
 
 ## Errors and exit status
 
-Human-readable errors go to stderr. JSON mode emits a structured error on stderr. Use stable machine codes, actionable suggestions, retryability and, where available, Dataverse error codes, correlation IDs and source locations. Redact sensitive details.
+Human-readable errors go to stderr. JSON and NDJSON modes emit a structured error as the final stderr line. Use stable machine codes, actionable suggestions and, where available, safe provider codes, correlation IDs, retry delays and source locations. Redact sensitive details. Set `retryable` only when the whole command can safely be repeated without intervention, not merely because the cause is transient.
 
 ```json
 {
@@ -215,17 +215,19 @@ Human-readable errors go to stderr. JSON mode emits a structured error on stderr
 | Exit | Meaning |
 | ---: | --- |
 | 0 | Success |
-| 1 | Unexpected error |
-| 2 | Invalid arguments or syntax |
+| 1 | Unexpected error or local I/O failure |
+| 2 | Invalid arguments, configuration or syntax |
 | 3 | Authentication failure |
 | 4 | Authorization failure |
 | 5 | Resource not found |
-| 6 | Validation failure |
+| 6 | Semantic validation failure |
 | 7 | Dataverse or remote service failure |
 | 8 | Network failure or timeout |
 | 9 | Assertion failure |
 | 10 | Operation conflict |
-| 130 | User cancellation (Ctrl+C) |
+| 130 | User cancellation, including cancelled sign-in or Ctrl+C |
+
+For queries, local syntax, structure and argument failures exit 2. Metadata binding failures and recognized Dataverse query validation errors exit 6. An unrecognized HTTP 400 remains a service failure (7); HTTP 404 remains not found (5) unless the service specifically reports a disabled organization. The implemented error fields, codes and sign-in reasons are listed in the [CLI README](../../src/XrmTools.Cli/README.md#output-and-errors) and [2B.2D M1](phase-2b-2d-auth-design.md#m1-implementation).
 
 ## Implementation handoff
 
@@ -243,9 +245,9 @@ Begin Phase 2B with command definitions, help and schema discovery, format and e
 ### Open decisions
 
 - Define explicit parameter type syntax and its interaction with OData document and sidecar variables.
-- Specify profile export schema, nested repository binding discovery and the behavior of default interactive add when sign-in fails.
+- Specify profile export schema and nested repository binding discovery. Keep internal IDs local, independent of display names and repository URLs.
 - Define continuation token scope, handling of partial streaming failures, unknown file extensions and format-specific restrictions on `--include-meta`.
-- Specify elevation safeguards for multiple identities sharing one URL and whether any destructive commands require an explicit `-e` even when bound.
+- Decide whether any destructive commands require an explicit `-e` even when bound. Bind the actor before sensitive work; do not add privilege-based authentication prompts.
 
 ### Deferred
 

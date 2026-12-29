@@ -78,7 +78,7 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
         content.Add(part);
 
         using var response = await SendAsync(batch, token);
-        EnsureSuccess(response, "FetchXML batch");
+        await EnsureSuccessAsync(response, "FetchXML batch", token);
         try
         {
             var parts = (await response.Content.ReadAsMultipartAsync(token)).Contents;
@@ -111,22 +111,7 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
     private static async Task<JObject> ReadJsonAsync(HttpResponseMessage response, string description, CancellationToken token,
         bool preserveDecimals = false)
     {
-        if (preserveDecimals && response.StatusCode == HttpStatusCode.BadRequest)
-        {
-            try
-            {
-                await using var errorBody = await response.Content.ReadAsStreamAsync(token);
-                using var errorText = new StreamReader(errorBody);
-                using var errorReader = new JsonTextReader(errorText) { MaxDepth = 16 };
-                var error = await JObject.LoadAsync(errorReader, token);
-                if (error["error"] is JObject detail && detail["code"] is JValue { Value: string code } &&
-                    (code.Equals("0x8004E023", StringComparison.OrdinalIgnoreCase) || code == "8004E023"))
-                    throw new DataverseResponseException(response,
-                        "Dataverse reached the 50,000-row aggregate input limit. Narrow the query with WHERE.", "0x8004E023");
-            }
-            catch (Exception exception) when (exception is JsonException or IOException) { }
-        }
-        EnsureSuccess(response, description);
+        await EnsureSuccessAsync(response, description, token);
         try
         {
             await using var stream = await response.Content.ReadAsStreamAsync(token);
@@ -151,11 +136,16 @@ internal sealed class FetchXmlQueryClient(BackendConnections connections, Enviro
         }
     }
 
-    private static void EnsureSuccess(HttpResponseMessage response, string description)
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, string description, CancellationToken token)
     {
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
-            throw new SignInRequiredException();
-        if (!response.IsSuccessStatusCode)
-            throw new DataverseResponseException(response, $"Dataverse could not retrieve {description} (HTTP {(int)response.StatusCode}).");
+        if (response.IsSuccessStatusCode)
+            return;
+        // A post-dispatch 401 is a rejected token, not a pre-dispatch sign-in challenge.
+        var code = await DataverseResponseException.ReadErrorCodeAsync(response.Content, token);
+        throw new DataverseResponseException(response, code == AggregateLimit
+            ? "Dataverse reached the 50,000-row aggregate input limit. Narrow the query with a filter."
+            : $"Dataverse could not retrieve {description} (HTTP {(int)response.StatusCode}).", code);
     }
+
+    private const string AggregateLimit = "0x8004e023";
 }

@@ -36,6 +36,6 @@ public sealed class RevisionedEnvironmentAuthentication(
         return token;
     }
 
-    private static ConnectionException Changed() =>
+    private static AuthenticationChangedException Changed() =>
         new("The environment authentication changed. Retry after sign-in or profile changes complete.");
 }

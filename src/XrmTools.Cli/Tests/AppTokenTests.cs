@@ -127,7 +127,7 @@ public sealed class AppTokenTests
         var path = Path.Combine(temp.Path, "credential");
         using var http = new HttpClient(new StubHttpHandler((_, _) => throw new InvalidOperationException("Unexpected network request.")));
         var provider = new MsalAppTokenProvider(http, ClientId, TenantId, kind, path);
-        var error = await Assert.ThrowsAsync<ConnectionConfigurationException>(
+        var error = await Assert.ThrowsAsync<InvalidAppCredentialException>(
             () => provider.GetAccessTokenAsync(Fakes.Profile, TestContext.Current.CancellationToken));
         Assert.Contains(diagnostic, error.Message);
         Assert.DoesNotContain(path, error.Message);
@@ -145,10 +145,13 @@ public sealed class AppTokenTests
         }));
         var provider = new MsalAppTokenProvider(http, ClientId, TenantId, AppCredentialKind.ClientSecret, Secret);
 
-        var error = await Assert.ThrowsAnyAsync<ConnectionException>(() => new DataverseClient(http, provider)
+        var error = await Assert.ThrowsAsync<AuthenticationFailureException>(() => new DataverseClient(http, provider)
             .WhoAmIAsync(Fakes.Profile, TestContext.Current.CancellationToken));
-        Assert.Contains("app-only token acquisition failed", error.Message);
+        Assert.Equal(AuthenticationFailureKind.CredentialRejected, error.Kind);
+        Assert.Equal("invalid_client", error.Provider?.Code);
+        Assert.Equal(400, error.Provider?.HttpStatus);
         Assert.DoesNotContain(Secret, error.ToString());
+        Assert.DoesNotContain("sample+client", error.Message);
     }
 
     [Theory]

@@ -144,7 +144,7 @@ public sealed class ConnectionTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Unauthorized, "", typeof(SignInRequiredException))]
+    [InlineData(HttpStatusCode.Unauthorized, "", typeof(DataverseResponseException))]
     [InlineData(HttpStatusCode.Forbidden, "server private details", typeof(ConnectionException))]
     [InlineData(HttpStatusCode.Found, "redirect details", typeof(ConnectionException))]
     [InlineData(HttpStatusCode.OK, "malformed", typeof(ConnectionException))]

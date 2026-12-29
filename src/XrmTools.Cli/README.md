@@ -84,7 +84,7 @@ xrmtools env whoami --env prod --format json
 
 App-only `env add` saves the profile without signing in or changing the current selection. Set the runtime credential variables before running `whoami`. To test a Windows store certificate for the example above, set `$env:QA_CLIENT_CERTIFICATE_PATH = 'Cert:\CurrentUser\My\<thumbprint>'` in the shell running the CLI.
 
-Each app-only request exchanges the credential with Entra using the organization's `/.default` scope. Check that `whoami` exits 0 with one JSON object on stdout and that its `userId` matches the Dataverse application user's ID. Remove the credential variable and repeat to verify exit 2 with a diagnostic on stderr and empty stdout.
+App-only authentication acquires a token for the organization's `/.default` scope. Query requests can reuse that token. Check that `whoami` exits 0 with one JSON object on stdout and that its `userId` matches the Dataverse application user's ID. In an isolated process without the credential variable, expect exit 3 with `auth.credential_missing` on stderr and empty stdout. App-only authentication never falls back to user sign-in.
 
 Keep credential files private to the account or job running the CLI. On macOS, .NET uses a temporary keychain to import the PKCS#12 certificate. App-only credentials and tokens are kept out of profile files and the delegated sign-in cache.
 
@@ -205,10 +205,56 @@ appends execution metadata in `meta`.
 Errors and sign-in instructions go to stderr. JSON and NDJSON modes write a structured error
 as the final stderr line. Always check the exit code: a streaming failure can leave partial
 stdout, and JSON may be incomplete. A file destination is replaced only after successful
-execution and any assertions. Exit codes are `0` success, `1` unexpected or local I/O failure,
-`2` invalid arguments or syntax, `3` authentication failure, `4` access denied, `5` not found,
-`6` validation failure, `7` remote failure, `8` network failure or timeout, `9` assertion failure,
-`10` conflict, and `130` cancellation.
+execution and any assertions.
+
+| Exit | Meaning | Examples of `error.code` |
+| ---: | --- | --- |
+| 0 | Success | |
+| 1 | Unexpected or local I/O failure | `cli.unexpected`, `file.io_error`, `output.broken_pipe` |
+| 2 | Invalid arguments, configuration or query syntax | `cli.invalid_arguments`, `cli.invalid_configuration`, `query.invalid_sql`, `query.invalid_fetchxml` |
+| 3 | Authentication required or failed | `auth.sign_in_required`, `auth.token_rejected`, `auth.rejected_app`, `auth.credential_missing`, `auth.credential_invalid`, `auth.credential_rejected`, `auth.method_unavailable`, `auth.storage_unavailable`, `auth.failed` |
+| 4 | Access denied | `auth.policy_denied`, `dataverse.forbidden`, `file.access_denied` |
+| 5 | Not found | `env.profile_not_found`, `dataverse.not_found`, `file.not_found` |
+| 6 | The query parsed but failed validation | `query.validation_failed` |
+| 7 | Dataverse or identity provider failure | `dataverse.failed`, `dataverse.throttled`, `dataverse.aggregate_limit`, `dataverse.environment_disabled`, `dataverse.paging_failed`, `auth.provider_unavailable`, `auth.tenant_discovery_failed` |
+| 8 | Network failure or timeout | `network.failed`, `network.timeout` |
+| 9 | Assertion failure | `query.assertion_failed` |
+| 10 | Conflict | `env.profile_conflict`, `dataverse.conflict`, `auth.binding_changed`, `auth.sign_in_in_progress` |
+| 130 | Cancelled | `cli.cancelled` |
+
+Exit 2 covers failures found without contacting an environment, such as SQL that `sql validate`
+rejects without a selected environment, or FetchXML without an entity. Exit 6 covers a query that
+parsed but was rejected while binding it to table metadata, or by Dataverse query validation, for
+example an unknown column.
+
+The error object always has `code`, `message`, `suggestions`, and `retryable`. `retryable` means
+the **whole command** is safe to repeat without intervention. A transient error after streaming rows
+to stdout, saving a profile or starting interactive authentication is not retryable. A failed atomic
+file export does not publish partial rows. The CLI does not automatically replay a failed request.
+When known, the error also has
+`httpStatus`, `correlationId`, `retryAfterSeconds`, `location` (`line` and `column` in the query),
+and `reason`. For sign-in, `reason` explains why interaction is needed: `noSession`,
+`accountUnavailable`, `accountAmbiguous`, `interactionRequired`, `additionalAction`,
+`consentRequired`, or `passwordExpired`. `provider` (`entra` or `dataverse`) identifies the service
+that reported `providerCode`, such as the Entra OAuth error `invalid_client` or a Dataverse code like
+`0x80041103`. `entraCodes` lists numeric `AADSTS` codes. Provide them with the correlation ID when
+asking an administrator for help. Diagnostics omit remote messages, tokens, credential values,
+raw bodies and unrecognized OAuth codes. A missing credential's reference name is shown only for
+simple identifiers in local terminal text. Otherwise `reason` identifies `environmentVariable`
+or `windowsCredential`, with guidance for the configured method.
+
+```json
+{"error":{"code":"auth.sign_in_required","message":"Sign-in is required for environment 'Contoso Dev'.","suggestions":["Run 'xrmtools env login --env \"Contoso Dev\"' and retry."],"retryable":false,"reason":"noSession"}}
+```
+
+`auth.sign_in_required` means silent acquisition needs user interaction. `auth.token_rejected`
+means Dataverse already received and rejected the delegated token (HTTP 401). Neither is a reason
+to retry automatically. For `auth.rejected_app`, check the application user and tenant rather than
+running `env login`. For HTTP 403, check authorization rather than refreshing the token.
+
+In M1 only `env login`, `env test`, and `env add` for a user profile can open interactive sign-in.
+Other commands acquire tokens silently. The [approved lifecycle changes](../../docs/cli-v3/phase-2b-2d-auth-design.md#approved-decisions)
+(`env add --login`, `--use`, immutable IDs and removal confirmation) are not yet implemented.
 
 ## OData language server
 
@@ -246,12 +292,7 @@ Names are case-insensitive and can contain up to 64 letters, digits, spaces, hyp
 
 Profiles are stored under `XrmTools/Cli/profiles` in the current user's .NET local application data directory. An absolute `XRMTOOLS_HOME` overrides the CLI data directory. Use a directory private to your user. The MSAL cache is scoped by profile, app and tenant and uses Windows DPAPI, macOS Keychain, or Linux Secret Service. On Linux, sign in from a session with an unlocked Secret Service keyring and libsecret available. Sign-in fails if secure storage is unavailable.
 
-| Exit code | Meaning |
-| --- | --- |
-| 0 | Success |
-| 2 | Invalid command, input, or local configuration |
-| 1 | Authentication or Dataverse request failed |
-| 130 | Cancelled with Ctrl+C |
+See [Output and errors](#output-and-errors) for exit codes.
 
 ## Windows Account Manager
 
@@ -271,7 +312,7 @@ Browser sign-in uses an MSAL-managed localhost callback during login. Tenant dis
 ## Manual smoke test
 
 - Check `xrmtools --help`, `xrmtools env --help`, and `xrmtools --version`.
-- Add a test environment with `--no-login`, select it with `env use <name>`, and open a fresh shell to check that `env list` marks the profile as current. Try adding its name with different capitalization and confirm exit 2.
+- Add a test environment with `--no-login`, select it with `env use <name>`, and open a fresh shell to check that `env list` marks the profile as current. Try adding its name with different capitalization and confirm exit 10 (`env.profile_conflict`).
 - Run WhoAmI before login and check stderr for the sign-in command.
 - Run login and complete Entra sign-in in the browser. To test the device-code option, repeat login with `--method device-code` in a tenant that allows it. In a new process with the same data directory and any Entra overrides, run WhoAmI twice and confirm both calls return the same three IDs without a second sign-in prompt.
 - Run WhoAmI with `--format json`, redirect stdout to a file, and parse it as JSON. Start another login and press Ctrl+C to check exit 130.
@@ -312,7 +353,7 @@ Launch the packaged CLI as `dotnet xrmtools.dll backend serve`. The backend acce
 
 Profiles in the protocol contain `name` and `organizationUrl`. Optional `userAuthentication` contains `clientId` and `tenantId` overrides. Optional `appAuthentication` contains `kind` (1 federated, 2 certificate, 3 client secret), `clientId`, `tenantId`, and the `credentials` prefix. For a client secret or certificate password, `appAuthentication.secretReference` can hold `source` (1 environment variable, 2 Windows Credential Manager) and `name`. Use at most one authentication object. Credential values stay out of the protocol.
 
-For `http.send`, connect to the pipe announced in the `upload` event, stream the body, and close the pipe to mark EOF. The `headers` event carries the HTTP `status`, response headers, and the download pipe name when there is a body. Read that pipe until EOF, then check the terminal event to distinguish success from a truncated transfer. Hosts can have multiple requests in flight. Connect to local byte-mode pipes in the direction indicated by the event. The server uses current-user-only pipes and keeps bearer tokens in the backend. A transport completion preserves HTTP error status codes for the caller. Before opening the upload pipe or sending HTTP, the backend can return `signInRequired` or `missingCredential`. The latter includes the profile name in `environment` and the missing source and name in `credentialReference`. Visual Studio only starts sign-in for explicit actions. Completion requests skip suggestions that require an unavailable connection.
+For `http.send`, connect to the pipe announced in the `upload` event, stream the body, and close the pipe to mark EOF. The `headers` event carries the HTTP `status`, response headers, and the download pipe name when there is a body. Read that pipe until EOF, then check the terminal event to distinguish success from a truncated transfer. Hosts can have multiple requests in flight. Connect to local byte-mode pipes in the direction indicated by the event. The server uses current-user-only pipes and keeps bearer tokens in the backend. A transport completion preserves HTTP error status codes for the caller. Before opening the upload pipe or sending HTTP, the backend can return `signInRequired` or `missingCredential`. The latter includes the profile name in `environment` and the missing source and name in `credentialReference`. `sql.page` and `profiles.test` also return `signInRequired` when Dataverse rejects the access token. Visual Studio only starts sign-in for explicit actions. Completion requests skip suggestions that require an unavailable connection.
 
 Send a Dataverse batch as a `POST` to `/api/data/v9.2/$batch` with a multipart body and matching `Content-Type` header. `DataverseBatchContent` writes operations and change sets incrementally from .NET. The backend streams the multipart response unchanged, including the status of each operation. Clients should inspect the individual responses. The backend does not automatically replay writes or batches.
 

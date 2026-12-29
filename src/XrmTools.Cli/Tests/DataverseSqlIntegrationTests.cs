@@ -372,21 +372,22 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal([2], rows.RootElement[1].GetProperty("new_interests").EnumerateArray().Select(value => value.GetInt32()));
         });
 
+    // Exit 2: rejected while parsing, before any environment access. Exit 6: rejected while binding against metadata.
     [Theory]
-    [InlineData("SELECT c.*, c.fullname FROM contact AS c", "appears more than once")]
-    [InlineData("SELECT x.* FROM contact AS c", "Unknown table qualifier")]
-    [InlineData("SELECT DISTINCT * FROM contact", "single-table query")]
-    [InlineData("SELECT *, COUNT(*) AS n FROM contact", "single-table query")]
-    [InlineData("SELECT * FROM contact GROUP BY fullname", "single-table query")]
-    [InlineData("SELECT * FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "Qualify wildcards")]
-    [InlineData("SELECT x.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "Unknown table qualifier")]
-    [InlineData("SELECT DISTINCT c.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "without DISTINCT")]
-    [InlineData("SELECT c.*, COUNT(*) AS n FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "without DISTINCT")]
-    public Task WildcardRejectsUnsupportedForms(string sql, string diagnostic) =>
+    [InlineData("SELECT c.*, c.fullname FROM contact AS c", "appears more than once", 6)]
+    [InlineData("SELECT x.* FROM contact AS c", "Unknown table qualifier", 2)]
+    [InlineData("SELECT DISTINCT * FROM contact", "single-table query", 2)]
+    [InlineData("SELECT *, COUNT(*) AS n FROM contact", "single-table query", 2)]
+    [InlineData("SELECT * FROM contact GROUP BY fullname", "single-table query", 2)]
+    [InlineData("SELECT * FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "Qualify wildcards", 2)]
+    [InlineData("SELECT x.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "Unknown table qualifier", 2)]
+    [InlineData("SELECT DISTINCT c.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "without DISTINCT", 2)]
+    [InlineData("SELECT c.*, COUNT(*) AS n FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", "without DISTINCT", 2)]
+    public Task WildcardRejectsUnsupportedForms(string sql, string diagnostic, int expectedCode) =>
         WithCliAsync(sql, _ => Json(WildcardMetadata), async run =>
         {
             var result = await run("validate", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(expectedCode, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
 
@@ -395,7 +396,7 @@ public sealed class DataverseSqlIntegrationTests
         WithCliAsync("SELECT * FROM contact", _ => Json("""{"EntitySetName":"contacts","Attributes":[]}"""), async run =>
         {
             var result = await run("validate", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             Assert.Contains("requires column metadata", result.Error);
         });
 
@@ -469,7 +470,7 @@ public sealed class DataverseSqlIntegrationTests
 
     [Theory]
     [InlineData("SELECT a.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", 0)]
-    [InlineData("SELECT c.*, c.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", 2)]
+    [InlineData("SELECT c.*, c.* FROM contact AS c JOIN account AS a ON c.parentcustomerid = a.accountid", 6)]
     public Task JoinedWildcardsAllowJoinedOnlyAndRejectDuplicateOutputs(string sql, int expectedCode) =>
         WithCliAsync(sql, request =>
             Json(request.RequestUri!.AbsolutePath.Contains("LogicalName='account'", StringComparison.Ordinal)
@@ -487,7 +488,7 @@ public sealed class DataverseSqlIntegrationTests
                 ? """{"EntitySetName":"accounts","Attributes":[]}""" : JoinedWildcardContact), async run =>
         {
             var result = await run("validate", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             using var error = JsonDocument.Parse(result.Error);
             Assert.Contains("column metadata for 'account'", error.RootElement.GetProperty("error").GetProperty("message").GetString());
         });
@@ -630,17 +631,17 @@ public sealed class DataverseSqlIntegrationTests
     }
 
     [Theory]
-    [InlineData("parentcustomerid = 'bad-guid'", "quoted GUID")]
-    [InlineData("ownerid IN ('00000000-0000-0000-0000-000000000001', 'bad-guid')", "quoted GUID")]
-    [InlineData("createdby = @id", "valid GUID")]
-    [InlineData("createdby > @id", "supports GUID equality")]
-    [InlineData("createdby IN ()", "Expected")]
-    [InlineData("ownerid BETWEEN '00000000-0000-0000-0000-000000000001' AND '00000000-0000-0000-0000-000000000002'", "supports GUID equality")]
-    public Task LookupFilterRejectsInvalidOperands(string predicate, string diagnostic) =>
+    [InlineData("parentcustomerid = 'bad-guid'", "quoted GUID", 6)]
+    [InlineData("ownerid IN ('00000000-0000-0000-0000-000000000001', 'bad-guid')", "quoted GUID", 6)]
+    [InlineData("createdby = @id", "valid GUID", 6)]
+    [InlineData("createdby > @id", "supports GUID equality", 6)]
+    [InlineData("createdby IN ()", "Expected", 2)]
+    [InlineData("ownerid BETWEEN '00000000-0000-0000-0000-000000000001' AND '00000000-0000-0000-0000-000000000002'", "supports GUID equality", 6)]
+    public Task LookupFilterRejectsInvalidOperands(string predicate, string diagnostic, int expectedCode) =>
         WithCliAsync("SELECT contactid FROM contact WHERE " + predicate, _ => Json(LookupMetadata), async run =>
         {
             var result = await run("translate", ["--to", "fetchxml", .. (predicate.Contains("@id") ? new[] { "--param", "id=invalid" } : Array.Empty<string>())]);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(expectedCode, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
 
@@ -814,7 +815,7 @@ public sealed class DataverseSqlIntegrationTests
         WithCliAsync(sql, _ => Json(LookupMetadata), async run =>
         {
             var result = await run("validate", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
         });
 
     [Theory]
@@ -906,7 +907,7 @@ public sealed class DataverseSqlIntegrationTests
         WithCliAsync(sql, request => Json(MultiChoiceMetadata), async run =>
         {
             var result = await run("validate", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             Assert.Contains("multi", result.Error, StringComparison.OrdinalIgnoreCase);
         });
 
@@ -1015,7 +1016,7 @@ public sealed class DataverseSqlIntegrationTests
             {
                 var result = parameter is null ? await run("validate", [])
                     : await run("translate", ["--to", "fetchxml", "--param", parameter]);
-                Assert.Equal(2, result.Code);
+                Assert.Equal(6, result.Code);
                 Assert.Contains(diagnostic, result.Error);
             });
 
@@ -1183,7 +1184,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("validate", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
 
@@ -1269,7 +1270,7 @@ public sealed class DataverseSqlIntegrationTests
             {
                 var result = parameter is null ? await run("validate", [])
                     : await run("translate", ["--to", "fetchxml", "--param", parameter]);
-                Assert.Equal(2, result.Code);
+                Assert.Equal(6, result.Code);
                 Assert.Contains(diagnostic, result.Error);
             });
 
@@ -1364,7 +1365,7 @@ public sealed class DataverseSqlIntegrationTests
             async run =>
             {
                 var result = await run("validate", []);
-                Assert.Equal(valid ? 0 : 2, result.Code);
+                Assert.Equal(valid ? 0 : 6, result.Code);
                 if (!valid)
                 {
                     Assert.Contains("requires", result.Error);
@@ -1474,11 +1475,11 @@ public sealed class DataverseSqlIntegrationTests
     }
 
     [Theory]
-    [InlineData("IS_TODAY(fullname)", null, "require a DateTime column")]
-    [InlineData("IN_LAST_DAYS(createdon, 1.5)", null, "signed 64-bit integer")]
-    [InlineData("IN_LAST_DAYS(createdon, 9223372036854775808)", null, "signed 64-bit integer")]
-    [InlineData("IN_NEXT_DAYS(createdon, @days)", "days=abc", "signed 64-bit integer")]
-    public Task RelativeDatesRejectInvalidTypesAndCounts(string predicate, string? parameter, string diagnostic) =>
+    [InlineData("IS_TODAY(fullname)", null, "require a DateTime column", 6)]
+    [InlineData("IN_LAST_DAYS(createdon, 1.5)", null, "signed 64-bit integer", 2)]
+    [InlineData("IN_LAST_DAYS(createdon, 9223372036854775808)", null, "signed 64-bit integer", 2)]
+    [InlineData("IN_NEXT_DAYS(createdon, @days)", "days=abc", "signed 64-bit integer", 6)]
+    public Task RelativeDatesRejectInvalidTypesAndCounts(string predicate, string? parameter, string diagnostic, int expectedCode) =>
         WithCliAsync("SELECT fullname FROM contact WHERE " + predicate,
             request => request.RequestUri!.AbsolutePath.Contains("EntityDefinitions", StringComparison.Ordinal)
                 ? Json(ContactComparisonMetadata) : throw new InvalidOperationException("Unexpected request."),
@@ -1487,7 +1488,7 @@ public sealed class DataverseSqlIntegrationTests
                 var result = parameter is null
                     ? await run("validate", [])
                     : await run("translate", ["--to", "fetchxml", "--param", parameter]);
-                Assert.Equal(2, result.Code);
+                Assert.Equal(expectedCode, result.Code);
                 Assert.Contains(diagnostic, result.Error);
             });
 
@@ -1600,7 +1601,7 @@ public sealed class DataverseSqlIntegrationTests
             async run =>
             {
                 var validation = await run("validate", []);
-                Assert.Equal(2, validation.Code);
+                Assert.Equal(6, validation.Code);
                 Assert.Contains(diagnostic, validation.Error);
             });
 
@@ -1686,7 +1687,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var validation = await run("validate", []);
-            Assert.Equal(2, validation.Code);
+            Assert.Equal(6, validation.Code);
             Assert.Contains(diagnostic, validation.Error);
         });
 
@@ -1772,7 +1773,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var validation = await run("validate", argument is null ? [] : ["--param", argument]);
-            Assert.Equal(2, validation.Code);
+            Assert.Equal(6, validation.Code);
             Assert.Contains(diagnostic, validation.Error);
         });
 
@@ -2035,7 +2036,7 @@ public sealed class DataverseSqlIntegrationTests
                 ? Json(MetadataJson) : throw new InvalidOperationException("The query must fail before reading rows."), async run =>
             {
                 var result = await run("validate", []);
-                Assert.Equal(2, result.Code);
+                Assert.Equal(6, result.Code);
                 Assert.Contains("LIKE requires a text column", result.Error);
             });
 
@@ -2130,7 +2131,7 @@ public sealed class DataverseSqlIntegrationTests
         {
             Assert.Equal(0, (await run("validate", [])).Code);
             var invalid = await run("run", ["--param", "state=invalid", "--param", "name=" + name]);
-            Assert.Equal(2, invalid.Code);
+            Assert.Equal(6, invalid.Code);
             Assert.Contains("valid State value", invalid.Error);
             Assert.Null(sent);
 
@@ -2572,7 +2573,8 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(2, result.Code);
+            // Rejections that needed no metadata are syntax errors; the rest are validation failures.
+            Assert.Equal(expectedRequests == 0 ? 2 : 6, result.Code);
             Assert.Contains(diagnostic, result.Error);
             Assert.Empty(result.Output);
             Assert.Equal(expectedRequests, metadataRequests);
@@ -2768,7 +2770,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
 
@@ -2808,7 +2810,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             Assert.Contains("does not support Memo", result.Error);
         });
 
@@ -2823,7 +2825,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(6, result.Code);
             Assert.Contains(diagnostic, result.Error);
         });
 
@@ -3054,7 +3056,7 @@ public sealed class DataverseSqlIntegrationTests
             Assert.Equal(1, contactLoads);
             if (!valid)
             {
-                Assert.Equal(2, result.Code);
+                Assert.Equal(6, result.Code);
                 Assert.Contains("JOIN ON must match a Dataverse lookup relationship", result.Error);
                 Assert.Equal(0, pages);
                 return;
@@ -3195,16 +3197,16 @@ public sealed class DataverseSqlIntegrationTests
     }
 
     [Theory]
-    [InlineData("SELECT name, COUNT(*) AS total FROM account", "GROUP BY")]
-    [InlineData("SELECT COUNT(*) AS total FROM account GROUP BY name", "Include every")]
-    [InlineData("SELECT COUNT(*) AS total FROM account ORDER BY name", "ORDER BY")]
-    [InlineData("SELECT SUM(name) AS total FROM account", "SUM requires a numeric column")]
-    [InlineData("SELECT MAX(name) AS latest FROM account", "MAX requires a numeric or date and time column")]
-    [InlineData("SELECT TOP 5 AVG(revenue) AS average FROM account", "one table and no TOP")]
-    [InlineData("SELECT COUNT(*) AS total FROM account HAVING missing > 0", "aggregate in SELECT")]
-    [InlineData("SELECT COUNT(*) AS total FROM account HAVING total > '0'", "numeric literal or parameter")]
-    [InlineData("SELECT COUNT(*) AS total FROM account HAVING total > 0 AND missing < 10", "aggregate in SELECT")]
-    public Task RejectsAggregateShapesThatCannotBeDelegated(string sql, string diagnostic) =>
+    [InlineData("SELECT name, COUNT(*) AS total FROM account", "GROUP BY", 6)]
+    [InlineData("SELECT COUNT(*) AS total FROM account GROUP BY name", "Include every", 6)]
+    [InlineData("SELECT COUNT(*) AS total FROM account ORDER BY name", "ORDER BY", 6)]
+    [InlineData("SELECT SUM(name) AS total FROM account", "SUM requires a numeric column", 6)]
+    [InlineData("SELECT MAX(name) AS latest FROM account", "MAX requires a numeric or date and time column", 6)]
+    [InlineData("SELECT TOP 5 AVG(revenue) AS average FROM account", "one table and no TOP", 6)]
+    [InlineData("SELECT COUNT(*) AS total FROM account HAVING missing > 0", "aggregate in SELECT", 2)]
+    [InlineData("SELECT COUNT(*) AS total FROM account HAVING total > '0'", "numeric literal or parameter", 2)]
+    [InlineData("SELECT COUNT(*) AS total FROM account HAVING total > 0 AND missing < 10", "aggregate in SELECT", 2)]
+    public Task RejectsAggregateShapesThatCannotBeDelegated(string sql, string diagnostic, int expectedCode) =>
         WithCliAsync(sql, request =>
         {
             Assert.Contains("EntityDefinitions", request.RequestUri!.AbsolutePath);
@@ -3212,7 +3214,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", []);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(expectedCode, result.Code);
             Assert.Contains(diagnostic, result.Error);
             Assert.Empty(result.Output);
         });
@@ -3287,7 +3289,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var result = await run("run", second is null ? ["--param", first] : ["--param", first, "--param", second]);
-            Assert.Equal(2, result.Code);
+            Assert.Equal(metadataReads == 0 ? 2 : 6, result.Code);
             Assert.Contains(message, result.Error);
             Assert.Empty(result.Output);
             Assert.Equal(metadataReads, reads);
@@ -3333,7 +3335,7 @@ public sealed class DataverseSqlIntegrationTests
             var result = await run("run", ["--param", "name=Jane Doe"]);
             if (!related)
             {
-                Assert.Equal(2, result.Code);
+                Assert.Equal(6, result.Code);
                 Assert.Contains("lookup relationship", result.Error);
                 Assert.Equal(0, dataRequests);
                 return;
@@ -3438,7 +3440,7 @@ public sealed class DataverseSqlIntegrationTests
         }, async run =>
         {
             var validation = await run("validate", []);
-            Assert.Equal(2, validation.Code);
+            Assert.Equal(6, validation.Code);
             Assert.Contains("direct Dataverse lookup", validation.Error);
         });
 

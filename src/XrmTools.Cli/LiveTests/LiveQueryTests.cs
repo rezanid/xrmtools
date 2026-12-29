@@ -149,12 +149,12 @@ public sealed class LiveQueryTests(LiveSandbox sandbox)
 
     public static TheoryData<string, string[], int, string, int?> Failures => new()
     {
-        { "unknown SQL column", ["sql", "validate", "--env", Env, "--query", "SELECT nosuchcolumn FROM solution"], 2, "query.invalid_sql", null },
+        { "unknown SQL column", ["sql", "validate", "--env", Env, "--query", "SELECT nosuchcolumn FROM solution"], 6, "query.validation_failed", null },
         { "unknown SQL table", ["sql", "run", "--env", Env, "--query", "SELECT name FROM nosuchtable"], 5, "dataverse.not_found", 404 },
         { "unknown FetchXML table", ["fetchxml", "run", "--env", Env, "--query",
             """<fetch><entity name="nosuchtable"><attribute name="name" /></entity></fetch>"""], 5, "dataverse.not_found", 404 },
         { "unknown FetchXML column", ["fetchxml", "run", "--env", Env, "--query",
-            """<fetch><entity name="solution"><attribute name="nosuchcolumn" /></entity></fetch>"""], 7, "dataverse.failed", 400 },
+            """<fetch><entity name="solution"><attribute name="nosuchcolumn" /></entity></fetch>"""], 6, "query.validation_failed", 400 },
         { "row assertion", ["fetchxml", "run", "--env", Env, "--expect-rows", "2", "--query",
             $"""<fetch><entity name="solution"><attribute name="uniquename" /><filter><condition attribute="uniquename" operator="eq" value="{LiveSettings.SolutionUniqueName}" /></filter></entity></fetch>"""],
             9, "query.assertion_failed", null },
@@ -175,6 +175,12 @@ public sealed class LiveQueryTests(LiveSandbox sandbox)
         {
             Assert.Equal(status, error.GetProperty("httpStatus").GetInt32());
             Assert.True(Guid.TryParse(error.GetProperty("correlationId").GetString(), out _));
+            Assert.Equal("dataverse", error.GetProperty("provider").GetString());
+            // Only a normalized Dataverse code may leave the process, never remote text.
+            if (error.TryGetProperty("providerCode", out var providerCode))
+                Assert.Matches("^0x[0-9a-f]{8}$", providerCode.GetString());
+            if (code == "query.validation_failed")
+                Assert.Equal("0x80041103", error.GetProperty("providerCode").GetString());
         }
         else
             Assert.False(error.TryGetProperty("httpStatus", out _));

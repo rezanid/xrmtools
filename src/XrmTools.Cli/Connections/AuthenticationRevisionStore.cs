@@ -87,7 +87,8 @@ public sealed class AuthenticationRevision : IDisposable
             }
         }
         if (file.Length != Size)
-            throw new ConnectionException("The authentication revision file is invalid.");
+            throw new AuthenticationFailureException(AuthenticationFailureKind.StorageUnavailable,
+                "The authentication revision file is invalid.");
 
         var createdMapping = MemoryMappedFile.CreateFromFile(file, null, Size, MemoryMappedFileAccess.ReadWrite,
             HandleInheritability.None, leaveOpen: false);
@@ -149,7 +150,7 @@ public sealed class AuthenticationRevision : IDisposable
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
             RecoverLocked();
             if (expectedRevision is not null && ReadValue() != expectedRevision)
-                throw new ConnectionException("The environment authentication changed. Retry the request.");
+                throw new AuthenticationChangedException("The environment authentication changed. Retry the request.");
             Advance();
             return new Mutation(this, writer);
         }

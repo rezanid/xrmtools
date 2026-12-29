@@ -10,14 +10,45 @@ namespace XrmTools.Cli.Tests;
 public sealed class FetchXmlRunCommandTests
 {
     [Fact]
-    public async Task WellFormedButInvalidQueryReturnsValidationErrorBeforeConnecting()
+    public async Task StructurallyInvalidQueryReturnsSyntaxErrorBeforeConnecting()
     {
         using var demo = new RunFixture();
         await demo.WriteInputAsync("<fetch/>");
         var result = await demo.RunAsync();
-        Assert.Equal(6, result.Code);
+        Assert.Equal(2, result.Code);
         Assert.Empty(result.Stdout);
         Assert.Contains("query.invalid_fetchxml", result.Stderr);
+    }
+
+    [Theory]
+    [InlineData("0x80041103", 6, "query.validation_failed")]
+    [InlineData("0x80041101", 7, "dataverse.failed")]
+    public async Task DataverseQueryValidationIsReportedWithoutRemoteText(string code, int exit, string errorCode)
+    {
+        using var demo = new RunFixture();
+        await demo.WriteInputAsync("""<fetch><entity name="account"><attribute name="nope"/></entity></fetch>""");
+        var dataRequests = 0;
+        demo.Respond = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.Contains("EntityDefinitions"))
+                return Task.FromResult(Json("""{"EntitySetName":"accounts"}"""));
+            dataRequests++;
+            var response = new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(
+                $$$"""{"error":{"code":"{{{code}}}","message":"'account' entity doesn't contain attribute 'nope' sentinel"}}""",
+                System.Text.Encoding.UTF8, "application/json") };
+            response.Headers.Add("x-ms-service-request-id", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+            return Task.FromResult(response);
+        };
+        var result = await demo.RunAsync();
+        Assert.Equal(exit, result.Code);
+        Assert.Equal(1, dataRequests);
+        Assert.DoesNotContain("sentinel", result.Stderr);
+        using var json = JsonDocument.Parse(result.Stderr);
+        var error = json.RootElement.GetProperty("error");
+        Assert.Equal(errorCode, error.GetProperty("code").GetString());
+        Assert.Equal(code, error.GetProperty("providerCode").GetString());
+        Assert.Equal(400, error.GetProperty("httpStatus").GetInt32());
+        Assert.Equal("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", error.GetProperty("correlationId").GetString());
     }
 
     [Fact]
@@ -182,8 +213,10 @@ public sealed class FetchXmlRunCommandTests
         Assert.Contains("\"httpStatus\":400", failed.Stderr);
     }
 
-    [Fact]
-    public async Task CiProfileUsesApplicationCredentialsWithoutUserSignIn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CiProfileUsesApplicationCredentialsWithoutUserSignIn(bool rejectToken)
     {
         using var demo = new RunFixture();
         await demo.WriteInputAsync("""<fetch><entity name="account"/></fetch>""");
@@ -197,6 +230,7 @@ public sealed class FetchXmlRunCommandTests
             await demo.AddProfileAsync(new("ci", new Uri("https://ci.crm.dynamics.com"),
                 new(AppCredentialKind.ClientSecret, Guid.NewGuid(), tenant, prefix)));
             var grants = 0;
+            var pages = 0;
             demo.Respond = async request =>
             {
                 var target = request.RequestUri!;
@@ -219,14 +253,33 @@ public sealed class FetchXmlRunCommandTests
 
                 Assert.Equal("ci.crm.dynamics.com", target.Host);
                 Assert.Equal("Bearer sample-app-access-token", request.Headers.Authorization?.ToString());
-                return target.AbsolutePath.Contains("EntityDefinitions")
-                    ? Json("""{"EntitySetName":"accounts"}""") : Json("""{"value":[]}""");
+                if (target.AbsolutePath.Contains("EntityDefinitions"))
+                    return Json("""{"EntitySetName":"accounts"}""");
+                pages++;
+                return rejectToken
+                    ? new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent(fakeSecret) }
+                    : Json("""{"value":[]}""");
             };
 
             var result = await demo.RunAsync("--env", "ci", "--expect-rows", "0");
-            Assert.Equal(0, result.Code);
-            Assert.Equal("[]", result.Stdout.Trim());
-            Assert.Empty(result.Stderr);
+            if (rejectToken)
+            {
+                Assert.Equal(3, result.Code);
+                Assert.Empty(result.Stdout);
+                using var json = JsonDocument.Parse(result.Stderr);
+                var error = json.RootElement.GetProperty("error");
+                Assert.Equal("auth.rejected_app", error.GetProperty("code").GetString());
+                Assert.Equal(401, error.GetProperty("httpStatus").GetInt32());
+                Assert.DoesNotContain("env login", result.Stderr);
+                Assert.DoesNotContain(fakeSecret, result.Stderr);
+            }
+            else
+            {
+                Assert.Equal(0, result.Code);
+                Assert.Equal("[]", result.Stdout.Trim());
+                Assert.Empty(result.Stderr);
+            }
+            Assert.Equal(1, pages);
             Assert.Equal(1, grants);
             Assert.Equal(0, demo.Authentication.SilentCalls);
             Assert.Equal(0, demo.Authentication.InteractiveCalls);

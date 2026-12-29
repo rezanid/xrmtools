@@ -241,7 +241,7 @@ public sealed class CommandTests
         Assert.Equal(10, duplicate.Code);
         Assert.Contains("already exists", duplicate.Error);
         Assert.Equal(5, missing.Code);
-        Assert.Contains("does not exist", missing.Error);
+        Assert.Contains("Environment 'other' does not exist", missing.Error);
     }
 
     [Theory]
@@ -293,12 +293,64 @@ public sealed class CommandTests
         using var temp = new TemporaryDirectory();
         var store = new FileEnvironmentProfileStore(temp.Path);
         await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
-        var auth = new FakeAuthentication { Failure = new ConnectionException("Entra sign-in failed.") };
+        var auth = new FakeAuthentication { Failure = new AuthenticationFailureException(AuthenticationFailureKind.Unknown, "Entra sign-in failed.") };
         var result = await RunAsync(Fakes.CreateApplication(store, () => auth, UnexpectedDataverse),
             "env login --env dev");
         Assert.Equal(3, result.Code);
         Assert.Empty(result.Output);
-        Assert.Contains("Authentication failed", result.Error);
+        Assert.Contains("Entra sign-in failed.", result.Error);
+    }
+
+    [Fact]
+    public async Task TransientLoginFailureAfterSavingIsNotSafeToRepeat()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        var auth = new FakeAuthentication { Failure = new AuthenticationFailureException(
+            AuthenticationFailureKind.ProviderUnavailable, MsalFailures.ProviderUnavailableMessage) };
+        var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
+        var add = await RunAsync(app, "env add dev --url https://contoso.crm.dynamics.com -f json");
+        Assert.Equal(7, add.Code);
+        Assert.Empty(add.Output);
+        using var json = JsonDocument.Parse(add.Error);
+        var error = json.RootElement.GetProperty("error");
+        Assert.Contains("was saved", error.GetProperty("message").GetString());
+        Assert.False(error.GetProperty("retryable").GetBoolean());
+        Assert.NotNull(await store.FindAsync("dev", TestContext.Current.CancellationToken));
+        Assert.Equal(1, auth.InteractiveCalls);
+        Assert.Equal(0, auth.SilentCalls);
+    }
+
+    [Fact]
+    public async Task WhoAmITimeoutIsNotAChallengeOrUserCancellation()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication();
+        using var http = new HttpClient(new StubHttpHandler((_, _) => throw new TaskCanceledException("private")));
+        var result = await RunAsync(Fakes.CreateApplication(store, () => auth, () => new DataverseClient(http, auth)),
+            "env whoami --env dev --format json");
+        Assert.Equal(8, result.Code);
+        Assert.Contains("network.timeout", result.Error);
+        Assert.DoesNotContain("private", result.Error);
+        Assert.Equal(1, auth.SilentCalls);
+        Assert.Equal(0, auth.InteractiveCalls);
+    }
+
+    [Fact]
+    public async Task LoginReportsLocalFailuresWithoutBlamingTheProvider()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new FileEnvironmentProfileStore(temp.Path);
+        await store.AddAsync(Fakes.Profile, TestContext.Current.CancellationToken);
+        var auth = new FakeAuthentication { Failure = new UnauthorizedAccessException("C:\\private\\cache") };
+        var result = await RunAsync(Fakes.CreateApplication(store, () => auth, UnexpectedDataverse),
+            "env login --env dev --format json");
+        Assert.Equal(4, result.Code);
+        using var json = JsonDocument.Parse(result.Error);
+        Assert.Equal("file.access_denied", json.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.DoesNotContain("private", result.Error);
     }
 
     [Fact]
@@ -358,7 +410,7 @@ public sealed class CommandTests
         var token = TestContext.Current.CancellationToken;
         await store.AddAsync(Fakes.Profile, token);
         await store.SetCurrentAsync(Fakes.Profile, token);
-        var auth = new FakeAuthentication { Failure = fail ? new ConnectionException("Sign-in failed.") : null };
+        var auth = new FakeAuthentication { Failure = fail ? new AuthenticationFailureException(AuthenticationFailureKind.Unknown, "Sign-in failed.") : null };
         var app = Fakes.CreateApplication(store, () => auth, UnexpectedDataverse);
         var result = await RunAsync(app, "env add test --url https://test.crm.dynamics.com");
 

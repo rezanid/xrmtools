@@ -1164,6 +1164,30 @@ public sealed class BackendTests
     }
 
     [Fact]
+    public async Task PostDispatchUnauthorizedKeepsTheLegacySignInRequiredWireCode()
+    {
+        var dataRequests = 0;
+        await using var backend = await BackendHarness.CreateAsync(Fakes.Profile, (_, _) =>
+        {
+            dataRequests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        }, TestContext.Current.CancellationToken,
+            () => throw new DataverseResponseException(new HttpResponseMessage(HttpStatusCode.Unauthorized), "Rejected."),
+            TimeSpan.FromSeconds(45));
+
+        var tested = await backend.CallAsync(new() { Operation = "profiles.test", Profile = Fakes.Profile });
+        Assert.Equal(("error", "signInRequired"), (tested.Kind, tested.Code));
+        var page = await backend.CallAsync(new()
+        {
+            Operation = "sql.page", Environment = Fakes.Profile.Name, OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri,
+            EntitySet = "accounts", FetchXml = """<fetch><entity name="account"><attribute name="name"/></entity></fetch>""",
+            Columns = ["name"]
+        });
+        Assert.Equal(("error", "signInRequired"), (page.Kind, page.Code));
+        Assert.Equal(1, dataRequests);
+    }
+
+    [Fact]
     public async Task StreamsBinaryUploadAndDownloadAndReusesWarmToken()
     {
         var payload = new byte[3 * 1024 * 1024];

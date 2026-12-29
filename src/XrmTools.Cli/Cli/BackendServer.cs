@@ -155,6 +155,9 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
             var (code, message) = exception switch
             {
                 SignInRequiredException => ("signInRequired", "Sign in to this environment and retry."),
+                // These v1 operations historically surfaced a post-dispatch 401 as a sign-in challenge.
+                DataverseResponseException { Status: System.Net.HttpStatusCode.Unauthorized }
+                    when request.Operation is "profiles.test" or "sql.page" => ("signInRequired", "Sign in to this environment and retry."),
                 WamSignInException => ("wamUnavailable", exception.Message),
                 MissingAppCredentialException => ("missingCredential", exception.Message),
                 ConnectionConfigurationException => ("configuration", exception.Message),

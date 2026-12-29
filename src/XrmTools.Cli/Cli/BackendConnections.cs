@@ -37,7 +37,7 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
             {
                 if (!await isCurrentProfile(profile, cancellationToken) ||
                     (revision is not null && revision.Value != expected))
-                    throw new ConnectionConfigurationException("The selected Dataverse profile changed. Retry the request.");
+                    throw new ProfileConflictException("The selected Dataverse profile changed. Retry the request.");
                 session.VerifiedRevision = expected;
             }
             if (session.TokenRevision != expected)
@@ -52,7 +52,8 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
             if (revision is not null && revision.Value != expected)
                 throw AuthenticationChanged();
             if (revision is not null && string.IsNullOrEmpty(token.Principal))
-                throw new ConnectionException("The authenticated identity could not be determined.");
+                throw new AuthenticationFailureException(AuthenticationFailureKind.IdentityUnavailable,
+                    "The authenticated identity could not be determined.");
             if (revision is not null && previous is not null &&
                 !string.Equals(previous.Principal, token.Principal, StringComparison.Ordinal))
             {
@@ -147,7 +148,7 @@ internal sealed class BackendConnections(HttpClient http, Func<EnvironmentProfil
             throw new ConnectionConfigurationException("This profile uses app-only authentication.");
     }
 
-    private static ConnectionException AuthenticationChanged() =>
+    private static AuthenticationChangedException AuthenticationChanged() =>
         new("The environment authentication changed. Retry after sign-in or profile changes complete.");
 
     private sealed class Session

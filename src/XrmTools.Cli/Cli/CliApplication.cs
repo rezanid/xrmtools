@@ -12,6 +12,7 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
     {
         CliGroup? group = null;
         CliCommand? command = null;
+        CommandContext? context = null;
         string? format = null;
         string? path = null;
         try
@@ -49,7 +50,7 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
                 default:
                     if (command is null)
                         throw new CliUsageException("Select a resource and action.");
-                    var context = CliParser.Parse(command, args.AsSpan(consumed), output, error, cancellationToken);
+                    context = CliParser.Parse(command, args.AsSpan(consumed), output, error, cancellationToken);
                     if (command.Outputs is null)
                         await command.Execute(context);
                     else
@@ -72,7 +73,8 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
             var machine = format is not null ? format is "json" or "ndjson" :
                 CliParser.WantsMachineErrors(args, redirected, command);
             return await CliErrors.WriteAsync(error, exception, GetPath(group, command), machine,
-                cancellationToken.IsCancellationRequested, path is not null);
+                cancellationToken.IsCancellationRequested, path is not null, context?.Invocation,
+                allowReferenceNames: !redirected && ReferenceEquals(error, Console.Error) && !Console.IsErrorRedirected);
         }
     }
 

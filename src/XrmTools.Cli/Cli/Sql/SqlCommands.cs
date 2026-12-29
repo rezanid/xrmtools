@@ -3,6 +3,7 @@ namespace XrmTools.Cli.Sql;
 using XrmTools.Connections;
 using XrmTools.FetchXml;
 using XrmTools.Runtime.Metadata;
+using XrmTools.Runtime.Sql;
 using XrmTools.Sql;
 
 internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<BackendConnections> connections)
@@ -33,30 +34,42 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
     {
         var token = context.CancellationToken;
         var source = await context.ReadQueryAsync();
-        EnvironmentProfile? profile = null;
+        SqlSelect query;
+        Dictionary<string, string>? parameters;
         try
         {
-            var query = SqlQueryService.ParseAndValidate(source);
+            query = SqlQueryService.ParseAndValidate(source);
             if (action == "translate" && query.Having is { } having)
                 throw new DataverseSqlException("HAVING runs after the FetchXML request. Use sql explain to see the full plan.", having.Alias.Offset);
-            var parameters = ReadParameters(context.GetRepeatedValues("--param"));
-            var explicitProfile = context.Options.GetValueOrDefault("--env");
-            if (action == "validate" && parameters is null && explicitProfile is null &&
-                await profiles.Value.GetCurrentNameAsync(token) is null)
-            {
-                await context.WriteStatusAsync("SQL syntax is valid. Dataverse metadata is unavailable without an environment.");
-                return;
-            }
-            profile = await EnvironmentCommands.FindProfileAsync(profiles.Value, context, explicitProfile);
-            var selected = profile;
-            var metadataSession = connections.Value.OpenMetadataSession(selected, token);
+            parameters = ReadParameters(context.GetRepeatedValues("--param"));
+            // Parameter values are arguments: reject missing or unrepresentable values before contacting Dataverse.
+            if (action != "validate" || parameters is not null)
+                parameters = SqlPlanningService.CheckParameters(query, parameters);
+        }
+        catch (DataverseSqlException error)
+        {
+            throw InvalidQuery(source, error, 2, "query.invalid_sql");
+        }
+
+        var explicitProfile = context.Options.GetValueOrDefault("--env");
+        if (action == "validate" && parameters is null && explicitProfile is null &&
+            await profiles.Value.GetCurrentNameAsync(token) is null)
+        {
+            await context.WriteStatusAsync("SQL syntax is valid. Dataverse metadata is unavailable without an environment.");
+            return;
+        }
+        var profile = await EnvironmentCommands.FindProfileAsync(profiles.Value, context, explicitProfile);
+        try
+        {
+            var metadataSession = connections.Value.OpenMetadataSession(profile, token);
             if (action == "validate" && parameters is null)
             {
                 await SqlQueryService.ValidateValidatedAsync(query, metadataSession, token);
                 await context.WriteStatusAsync("Dataverse SQL is valid.", profile.Name);
                 return;
             }
-            var prepared = await SqlQueryService.PrepareValidatedAsync(source, query, metadataSession, token, parameters);
+            var prepared = SqlQueryService.ToPrepared(
+                await SqlPlanningService.PrepareWithCheckedParametersAsync(source, query, metadataSession, token, parameters));
             switch (action)
             {
                 case "validate":
@@ -82,15 +95,15 @@ internal sealed class SqlCommands(Lazy<IEnvironmentProfileStore> profiles, Lazy<
         }
         catch (DataverseSqlException error)
         {
-            var (line, character) = SqlTextPosition.Get(source, error.Offset);
-            var location = new CliSourceLocation(line + 1, character + 1);
-            throw new CliFailure(2, "query.invalid_sql", error.Message, location: location);
+            // The statement parsed, but the environment's metadata or the Dataverse SQL dialect rejects it.
+            throw InvalidQuery(source, error, 6, "query.validation_failed");
         }
-        catch (SignInRequiredException)
-        {
-            throw profile?.AppAuthentication is null ? new SignInRequiredException() :
-                new AuthenticationFailureException("Dataverse rejected the application token.");
-        }
+    }
+
+    private static CliFailure InvalidQuery(string source, DataverseSqlException error, int exitCode, string code)
+    {
+        var (line, character) = SqlTextPosition.Get(source, error.Offset);
+        return new CliFailure(exitCode, code, error.Message, location: new CliSourceLocation(line + 1, character + 1));
     }
 
     private static Dictionary<string, string>? ReadParameters(IReadOnlyList<string> arguments)

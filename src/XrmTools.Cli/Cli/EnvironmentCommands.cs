@@ -19,9 +19,9 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
 
     public CliGroup Group => new("env", "Manage Dataverse connections.",
     [
-        new("add", "Save an environment.", [Profile],
+        new("add", "Save an environment. User profiles sign in unless --no-login is specified.", [Profile],
             [Url, Auth, Credentials, new("--no-login", null, "Save without signing in.")], AddAsync, CliOutput.Status),
-        new("test", "Test an unsaved environment and display its Dataverse identity.", [Profile],
+        new("test", "Test an isolated draft and display its Dataverse identity. User profiles sign in interactively.", [Profile],
             [Url, Auth, Credentials], TestAsync, IdentityOutputs),
         new("rename", "Rename a saved environment.", [Profile, new("new-name", "New name for the profile.")], [], RenameAsync, CliOutput.Status),
         new("use", "Select the current environment.", [Profile], [], UseAsync, CliOutput.Status),
@@ -32,7 +32,7 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
                 Choices: ["browser", "device-code", "wam"])], LoginAsync, CliOutput.Status),
         new("logout", "Clear this profile's local sign-in.", [],
             [CliOption.Environment], LogoutAsync, CliOutput.Status),
-        new("whoami", "Show the Dataverse user, business unit, and organization IDs.", [],
+        new("whoami", "Show the Dataverse user, business unit, and organization IDs using silent authentication.", [],
             [CliOption.Environment], WhoAmIAsync, IdentityOutputs)
     ], Category: "Connections");
 
@@ -40,6 +40,8 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
     {
         var profile = CreateDraft(context);
         await profiles.Value.AddAsync(profile, context.CancellationToken);
+        context.Invocation.SetTarget(profile, saved: true);
+        context.Invocation.ProfileAdded = true;
         if (profile.AppAuthentication is null && !context.Options.ContainsKey("--no-login"))
         {
             await SignInAsync(context, profile, InteractiveSignInMethod.Automatic);
@@ -61,6 +63,8 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
     private async Task TestAsync(CommandContext context)
     {
         var profile = CreateDraft(context);
+        context.Invocation.SetTarget(profile, saved: false);
+        context.Invocation.AuthenticationMayChange = profile.AppAuthentication is null;
         var result = await testProfile(profile,
             message => context.Error.WriteLineAsync(message.AsMemory(), context.CancellationToken), context.CancellationToken);
         await WriteIdentityAsync(context, result, profile.Name);
@@ -125,23 +129,19 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
         await context.WriteStatusAsync($"Signed in to {profile.Name}.", profile.Name);
     }
 
-    private async Task SignInAsync(CommandContext context, EnvironmentProfile profile, InteractiveSignInMethod method)
+    // Provider failures keep their classification; cancellation and storage failures are not reported as rejected sign-in.
+    private Task SignInAsync(CommandContext context, EnvironmentProfile profile, InteractiveSignInMethod method)
     {
-        try
-        {
-            await authentication(profile).SignInAsync(profile, method,
-                message => context.Error.WriteLineAsync(message.AsMemory(), context.CancellationToken), context.CancellationToken);
-        }
-        catch (ConnectionException)
-        {
-            throw new AuthenticationFailureException("Entra sign-in failed.");
-        }
+        context.Invocation.AuthenticationMayChange = true;
+        return authentication(profile).SignInAsync(profile, method,
+            message => context.Error.WriteLineAsync(message.AsMemory(), context.CancellationToken), context.CancellationToken);
     }
 
     private async Task LogoutAsync(CommandContext context)
     {
         var profile = await FindProfileAsync(context);
         EnsureUserSignIn(profile);
+        context.Invocation.AuthenticationMayChange = true;
         await authentication(profile).SignOutAsync(profile, context.CancellationToken);
         await context.WriteStatusAsync($"Signed out of {profile.Name}.", profile.Name);
     }
@@ -151,19 +151,7 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
         var profile = await FindProfileAsync(context);
         var appAuthentication = profile.AppAuthentication;
         var connection = appAuthentication is null ? dataverse(profile) : appDataverse(appAuthentication);
-        WhoAmIResult result;
-        try
-        {
-            result = await connection.WhoAmIAsync(profile, context.CancellationToken);
-        }
-        catch (SignInRequiredException)
-        {
-            throw appAuthentication is null ? new CliFailure(3, "auth.sign_in_required", "Sign-in is required.",
-                [$"Run 'xrmtools env login --env \"{profile.Name}\"' and retry."]) :
-                new CliFailure(3, "auth.rejected_app", "Dataverse rejected the application token.",
-                    ["Check the tenant and the application's Dataverse user and security roles."]);
-        }
-
+        var result = await connection.WhoAmIAsync(profile, context.CancellationToken);
         await WriteIdentityAsync(context, result, profile.Name);
     }
 
@@ -198,7 +186,9 @@ internal sealed class EnvironmentCommands(Lazy<IEnvironmentProfileStore> profile
         if (selected is null)
             throw new ConnectionConfigurationException("No current environment. Run 'xrmtools env use <profile>' or specify --env.");
         var name = EnvironmentProfile.ValidateName(selected);
-        return await profiles.FindAsync(name, context.CancellationToken)
-            ?? throw new ProfileNotFoundException($"Environment '{name}' does not exist. Run 'xrmtools env list'.");
+        var profile = await profiles.FindAsync(name, context.CancellationToken)
+            ?? throw new ProfileNotFoundException(name);
+        context.Invocation.SetTarget(profile, saved: true);
+        return profile;
     }
 }

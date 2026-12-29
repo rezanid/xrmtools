@@ -32,7 +32,7 @@ internal sealed class TemporaryDirectory : IDisposable
 
 internal sealed class FakeAuthentication : IEnvironmentAuthentication
 {
-    public ConnectionException? Failure { get; init; }
+    public Exception? Failure { get; init; }
     public InteractiveSignInMethod? LastSignInMethod { get; private set; }
     public int InteractiveCalls { get; private set; }
     public int SilentCalls { get; private set; }

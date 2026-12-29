@@ -69,7 +69,12 @@ public sealed class TenantDiscoveringAuthentication(
                 if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) ||
                     response.Headers.Location is not Uri location ||
                     !Uri.TryCreate(current, location, out var next))
-                    throw DiscoveryFailed($"Dataverse returned HTTP {(int)response.StatusCode} without a usable sign-in redirect.");
+                    throw DiscoveryFailed($"Dataverse returned HTTP {(int)response.StatusCode} without a usable sign-in redirect.",
+                        response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout
+                            ? AuthenticationFailureKind.Timeout : AuthenticationFailureKind.TenantDiscovery,
+                        new(ProviderDiagnostics.Dataverse, HttpStatus: (int)response.StatusCode,
+                            CorrelationId: DataverseResponseException.ReadCorrelationId(response),
+                            RetryAfterSeconds: ProviderDiagnostics.RetryAfter(response.Headers, DateTimeOffset.UtcNow)));
 
                 if (next.Scheme != Uri.UriSchemeHttps || !next.IsDefaultPort || next.UserInfo.Length != 0)
                     throw DiscoveryFailed("Dataverse returned an unsupported sign-in redirect.");
@@ -88,8 +93,14 @@ public sealed class TenantDiscoveringAuthentication(
                 current = next;
             }
         }
-        catch (HttpRequestException exception) { throw DiscoveryFailed($"The Dataverse request failed ({exception.HttpRequestError})."); }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw DiscoveryFailed("The Dataverse request timed out."); }
+        catch (HttpRequestException exception)
+        {
+            throw DiscoveryFailed($"The Dataverse request failed ({exception.HttpRequestError}).", AuthenticationFailureKind.Network);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw DiscoveryFailed("The Dataverse request timed out.", AuthenticationFailureKind.Timeout);
+        }
 
         throw DiscoveryFailed("Dataverse exceeded the tenant-discovery redirect limit.");
     }
@@ -117,6 +128,7 @@ public sealed class TenantDiscoveringAuthentication(
         return Path.Combine(directory, key + ".tenant");
     }
 
-    private static ConnectionException DiscoveryFailed(string detail) =>
-        new($"Could not discover the Entra tenant. {detail} Check the Dataverse URL or set XRMTOOLS_TENANT_ID explicitly.");
+    private static AuthenticationFailureException DiscoveryFailed(string detail,
+        AuthenticationFailureKind kind = AuthenticationFailureKind.TenantDiscovery, ProviderDiagnostics? provider = null) =>
+        new(kind, $"Could not discover the Entra tenant. {detail} Check the Dataverse URL or set XRMTOOLS_TENANT_ID explicitly.", provider);
 }

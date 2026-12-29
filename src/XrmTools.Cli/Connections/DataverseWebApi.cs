@@ -22,7 +22,7 @@ public sealed class DataverseWebApi(HttpClient http, IEnvironmentAccessTokenProv
         request.Headers.Host = null;
         var token = await authentication.GetTokenLeaseAsync(profile, cancellationToken).ConfigureAwait(false);
         if (expectedPrincipal is not null && !string.Equals(token.Principal, expectedPrincipal, StringComparison.Ordinal))
-            throw new ConnectionException("The authenticated identity changed. Run the referenced request again.");
+            throw new AuthenticationChangedException("The authenticated identity changed. Run the referenced request again.");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Value);
         if (request.Headers.Accept.Count == 0)
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

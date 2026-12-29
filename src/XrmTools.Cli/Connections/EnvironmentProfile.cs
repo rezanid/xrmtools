@@ -124,7 +124,7 @@ public sealed record AppSecretReference
 }
 
 public class ConnectionConfigurationException(string message) : Exception(message);
-internal sealed class ProfileNotFoundException(string message) : ConnectionConfigurationException(message);
+internal sealed class ProfileNotFoundException(string name) : ConnectionConfigurationException($"Environment '{name}' does not exist.");
 internal sealed class ProfileConflictException(string message) : ConnectionConfigurationException(message);
 public sealed class MissingAppCredentialException(AppSecretReference reference) : ConnectionConfigurationException(
     reference.Source == AppSecretSource.EnvironmentVariable
@@ -133,17 +133,114 @@ public sealed class MissingAppCredentialException(AppSecretReference reference) 
 {
     public AppSecretReference Reference { get; } = reference;
 }
+/// <summary>Configured app credential material exists but cannot be used. Messages are local templates without paths.</summary>
+internal sealed class InvalidAppCredentialException(string message) : ConnectionConfigurationException(message);
+/// <summary>The requested sign-in method cannot run in this host, for example WAM without an owner window.</summary>
+internal sealed class AuthenticationMethodUnavailableException(string message) : ConnectionConfigurationException(message);
 public class ConnectionException(string message) : Exception(message);
-internal class AuthenticationFailureException(string message) : ConnectionException(message);
-internal sealed class DataverseNetworkException(string message) : ConnectionException(message);
+internal sealed class AuthenticationFailureException(AuthenticationFailureKind kind, string message, ProviderDiagnostics? provider = null)
+    : ConnectionException(message)
+{
+    public AuthenticationFailureKind Kind { get; } = kind;
+    public ProviderDiagnostics? Provider { get; } = provider;
+}
+/// <summary>The environment authentication or identity changed while an operation was bound to it.</summary>
+internal sealed class AuthenticationChangedException(string message) : ConnectionException(message);
+internal sealed class DataverseNetworkException(string message, bool timedOut = false) : ConnectionException(message)
+{
+    internal bool TimedOut { get; } = timedOut;
+}
 internal sealed class DataverseResponseException(HttpResponseMessage response, string message, string? errorCode = null)
     : ConnectionException(message)
 {
-    public System.Net.HttpStatusCode Status { get; } = response.StatusCode;
-    public string? ErrorCode { get; } = errorCode;
-    public Guid? CorrelationId { get; } = ReadCorrelationId(response);
+    private const int MaxEnvelopeBytes = 4096;
 
-    private static Guid? ReadCorrelationId(HttpResponseMessage response)
+    public System.Net.HttpStatusCode Status { get; } = response.StatusCode;
+    public string? ErrorCode { get; } = NormalizeErrorCode(errorCode);
+    public Guid? CorrelationId { get; } = ReadCorrelationId(response);
+    public int? RetryAfterSeconds { get; } = ProviderDiagnostics.RetryAfter(response.Headers, DateTimeOffset.UtcNow);
+
+    /// <summary>Creates the failure for a non-success response, reading at most a small error envelope.</summary>
+    internal static async Task<DataverseResponseException> CreateAsync(HttpResponseMessage response, string message,
+        CancellationToken cancellationToken) =>
+        new(response, message, await ReadErrorCodeAsync(response.Content, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
+    /// Returns a Dataverse hexadecimal error code such as <c>0x80041103</c> from <c>{"error":{"code":...}}</c>.
+    /// Reads only the first bytes of a failed response and ignores every other field, including the remote message.
+    /// </summary>
+    internal static async Task<string?> ReadErrorCodeAsync(HttpContent? content, CancellationToken cancellationToken)
+    {
+        if (content is null || content.Headers.ContentLength == 0)
+            return null;
+        // The status is already authoritative. An incomplete diagnostic body must not hold up the command indefinitely.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        var buffer = new byte[MaxEnvelopeBytes];
+        int read;
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, deadline.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
+        catch (Exception exception) when (exception is IOException or HttpRequestException) { return null; }
+        return FindErrorCode(buffer.AsSpan(0, read), isFinalBlock: read < buffer.Length);
+    }
+
+    private static string? FindErrorCode(ReadOnlySpan<byte> json, bool isFinalBlock)
+    {
+        var reader = new System.Text.Json.Utf8JsonReader(json, isFinalBlock, default);
+        try
+        {
+            if (!reader.Read() || reader.TokenType != System.Text.Json.JsonTokenType.StartObject)
+                return null;
+            while (reader.Read() && reader.TokenType == System.Text.Json.JsonTokenType.PropertyName)
+            {
+                var isError = reader.ValueTextEquals("error"u8);
+                if (!reader.Read())
+                    return null;
+                if (!isError)
+                {
+                    if (!reader.TrySkip())
+                        return null;
+                    continue;
+                }
+                if (reader.TokenType != System.Text.Json.JsonTokenType.StartObject)
+                    return null;
+                while (reader.Read() && reader.TokenType == System.Text.Json.JsonTokenType.PropertyName)
+                {
+                    var isCode = reader.ValueTextEquals("code"u8);
+                    if (!reader.Read())
+                        return null;
+                    if (isCode)
+                        return reader.TokenType == System.Text.Json.JsonTokenType.String && !reader.ValueIsEscaped &&
+                            reader.ValueSpan.Length is 8 or 10
+                            ? NormalizeErrorCode(System.Text.Encoding.ASCII.GetString(reader.ValueSpan)) : null;
+                    if (!reader.TrySkip())
+                        return null;
+                }
+                return null;
+            }
+        }
+        catch (System.Text.Json.JsonException) { }
+        return null;
+    }
+
+    /// <summary>Accepts <c>0x8004E023</c> or <c>8004E023</c> and returns lowercase <c>0x8004e023</c>.</summary>
+    internal static string? NormalizeErrorCode(string? code)
+    {
+        var digits = code is not null && code.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? code.AsSpan(2) : code.AsSpan();
+        if (digits.Length != 8)
+            return null;
+        foreach (var c in digits)
+            if (!char.IsAsciiHexDigit(c))
+                return null;
+        return "0x" + digits.ToString().ToLowerInvariant();
+    }
+
+    internal static Guid? ReadCorrelationId(HttpResponseMessage response)
     {
         foreach (var name in new[] { "x-ms-service-request-id", "REQ_ID", "x-ms-correlation-request-id" })
         {
@@ -156,6 +253,28 @@ internal sealed class DataverseResponseException(HttpResponseMessage response, s
     }
 }
 public sealed class SignInCancelledException() : OperationCanceledException("Sign-in was cancelled.");
-public sealed class SignInRequiredException() : ConnectionException("Interactive sign-in is required.");
-public sealed class WamSignInException() : ConnectionException(
-    "WAM sign-in failed. Check the app registration's Windows broker redirect URI and tenant policy, or use --method browser.");
+public sealed class SignInRequiredException : ConnectionException
+{
+    public SignInRequiredException() : this(SignInRequirement.NoSession) { }
+
+    internal SignInRequiredException(SignInRequirement reason, ProviderDiagnostics? provider = null)
+        : base("Interactive sign-in is required.")
+    {
+        Reason = reason;
+        Provider = provider;
+    }
+
+    internal SignInRequirement Reason { get; }
+    internal ProviderDiagnostics? Provider { get; }
+}
+public sealed class WamSignInException : ConnectionException
+{
+    internal const string FailureMessage =
+        "WAM sign-in failed. Check the app registration's Windows broker redirect URI and tenant policy, or use --method browser.";
+
+    public WamSignInException() : this(null) { }
+
+    internal WamSignInException(AuthenticationFailureException? failure) : base(FailureMessage) => Failure = failure;
+
+    internal AuthenticationFailureException? Failure { get; }
+}

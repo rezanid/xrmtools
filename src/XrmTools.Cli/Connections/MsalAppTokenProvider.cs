@@ -52,7 +52,16 @@ public sealed class MsalAppTokenProvider(HttpClient http, Guid clientId, Guid? t
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            throw new AuthenticationFailureException("Entra app-only token acquisition failed. Check the tenant, app registration, credential, and connectivity.");
+            throw exception switch
+            {
+                MsalException msal => MsalFailures.Classify(msal,
+                    "Entra app-only token acquisition failed. Check the tenant, app registration, credential, and connectivity.", application: true),
+                HttpRequestException => new AuthenticationFailureException(AuthenticationFailureKind.Network,
+                    "Could not reach Microsoft Entra. Check connectivity and proxy settings."),
+                CryptographicException => new InvalidAppCredentialException(
+                    "The client certificate could not sign the token request. Check its private key and permissions."),
+                _ => new AuthenticationFailureException(AuthenticationFailureKind.Timeout, "The Microsoft Entra request timed out.")
+            };
         }
     }
 
@@ -65,11 +74,11 @@ public sealed class MsalAppTokenProvider(HttpClient http, Guid clientId, Guid? t
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            throw new ConnectionConfigurationException("Could not read the federated token file. Check the configured path and its permissions.");
+            throw new InvalidAppCredentialException("Could not read the federated token file. Check the configured path and its permissions.");
         }
 
         if (assertion.Length == 0)
-            throw new ConnectionConfigurationException("The configured federated token file is empty. Supply a fresh OIDC token.");
+            throw new InvalidAppCredentialException("The configured federated token file is empty. Supply a fresh OIDC token.");
         return assertion;
     }
 
@@ -83,7 +92,7 @@ public sealed class MsalAppTokenProvider(HttpClient http, Guid clientId, Guid? t
             {
                 using var rsa = certificate.GetRSAPrivateKey();
                 if (rsa is null)
-                    throw new ConnectionConfigurationException("The client certificate must include an RSA private key.");
+                    throw new InvalidAppCredentialException("The client certificate must include an RSA private key.");
                 return certificate;
             }
             catch
@@ -95,7 +104,7 @@ public sealed class MsalAppTokenProvider(HttpClient http, Guid clientId, Guid? t
         catch (Exception exception) when (exception is CryptographicException or IOException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
-            throw new ConnectionConfigurationException(fromStore
+            throw new InvalidAppCredentialException(fromStore
                 ? "Could not access the Windows certificate or its private key. Check the store and the account's private-key permissions."
                 : "Could not load the client certificate. Check the PKCS#12 file and password.");
         }
@@ -148,7 +157,7 @@ public sealed class MsalAppTokenProvider(HttpClient http, Guid clientId, Guid? t
                     certificate.Dispose();
             }
         }
-        throw new ConnectionConfigurationException("The client certificate was not found in the specified Windows certificate store.");
+        throw new InvalidAppCredentialException("The client certificate was not found in the specified Windows certificate store.");
     }
 
     private static ConnectionConfigurationException InvalidStorePath() =>

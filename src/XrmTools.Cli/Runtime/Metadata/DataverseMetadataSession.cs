@@ -199,7 +199,8 @@ internal sealed partial class DataverseMetadataSession(
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(DataverseWebApi.ApiRoot + query, UriKind.Relative));
         using var response = await SendAsync(request).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
-            throw new DataverseResponseException(response, $"Dataverse could not load metadata for table '{logicalName}' (HTTP {(int)response.StatusCode}).");
+            throw await DataverseResponseException.CreateAsync(response,
+                $"Dataverse could not load metadata for table '{logicalName}' (HTTP {(int)response.StatusCode}).", lifetime).ConfigureAwait(false);
 
         await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
         TableMetadata metadata;
@@ -325,8 +326,8 @@ internal sealed partial class DataverseMetadataSession(
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(nextPath, UriKind.Relative));
             using var response = await SendAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new DataverseResponseException(response, $"Dataverse could not load {description}" +
-                    (table is null ? "" : $" for '{table}'") + $" (HTTP {(int)response.StatusCode}).");
+                throw await DataverseResponseException.CreateAsync(response, $"Dataverse could not load {description}" +
+                    (table is null ? "" : $" for '{table}'") + $" (HTTP {(int)response.StatusCode}).", lifetime).ConfigureAwait(false);
 
             await using var body = await response.Content.ReadAsStreamAsync(lifetime).ConfigureAwait(false);
             try
@@ -393,7 +394,8 @@ internal sealed partial class DataverseMetadataSession(
                 var lease = await sender.GetTokenLeaseAsync(profile, lifetime).ConfigureAwait(false);
                 CheckRevision();
                 if (revision is not null && string.IsNullOrEmpty(lease.Principal))
-                    throw new ConnectionException("The authenticated identity could not be determined.");
+                    throw new AuthenticationFailureException(AuthenticationFailureKind.IdentityUnavailable,
+                        "The authenticated identity could not be determined.");
                 principal = lease.Principal;
                 Volatile.Write(ref principalResolved, 1);
             }
@@ -457,7 +459,7 @@ internal sealed partial class DataverseMetadataSession(
         if (revision is not null && !AuthenticationRevision.IsStable(value) && revision.TryRecover())
             value = revision.Value;
         if (!AuthenticationRevision.IsStable(value))
-            throw new ConnectionException("The environment authentication changed. Retry the request.");
+            throw new AuthenticationChangedException("The environment authentication changed. Retry the request.");
         return value;
     }
 
@@ -465,7 +467,7 @@ internal sealed partial class DataverseMetadataSession(
     {
         lifetime.ThrowIfCancellationRequested();
         if (revision is not null && revision.Value != expectedRevision)
-            throw new ConnectionException("The environment authentication changed. Retry the request.");
+            throw new AuthenticationChangedException("The environment authentication changed. Retry the request.");
     }
 
     private static ConcurrentDictionary<MetadataKey, Lazy<Task<T>>> GetCache<T>(

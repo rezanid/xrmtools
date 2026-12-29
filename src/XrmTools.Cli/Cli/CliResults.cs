@@ -119,7 +119,7 @@ internal static class CliResults
             json.WriteEndObject();
             if (ndjson)
                 output.WriteLine();
-        }, new FlushFirstPage(output), context.CancellationToken);
+        }, new FlushFirstPage(context), context.CancellationToken);
         context.CancellationToken.ThrowIfCancellationRequested();
         assertCount?.Invoke(count);
         if (!ndjson)
@@ -170,7 +170,7 @@ internal static class CliResults
                     started = true;
                 }
                 write(output, knownColumns.Select(name => Display(row, name)));
-            }, new FlushFirstPage(output), token);
+            }, new FlushFirstPage(context), token);
             assertCount?.Invoke(count);
             if (!started)
                 WriteHeader(knownColumns);
@@ -257,7 +257,7 @@ internal static class CliResults
             new CliExecutionMeta(environment, count, (long)Stopwatch.GetElapsedTime(context.StartedAt).TotalMilliseconds),
             CliResultJson.Default.CliExecutionMeta);
 
-    private sealed class FlushFirstPage(TextWriter output) : IProgress<long>
+    private sealed class FlushFirstPage(CommandContext context) : IProgress<long>
     {
         private bool flushed;
 
@@ -265,7 +265,8 @@ internal static class CliResults
         {
             if (flushed || count == 0)
                 return;
-            output.Flush();
+            context.Invocation.HasStreamedRows = true;
+            context.Output.Flush();
             flushed = true;
         }
     }

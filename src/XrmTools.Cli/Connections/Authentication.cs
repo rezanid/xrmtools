@@ -66,7 +66,7 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
             if (method == InteractiveSignInMethod.Automatic)
                 method = window != IntPtr.Zero ? InteractiveSignInMethod.Wam : InteractiveSignInMethod.Browser;
             if (method == InteractiveSignInMethod.Wam && window == IntPtr.Zero)
-                throw new ConnectionConfigurationException("WAM requires an interactive Windows owner window. Use browser sign-in if a window is unavailable.");
+                throw new AuthenticationMethodUnavailableException("WAM requires an interactive Windows owner window. Use browser sign-in if a window is unavailable.");
 
             Directory.CreateDirectory(cacheDirectory);
             var cacheKey = CacheKey(profile);
@@ -113,17 +113,17 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
         {
             throw new SignInCancelledException();
         }
-        catch (MsalException) when (method == InteractiveSignInMethod.Wam)
+        catch (MsalException exception) when (method == InteractiveSignInMethod.Wam)
         {
-            throw new WamSignInException();
+            throw new WamSignInException(MsalFailures.Classify(exception, WamSignInException.FailureMessage, application: false));
         }
-        catch (MsalException)
+        catch (MsalException exception)
         {
-            throw new AuthenticationFailureException(method switch
+            throw MsalFailures.Classify(exception, method switch
             {
                 InteractiveSignInMethod.Browser => "Entra browser sign-in failed. Check the desktop browser, localhost redirect URI, and consent.",
                 _ => "Entra sign-in failed. Check the app registration, consent, and device-code policy."
-            });
+            }, application: false);
         }
     }
 
@@ -136,20 +136,20 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!Directory.Exists(cacheDirectory))
-                throw new SignInRequiredException();
+                throw new SignInRequiredException(SignInRequirement.NoSession);
 
             var cacheKey = CacheKey(profile);
             var brokerAccountPath = BrokerAccountPath(cacheKey);
             if (File.Exists(brokerAccountPath))
             {
                 if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
-                    throw new SignInRequiredException();
+                    throw new SignInRequiredException(SignInRequirement.AccountUnavailable);
 
                 var accountId = await File.ReadAllTextAsync(brokerAccountPath, cancellationToken).ConfigureAwait(false);
                 var broker = await CreateClientAsync(cacheKey, verifyPersistence: false, useWam: true, IntPtr.Zero, cancellationToken)
                     .ConfigureAwait(false);
                 var account = await broker.GetAccountAsync(accountId).ConfigureAwait(false)
-                    ?? throw new SignInRequiredException();
+                    ?? throw new SignInRequiredException(SignInRequirement.AccountUnavailable);
                 var brokerResult = await broker.AcquireTokenSilent(Scopes(profile), account).ExecuteAsync(cancellationToken)
                     .ConfigureAwait(false);
                 return CreateLease(brokerResult);
@@ -161,23 +161,24 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
             var accounts = (await app.GetAccountsAsync().ConfigureAwait(false)).Take(2).ToArray();
             cancellationToken.ThrowIfCancellationRequested();
             if (accounts.Length != 1)
-                throw new SignInRequiredException();
+                throw new SignInRequiredException(accounts.Length == 0 ? SignInRequirement.NoSession : SignInRequirement.AccountAmbiguous);
 
             var result = await app.AcquireTokenSilent(Scopes(profile), accounts[0])
                 .ExecuteAsync(cancellationToken).ConfigureAwait(false);
             return CreateLease(result);
         }
-        catch (MsalUiRequiredException)
+        catch (MsalUiRequiredException exception)
         {
-            throw new SignInRequiredException();
+            throw MsalFailures.SignInRequired(exception);
         }
         catch (MsalCachePersistenceException)
         {
             throw CacheUnavailable();
         }
-        catch (MsalException)
+        catch (MsalException exception)
         {
-            throw new AuthenticationFailureException("Silent Entra token acquisition failed. Check connectivity or sign in again.");
+            throw MsalFailures.Classify(exception, "Silent Entra token acquisition failed. Check connectivity or sign in again.",
+                application: false);
         }
     }
 
@@ -210,7 +211,10 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
             File.Delete(BrokerAccountPath(key));
         }
         catch (MsalCachePersistenceException) { throw CacheUnavailable(); }
-        catch (MsalException) { throw new ConnectionException("Could not clear the local sign-in cache."); }
+        catch (MsalException exception)
+        {
+            throw MsalFailures.Classify(exception, "Could not clear the local sign-in cache.", application: false);
+        }
     }
 
     private FileStream OpenLoginLock(string cacheKey)
@@ -222,7 +226,8 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
         }
         catch (IOException)
         {
-            throw new ConnectionException("Could not lock this sign-in cache. Finish any other login for this environment and try again.");
+            throw new AuthenticationFailureException(AuthenticationFailureKind.SignInInProgress,
+                "Could not lock this sign-in cache. Finish any other login for this environment and try again.");
         }
     }
 
@@ -282,7 +287,7 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
     private static nint ValidateOwnerWindow(nint window) =>
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063) && Environment.UserInteractive && IsWindow(window)
             ? window
-            : throw new ConnectionConfigurationException("The WAM owner window is unavailable.");
+            : throw new AuthenticationMethodUnavailableException("The WAM owner window is unavailable.");
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -312,6 +317,6 @@ public sealed class MsalEnvironmentAuthentication(EntraPublicClientSettings sett
     private static string[] Scopes(EnvironmentProfile profile) =>
         [profile.OrganizationUrl.GetLeftPart(UriPartial.Authority) + "/user_impersonation"];
 
-    private static ConnectionException CacheUnavailable() =>
-        new("Secure token storage is unavailable. Unlock your OS credential store and try again.");
+    private static AuthenticationFailureException CacheUnavailable() =>
+        new(AuthenticationFailureKind.StorageUnavailable, "Secure token storage is unavailable. Unlock your OS credential store and try again.");
 }

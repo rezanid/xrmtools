@@ -104,6 +104,8 @@ internal sealed record CommandContext(string[] Arguments, IReadOnlyDictionary<st
 {
     public string Format { get; init; } = "text";
     public long StartedAt { get; init; }
+    /// <summary>Shared by every copy of this context, so error reporting sees what the command resolved.</summary>
+    public CliInvocation Invocation { get; init; } = new();
     public bool IncludeMeta => Options.ContainsKey(CliOption.IncludeMeta.Name);
     public string? Argument => Arguments.Length == 0 ? null : Arguments[0];
     public Task WriteLineAsync(string value) => Output.WriteLineAsync(value.AsMemory(), CancellationToken);
@@ -116,4 +118,20 @@ internal sealed record CommandContext(string[] Arguments, IReadOnlyDictionary<st
         Options.GetValueOrDefault("--query") is { } query ? Task.FromResult(query) :
         Argument == "-" ? Console.In.ReadToEndAsync(CancellationToken) :
         File.ReadAllTextAsync(Argument!, CancellationToken);
+}
+
+internal sealed class CliInvocation
+{
+    /// <summary>The environment the command resolved, including an unsaved draft.</summary>
+    public Connections.EnvironmentProfile? Target { get; private set; }
+    public bool TargetSaved { get; private set; }
+    public bool ProfileAdded { get; set; }
+    public bool AuthenticationMayChange { get; set; }
+    public bool HasStreamedRows { get; set; }
+
+    public void SetTarget(Connections.EnvironmentProfile profile, bool saved)
+    {
+        Target = profile;
+        TargetSaved = saved;
+    }
 }

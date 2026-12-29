@@ -32,11 +32,6 @@ internal sealed class FetchXmlRunCommand(Lazy<IEnvironmentProfileStore> profiles
             var run = await new FetchXmlQueryClient(connections.Value, profile).StartAsync(input, token);
             await CliResults.WriteRowsAsync(context, run, profile.Name, assertCount: ValidateCount);
         }
-        catch (SignInRequiredException)
-        {
-            throw profile.AppAuthentication is null ? new SignInRequiredException() :
-                new AuthenticationFailureException("Dataverse rejected the application token.");
-        }
         catch (Exception exception) when (exception is FormatException or XmlException or OverflowException)
         {
             throw new ConnectionException("Could not read the Dataverse FetchXML paging metadata.");

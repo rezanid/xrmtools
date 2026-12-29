@@ -229,7 +229,7 @@ internal static class SqlQueryService
     internal static bool SupportsCurrentUserColumn(SqlCurrentUser predicate, string type) =>
         SqlPlanningService.SupportsCurrentUserColumn(predicate, type);
 
-    private static SqlPreparedQuery ToPrepared(SqlPlan plan) =>
+    internal static SqlPreparedQuery ToPrepared(SqlPlan plan) =>
         new(plan.Translation, plan.EntitySet,
             Array.ConvertAll(plan.Columns, column => new SqlOutputColumn(column.Name, column.Type,
                 SourceTable: column.SourceTable, SourceName: column.SourceName)),

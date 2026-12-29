@@ -58,7 +58,7 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         return UpdateAsync(catalog =>
         {
             var profile = Find(catalog, name)
-                ?? throw new ProfileNotFoundException($"Environment '{name}' does not exist.");
+                ?? throw new ProfileNotFoundException(name);
             if (!Names.Equals(name, newName) && Find(catalog, newName) is not null)
                 throw new ProfileConflictException($"Environment '{newName}' already exists.");
             var replacement = new EnvironmentProfile(newName, profile.OrganizationUrl, profile.AppAuthentication, profile.UserAuthentication);
