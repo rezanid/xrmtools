@@ -331,15 +331,27 @@ foreach ($rid in 'win-x64', 'win-arm64') {
         $data = [IO.Directory]::CreateTempSubdirectory('xrmtools-verify-').FullName
         try {
             $process = Start-Cli $payload $data @('backend', 'serve')
-            $id = [guid]::NewGuid()
-            $process.StandardInput.WriteLine((@{ id = $id; operation = 'hello' } | ConvertTo-Json -Compress))
-            $process.StandardInput.Flush()
-            $line = $process.StandardOutput.ReadLineAsync()
-            Assert $line.Wait(15000) 'The backend did not answer hello.'
-            $reply = $line.Result | ConvertFrom-Json
-            Assert ($reply.id -eq $id -and $reply.version -eq 1) "Unexpected backend hello reply: $($line.Result)"
+            function Send-Backend([hashtable]$Request) {
+                $Request.id = [guid]::NewGuid()
+                $process.StandardInput.WriteLine(($Request | ConvertTo-Json -Compress))
+                $process.StandardInput.Flush()
+                $line = $process.StandardOutput.ReadLineAsync()
+                Assert $line.Wait(15000) "The backend did not answer $($Request.operation)."
+                $reply = $line.Result | ConvertFrom-Json
+                Assert ($reply.id -eq $Request.id) "Mismatched backend reply: $($line.Result)"
+                $reply
+            }
+            # A host from another release must fail closed with an actionable message, before any profile access.
+            $early = Send-Backend @{ operation = 'profiles.list' }
+            Assert ($early.kind -eq 'error' -and $early.code -eq 'protocolMismatch' -and $early.version -eq 2) "Unexpected pre-handshake reply: $($early | ConvertTo-Json -Compress)"
+            $old = Send-Backend @{ operation = 'hello'; version = 1 }
+            Assert ($old.code -eq 'protocolMismatch') "A version 1 host was accepted: $($old | ConvertTo-Json -Compress)"
+            $reply = Send-Backend @{ operation = 'hello'; version = 2 }
+            Assert ($reply.kind -eq 'complete' -and $reply.version -eq 2) "Unexpected backend hello reply: $($reply | ConvertTo-Json -Compress)"
+            $catalog = Send-Backend @{ operation = 'profiles.list' }
+            Assert ($catalog.kind -eq 'complete' -and $null -ne $catalog.catalog) "Unexpected catalog reply: $($catalog | ConvertTo-Json -Compress)"
             Stop-Cli $process 'backend serve'
-            "hello -> protocol version $($reply.version)"
+            "hello -> protocol version $($reply.version); mismatched hosts rejected"
         }
         finally { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue }
     }

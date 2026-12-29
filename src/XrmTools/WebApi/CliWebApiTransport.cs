@@ -37,8 +37,9 @@ internal sealed class CliWebApiTransport
     }
 
     public async Task<HttpResponseMessage> SendAsync(DataverseEnvironment environment, HttpRequestMessage request, CancellationToken token,
-        string? expectedPrincipal = null)
+        string? binding = null)
     {
+        var profileId = CliDataverseConnection.RequireProfileId(environment);
         var target = request.RequestUri ?? throw new InvalidOperationException("The Dataverse request has no URL.");
         var url = environment.BaseServiceUrl!;
         if (!target.IsAbsoluteUri)
@@ -58,11 +59,11 @@ internal sealed class CliWebApiTransport
 
         return await RelayAsync("http.send", new
         {
-            environment = environment.Name,
+            profileId,
             organizationUrl = url.GetLeftPart(UriPartial.Authority),
             method = request.Method.Method,
             path = target.PathAndQuery,
-            expectedPrincipal,
+            binding,
             headers,
             upload = content is not null,
             contentLength
@@ -83,7 +84,7 @@ internal sealed class CliWebApiTransport
     {
         using var response = await RelayAsync("sql.page", new
         {
-            environment = environment.Name,
+            profileId = CliDataverseConnection.RequireProfileId(environment),
             organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
             entitySet,
             fetchXml,
@@ -106,7 +107,7 @@ internal sealed class CliWebApiTransport
     {
         using var response = await RelayAsync(operation, new
         {
-            environment = environment.Name,
+            profileId = CliDataverseConnection.RequireProfileId(environment),
             organizationUrl = environment.BaseServiceUrl!.GetLeftPart(UriPartial.Authority),
             table = logicalName,
             solutionId
@@ -134,6 +135,7 @@ internal sealed class CliWebApiTransport
         async Task RunAsync()
         {
             HttpResponseMessage? bodyless = null;
+            var uploadStarted = false;
             try
             {
                 await callBackend(operation, arguments, async message =>
@@ -141,6 +143,7 @@ internal sealed class CliWebApiTransport
                     switch (message.GetProperty("kind").GetString())
                     {
                         case "upload":
+                            uploadStarted = true;
                             using (var upload = OpenPipe(message, PipeDirection.Out, relayToken))
                             using (relayToken.Register(() => upload.Dispose()))
                             {
@@ -196,6 +199,8 @@ internal sealed class CliWebApiTransport
             catch (Exception error)
             {
                 bodyless?.Dispose();
+                if (uploadStarted && error is CliBackendException backendError)
+                    backendError.InputConsumed = true;
                 if (token.IsCancellationRequested)
                     error = new OperationCanceledException(token);
                 if (!responseReady.TrySetException(error))

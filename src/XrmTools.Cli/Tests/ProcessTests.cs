@@ -278,14 +278,14 @@ public sealed class ProcessTests(ITestOutputHelper log)
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            var hello = new BackendRequest { Id = Guid.NewGuid(), Operation = "hello" };
+            var hello = new BackendRequest { Id = Guid.NewGuid(), Operation = "hello", Version = BackendServer.ProtocolVersion };
             await process.StandardInput.WriteLineAsync(System.Text.Json.JsonSerializer.Serialize(hello, BackendJson.Default.BackendRequest));
             await process.StandardInput.FlushAsync(timeout.Token);
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             Assert.NotNull(line);
             var result = System.Text.Json.JsonSerializer.Deserialize(line, BackendJson.Default.BackendEvent);
             Assert.Equal(hello.Id, result?.Id);
-            Assert.Equal(1, result?.Version);
+            Assert.Equal(("complete", (int?)BackendServer.ProtocolVersion), (result?.Kind, result?.Version));
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
             Assert.Equal(0, process.ExitCode);

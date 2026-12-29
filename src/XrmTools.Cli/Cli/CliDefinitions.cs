@@ -128,6 +128,8 @@ internal sealed class CliInvocation
     public bool ProfileAdded { get; set; }
     public bool AuthenticationMayChange { get; set; }
     public bool HasStreamedRows { get; set; }
+    /// <summary>Dataverse handoffs made by this command, reported as the error outcome.</summary>
+    public Connections.DispatchEvidence Dispatch { get; } = new();
 
     public void SetTarget(Connections.EnvironmentProfile profile, bool saved)
     {

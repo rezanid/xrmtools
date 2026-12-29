@@ -29,7 +29,7 @@ public class DataverseEnvironmentProvider : IEnvironmentProvider, IEnvironmentSe
     {
         var environment = await GetSelectedEnvironmentAsync().ConfigureAwait(false);
         if (allowInteraction && environment is not null)
-            await Connection.GetPrincipalAsync(environment, true, default).ConfigureAwait(false);
+            await Connection.PrepareAsync(environment, true, default).ConfigureAwait(false);
         return environment;
     }
 
@@ -38,7 +38,7 @@ public class DataverseEnvironmentProvider : IEnvironmentProvider, IEnvironmentSe
         var options = await GeneralOptions.GetLiveInstanceAsync();
         var catalog = await Profiles.ReadAsync().ConfigureAwait(false);
         var profile = options.CurrentEnvironmentStorage == SettingsStorageTypes.Options
-            ? catalog.Profiles.FirstOrDefault(item => string.Equals(item.Name, catalog.Current, StringComparison.OrdinalIgnoreCase))
+            ? catalog.Current
             : MatchByUrl(catalog.Profiles, await ReadScopeUrlAsync(options.CurrentEnvironmentStorage).ConfigureAwait(false));
         return profile?.ToEnvironment();
     }
@@ -64,7 +64,7 @@ public class DataverseEnvironmentProvider : IEnvironmentProvider, IEnvironmentSe
         switch (options.CurrentEnvironmentStorage)
         {
             case SettingsStorageTypes.Options:
-                await Profiles.UseAsync(environment.Name!);
+                await Profiles.UseAsync(CliDataverseConnection.RequireProfileId(environment));
                 SettingsProvider.SolutionSettings.EnvironmentUrl(null);
                 SettingsProvider.SolutionUserSettings.EnvironmentUrl(null);
                 await SettingsProvider.ProjectSettings.EnvironmentUrlAsync(null);
@@ -95,7 +95,7 @@ public class DataverseEnvironmentProvider : IEnvironmentProvider, IEnvironmentSe
         try
         {
             if (allowInteraction && selected is not null)
-                await Connection.GetPrincipalAsync(selected, true, default);
+                await Connection.PrepareAsync(selected, true, default);
         }
         finally { NotifyChanged(selected); }
     }

@@ -347,6 +347,62 @@ public sealed class AuthenticationDiagnosticsTests
             Assert.Contains(char.ToLowerInvariant(requirement[0]) + requirement[1..], reasons);
     }
 
+    [Fact]
+    public async Task ErrorsReportWhetherAResolvedCommandReachedDataverse()
+    {
+        var invocation = Target(Spaced, saved: true);
+        var (_, before, _) = await RenderAsync(new SignInRequiredException(), invocation);
+        Assert.Equal("notDispatched", before.GetProperty("outcome").GetString());
+        var (_, unsent, _) = await RenderAsync(new DataverseNetworkException("The connection was reset."), invocation);
+        Assert.True(unsent.GetProperty("retryable").GetBoolean());
+
+        invocation.Dispatch.Dispatching();
+        var (_, inFlight, _) = await RenderAsync(new DataverseNetworkException("The connection was reset."), invocation);
+        Assert.Equal("unknown", inFlight.GetProperty("outcome").GetString());
+        Assert.False(inFlight.GetProperty("retryable").GetBoolean());
+        var (_, _, human) = await RenderAsync(new DataverseNetworkException("The connection was reset."), invocation, machine: false);
+        Assert.Contains("a request may have reached Dataverse", human);
+
+        invocation.Dispatch.Responded();
+        var (_, answered, _) = await RenderAsync(new AuthenticationChangedException("Changed."), invocation);
+        Assert.Equal("responded", answered.GetProperty("outcome").GetString());
+        var (_, answeredNetwork, _) = await RenderAsync(new DataverseNetworkException("The connection was reset."), invocation);
+        Assert.True(answeredNetwork.GetProperty("retryable").GetBoolean());
+        var (_, unresolved, _) = await RenderAsync(new SignInRequiredException());
+        Assert.False(unresolved.TryGetProperty("outcome", out _));
+    }
+
+    [Theory]
+    [InlineData(false, DispatchOutcome.Unknown)]
+    [InlineData(true, DispatchOutcome.Responded)]
+    public async Task DataverseHandoffIsRecordedForTheAmbientOperation(bool respond, DispatchOutcome expected)
+    {
+        var evidence = new DispatchEvidence();
+        using var http = new HttpClient(new StubHttpHandler((_, _) => respond
+            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent))
+            : throw new HttpRequestException("Connection reset.")));
+        var api = new DataverseWebApi(http, new FakeAuthentication());
+        // Run in a child flow so the ambient evidence does not leak into the test.
+        await Task.Run(async () =>
+        {
+            evidence.Track();
+            using var request = new HttpRequestMessage(HttpMethod.Post, DataverseWebApi.ApiRoot + "accounts");
+            try { (await api.SendAsync(Fakes.Profile, request, TestContext.Current.CancellationToken)).Dispose(); }
+            catch (HttpRequestException) when (!respond) { }
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(expected, evidence.Outcome);
+
+        var untracked = new DispatchEvidence();
+        using var rejected = new HttpRequestMessage(HttpMethod.Post, "https://other.example/api/data/v9.2/accounts");
+        await Task.Run(async () =>
+        {
+            untracked.Track();
+            await Assert.ThrowsAsync<ConnectionConfigurationException>(() =>
+                api.SendAsync(Fakes.Profile, rejected, TestContext.Current.CancellationToken));
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(DispatchOutcome.NotDispatched, untracked.Outcome);
+    }
+
     private static CliInvocation Target(EnvironmentProfile profile, bool saved)
     {
         var invocation = new CliInvocation();

@@ -22,7 +22,7 @@ public class ODataGuardExecutionTests
     public ODataGuardExecutionTests()
     {
         selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(environment);
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(Principal);
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(Principal);
         connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
             .ReturnsAsync(() => HttpResponse(200, "{\"enabled\":true}"));
     }
@@ -52,7 +52,7 @@ public class ODataGuardExecutionTests
         Assert.Null(coordinator.Result.Rows[0].Response);
         Assert.Null(captures.Get("optional"));
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         captures.Close();
     }
 
@@ -167,7 +167,7 @@ public class ODataGuardExecutionTests
         captures.Complete(first, new ODataCapturedResponse { Body = "{\"enabled\":true}", Principal = invalidate ? Principal : "other" }, CancellationToken.None);
         var run = captures.Begin(document, document.Requests[1], environment);
         if (invalidate)
-            connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
                 .Returns(() => { captures.Begin(document, document.Requests[0], environment); return Task.FromResult(Principal); });
         await Assert.ThrowsAsync<InvalidOperationException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, captures, run));
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);

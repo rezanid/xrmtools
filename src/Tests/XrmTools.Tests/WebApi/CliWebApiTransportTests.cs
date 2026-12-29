@@ -16,10 +16,12 @@ using XrmTools.WebApi;
 
 public sealed class CliWebApiTransportTests
 {
+    private static readonly Guid ProfileId = Guid.Parse("a0000000-0000-0000-0000-0000000000aa");
+
     [Fact]
     public async Task SharedWebApiReturnsSignInRequiredToBackgroundCallerWithoutSigningIn()
     {
-        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com" };
+        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com", ProfileId = ProfileId };
         var provider = new Mock<IEnvironmentProvider>(MockBehavior.Strict);
         provider.Setup(p => p.GetActiveEnvironmentAsync(false)).ReturnsAsync(environment);
         var relay = new CliWebApiTransport((_, _, _, _) => throw new CliBackendException("signInRequired", "Sign in first."));
@@ -37,7 +39,7 @@ public sealed class CliWebApiTransportTests
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com" };
+        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com", ProfileId = ProfileId };
         var data = new byte[256 * 1024];
         new Random(1).NextBytes(data);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri("$batch", UriKind.Relative))
@@ -50,7 +52,8 @@ public sealed class CliWebApiTransportTests
         {
             var fields = JsonSerializer.SerializeToElement(arguments);
             Assert.Equal("http.send", operation);
-            Assert.Equal("dev", fields.GetProperty("environment").GetString());
+            Assert.Equal(ProfileId, fields.GetProperty("profileId").GetGuid());
+            Assert.False(fields.TryGetProperty("environment", out _));
             Assert.Equal("https://contoso.crm.dynamics.com", fields.GetProperty("organizationUrl").GetString());
             Assert.Equal("/api/data/v9.2/$batch", fields.GetProperty("path").GetString());
             Assert.Equal(data.Length, fields.GetProperty("contentLength").GetInt32());
@@ -107,12 +110,61 @@ public sealed class CliWebApiTransportTests
     }
 
     [Theory]
+    [InlineData("notDispatched", false)]
+    [InlineData("responded", false)]
+    [InlineData("unknown", false)]
+    [InlineData("notDispatched", true)]
+    public async Task ForegroundSendDoesNotReplayRequestsThatMayHaveReachedDataverse(string outcome, bool streamUpload)
+    {
+        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com", ProfileId = ProfileId };
+        var calls = 0;
+        var relay = new CliWebApiTransport(async (_, _, emit, token) =>
+        {
+            calls++;
+            if (streamUpload)
+            {
+                var name = "xrmtools-" + Guid.NewGuid().ToString("N");
+                using var upload = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                var control = emit(JsonSerializer.SerializeToElement(new { kind = "upload", pipe = name }));
+                await AwaitConnectionAsync(upload, control, token);
+                await upload.CopyToAsync(Stream.Null, 81920, token);
+                await control;
+            }
+            throw new CliBackendException("signInRequired", "Sign in first.") { Outcome = outcome };
+        });
+        // The backend argument is never used: none of these calls may start sign-in and a replay.
+        var connection = new CliDataverseConnection(null!, relay);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri("accounts", UriKind.Relative))
+        {
+            Content = streamUpload ? new ByteArrayContent(new byte[16]) : null
+        };
+        var error = await Assert.ThrowsAsync<CliBackendException>(() =>
+            connection.SendAsync(environment, request, allowInteraction: outcome != "notDispatched" || streamUpload,
+                TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+        Assert.Equal(streamUpload, error.InputConsumed);
+        // Only an unsent request without consumed content is replayable, and background callers never replay it.
+        Assert.Equal(outcome == "notDispatched" && !streamUpload, error.IsReplayable);
+    }
+
+    [Fact]
+    public async Task RequestsWithoutASavedProfileIdentityAreRejectedLocally()
+    {
+        var relay = new CliWebApiTransport((_, _, _, _) => throw new InvalidOperationException("Unexpected backend call."));
+        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com" };
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("accounts", UriKind.Relative));
+        var error = await Assert.ThrowsAsync<CliBackendException>(
+            () => relay.SendAsync(environment, request, TestContext.Current.CancellationToken));
+        Assert.Equal("profileNotFound", error.Code);
+    }
+
+    [Theory]
     [InlineData("https://other.crm.dynamics.com/api/data/v9.2/accounts")]
     [InlineData("https://contoso.crm.dynamics.com/other/accounts")]
     public async Task RejectsRequestsOutsideSelectedWebApi(string url)
     {
         var relay = new CliWebApiTransport((_, _, _, _) => throw new InvalidOperationException("Unexpected backend call."));
-        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com" };
+        var environment = new DataverseEnvironment { Name = "dev", ConnectionString = "https://contoso.crm.dynamics.com", ProfileId = ProfileId };
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(
             () => relay.SendAsync(environment, request, TestContext.Current.CancellationToken));

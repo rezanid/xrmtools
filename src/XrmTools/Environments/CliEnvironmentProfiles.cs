@@ -20,9 +20,16 @@ using XrmTools.Authentication;
 using XrmTools.Options;
 using XrmTools.Tokens;
 
-internal sealed record CliProfileCatalog(Guid Revision, string? Current, CliEnvironmentProfile[] Profiles, string[]? VsixImports);
+internal sealed record CliProfileCatalog(Guid Revision, Guid? CurrentId, CliEnvironmentProfile[] Profiles, string[]? VsixImports)
+{
+    public CliEnvironmentProfile? Current => CurrentId is { } id ? Profiles.FirstOrDefault(profile => profile.Id == id) : null;
+}
+
 internal sealed record CliEnvironmentProfile(string Name, string OrganizationUrl, CliAppAuthentication? AppAuthentication, CliUserAuthentication? UserAuthentication)
 {
+    /// <summary>The saved profile identity. Null for a new or draft profile; the backend assigns it on save.</summary>
+    public Guid? Id { get; init; }
+
     public DataverseEnvironment ToEnvironment()
     {
         var app = AppAuthentication;
@@ -38,7 +45,7 @@ internal sealed record CliEnvironmentProfile(string Name, string OrganizationUrl
             Tenant = tenant?.ToString("D"), ClientSecret = secret,
             CertificateThumbprint = certificate?.Substring(certificate.LastIndexOf('\\') + 1)
         };
-        return new DataverseEnvironment { Name = Name, ConnectionString = auth.Build() };
+        return new DataverseEnvironment { Name = Name, ConnectionString = auth.Build(), ProfileId = Id };
     }
 }
 internal sealed record CliUserAuthentication(Guid? ClientId, Guid? TenantId);
@@ -52,9 +59,9 @@ internal sealed record CliCredentialReference(int Source, string Name)
 internal interface IEnvironmentProfileEditor
 {
     Task<CliProfileCatalog> ReadAsync(CancellationToken token = default);
-    Task SaveAsync(Guid revision, CliEnvironmentProfile[] profiles, string? current, CancellationToken token = default);
+    Task SaveAsync(Guid revision, CliEnvironmentProfile[] profiles, int? currentIndex, CancellationToken token = default);
     Task TestAsync(string? name, string? connectionString, CliEnvironmentProfile? original, IntPtr owner, bool useWam, CancellationToken token);
-    Task SignOutAsync(string name, CancellationToken token = default);
+    Task SignOutAsync(Guid profileId, CancellationToken token = default);
     CliEnvironmentProfile CreateDraft(string? name, string? connectionString, CliEnvironmentProfile? original = null,
         string? temporaryCredential = null);
 }
@@ -104,11 +111,12 @@ internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredenti
                 }
             }
             var current = options.CurrentEnvironment;
-            var currentName = profiles.Any(p => string.Equals(p.Name, current?.Name, StringComparison.OrdinalIgnoreCase))
-                ? current?.Name : DataverseEnvironmentProvider.MatchByUrl(profiles, current?.Url)?.Name;
+            var currentProfile = profiles.FirstOrDefault(p => string.Equals(p.Name, current?.Name, StringComparison.OrdinalIgnoreCase))
+                ?? DataverseEnvironmentProvider.MatchByUrl(profiles, current?.Url);
             var reply = await backend.CallAsync("profiles.importVsix", new
             {
-                importSource = source, profiles = JsonSerializer.SerializeToElement(profiles, Wire), current = currentName
+                importSource = source, profiles = JsonSerializer.SerializeToElement(profiles, Wire),
+                currentIndex = currentProfile is null ? (int?)null : profiles.IndexOf(currentProfile)
             }, token).ConfigureAwait(false);
             Volatile.Write(ref imported, true);
             var renamed = reply.GetProperty("renamedProfiles").EnumerateArray().Select(value => value.GetString()).ToArray();
@@ -132,11 +140,15 @@ internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredenti
         return reply.GetProperty("catalog").Deserialize<CliProfileCatalog>(Wire)!;
     }
 
-    public Task UseAsync(string name, CancellationToken token = default) =>
-        backend.CallAsync("profiles.use", new { environment = name }, token);
+    public Task UseAsync(Guid profileId, CancellationToken token = default) =>
+        backend.CallAsync("profiles.use", new { profileId }, token);
 
-    public Task SaveAsync(Guid revision, CliEnvironmentProfile[] profiles, string? current, CancellationToken token = default) =>
-        backend.CallAsync("profiles.save", new { revision, profiles = JsonSerializer.SerializeToElement(profiles, Wire), current }, token);
+    /// <summary>
+    /// Replaces the catalog. Rows keep their <see cref="CliEnvironmentProfile.Id"/> when edited or renamed; rows without an ID
+    /// are new profiles, and saved profiles missing from <paramref name="profiles"/> are removed.
+    /// </summary>
+    public Task SaveAsync(Guid revision, CliEnvironmentProfile[] profiles, int? currentIndex, CancellationToken token = default) =>
+        backend.CallAsync("profiles.save", new { revision, profiles = JsonSerializer.SerializeToElement(profiles, Wire), currentIndex }, token);
 
     public async Task TestAsync(string? name, string? connectionString, CliEnvironmentProfile? original, IntPtr owner, bool useWam,
         CancellationToken token)
@@ -159,11 +171,16 @@ internal sealed class CliEnvironmentProfiles(CliBackendClient backend, ICredenti
         }
     }
 
-    public Task SignOutAsync(string name, CancellationToken token = default) =>
-        backend.CallAsync("auth.signOut", new { environment = name }, token);
+    public Task SignOutAsync(Guid profileId, CancellationToken token = default) =>
+        backend.CallAsync("auth.signOut", new { profileId }, token);
 
+    /// <summary>Validates an edited row. It keeps the original's ID, so the backend treats it as an edit, not a new profile.</summary>
     public CliEnvironmentProfile CreateDraft(string? name, string? connectionString, CliEnvironmentProfile? original = null,
-        string? temporaryCredential = null)
+        string? temporaryCredential = null) =>
+        CreateProfile(name, connectionString, original, temporaryCredential) with { Id = original?.Id };
+
+    private CliEnvironmentProfile CreateProfile(string? name, string? connectionString, CliEnvironmentProfile? original,
+        string? temporaryCredential)
     {
         if (name is null || !NamePattern.IsMatch(name))
             throw new ArgumentException("Use 1 to 64 letters, digits, spaces, hyphens or underscores for the environment name. Start with a letter or digit.");

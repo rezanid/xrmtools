@@ -26,7 +26,8 @@ internal sealed class BackendHarness : IAsyncDisposable
     private readonly HttpClient http;
     private readonly CancellationTokenSource lifetime;
     private readonly Task server;
-    private readonly string environment;
+    /// <summary>The saved ID of the imported profile. Import assigns a new identity, so it differs from the source profile.</summary>
+    public Guid ProfileId { get; private set; }
 
     public FileEnvironmentProfileStore Profiles { get; }
     public BackendAuthentication Authentication { get; } = new();
@@ -35,7 +36,6 @@ internal sealed class BackendHarness : IAsyncDisposable
     private BackendHarness(EnvironmentProfile profile, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
         CancellationToken cancellationToken, Func<WhoAmIResult>? draftIdentity, TimeSpan? timeout)
     {
-        environment = profile.Name;
         Profiles = new FileEnvironmentProfileStore(directory.FullName);
         http = new HttpClient(new StubDataverseHandler(send));
         lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -52,12 +52,16 @@ internal sealed class BackendHarness : IAsyncDisposable
 
     public static async Task<BackendHarness> CreateAsync(EnvironmentProfile profile,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send, CancellationToken cancellationToken,
-        Func<WhoAmIResult>? draftIdentity = null, TimeSpan? timeout = null)
+        Func<WhoAmIResult>? draftIdentity = null, TimeSpan? timeout = null, bool negotiate = true)
     {
         var harness = new BackendHarness(profile, send, cancellationToken, draftIdentity, timeout);
         try
         {
             await harness.Profiles.ImportAsync([profile], null, cancellationToken);
+            harness.ProfileId = BackendCatalog.From(await harness.Profiles.ReadCatalogAsync(cancellationToken))
+                .Profiles.Single(saved => saved.Name == profile.Name).Id!.Value;
+            if (negotiate)
+                Expect(await harness.CallAsync(new() { Operation = "hello", Version = BackendServer.ProtocolVersion }), Guid.Empty, "complete");
             return harness;
         }
         catch
@@ -87,7 +91,7 @@ internal sealed class BackendHarness : IAsyncDisposable
         string? contentType = null) =>
         TransferAsync(new BackendRequest
         {
-            Operation = "http.send", Environment = environment, Method = method.Method, Path = path,
+            Operation = "http.send", ProfileId = ProfileId, Method = method.Method, Path = path,
             Upload = upload is not null, ContentLength = upload?.Length,
             Headers = contentType is null ? null : new() { ["Content-Type"] = [contentType] }
         }, upload, download);
@@ -119,7 +123,7 @@ internal sealed class BackendHarness : IAsyncDisposable
 
     private static void Expect(BackendEvent message, Guid id, string kind)
     {
-        if (message.Id != id || message.Kind != kind)
+        if (id != Guid.Empty && message.Id != id || message.Kind != kind)
             throw new InvalidOperationException($"Expected backend event {kind}. Received {message.Kind}: {message.Code} {message.Message}");
     }
 
@@ -139,12 +143,14 @@ internal sealed class BackendHarness : IAsyncDisposable
 internal sealed class BackendAuthentication : IEnvironmentAuthentication
 {
     public int Acquisitions { get; private set; }
+    public string Principal { get; set; } = "user:offline";
+    public TimeSpan Lifetime { get; set; } = TimeSpan.FromHours(1);
     public (InteractiveSignInMethod, nint)? LastSignIn { get; private set; }
     public Task<string> GetAccessTokenAsync(EnvironmentProfile profile, CancellationToken token) => Task.FromResult("offline-token");
     public Task<AccessTokenLease> GetTokenLeaseAsync(EnvironmentProfile profile, CancellationToken token)
     {
         Acquisitions++;
-        return Task.FromResult(new AccessTokenLease("offline-token", DateTimeOffset.UtcNow.AddHours(1)) { Principal = "user:offline" });
+        return Task.FromResult(new AccessTokenLease("offline-token", DateTimeOffset.UtcNow.Add(Lifetime)) { Principal = Principal });
     }
     public Task SignInAsync(EnvironmentProfile profile, InteractiveSignInMethod method, Func<string, Task> instructions,
         CancellationToken token) => SignInAsync(profile, method, instructions, token, 0);

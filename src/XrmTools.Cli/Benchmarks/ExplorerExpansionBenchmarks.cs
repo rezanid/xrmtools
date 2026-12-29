@@ -67,8 +67,8 @@ public class ExplorerExpansionBenchmarks
         return children.Metadata.Columns.Length + children.Forms.Length + children.Views.Length;
     }
 
-    private static BackendRequest ExplorerRequest(string operation) =>
-        new() { Operation = operation, Environment = Profile.Name, Table = "account" };
+    private BackendRequest ExplorerRequest(string operation) =>
+        new() { Operation = operation, ProfileId = backend.ProfileId, Table = "account" };
 
     private async Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request, CancellationToken token)
     {

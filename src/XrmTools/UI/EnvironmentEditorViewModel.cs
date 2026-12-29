@@ -142,8 +142,12 @@ internal class EnvironmentEditorViewModel : ViewModelBase
             _ => "Global",
         };
 
-        _catalog = await _profiles!.ReadAsync();
-        var activeEnvironment = await _environmentProvider.GetActiveEnvironmentAsync(false);
+        LoadCatalog(await _profiles!.ReadAsync(), await _environmentProvider.GetActiveEnvironmentAsync(false), newEnvironment);
+    }
+
+    internal void LoadCatalog(CliProfileCatalog catalog, DataverseEnvironment? activeEnvironment, DataverseEnvironment? newEnvironment = null)
+    {
+        _catalog = catalog;
         Environments.Clear();
         _originalProfiles.Clear();
         foreach (var profile in _catalog.Profiles)
@@ -153,7 +157,7 @@ internal class EnvironmentEditorViewModel : ViewModelBase
             {
                 Name = environment.Name,
                 ConnectionString = environment.ConnectionString,
-                IsChecked = string.Equals(environment.Name, activeEnvironment?.Name, StringComparison.OrdinalIgnoreCase)
+                IsChecked = profile.Id is not null && profile.Id == activeEnvironment?.ProfileId
             };
             Environments.Add(model);
             _originalProfiles[model] = profile;
@@ -252,10 +256,14 @@ internal class EnvironmentEditorViewModel : ViewModelBase
 
         try
         {
-            _originalProfiles.TryGetValue(selected, out var saved);
-            var name = saved?.Name ?? selected.Name;
-            await _profiles.SignOutAsync(name);
-            TestResult = $"Sign-in reset for {name}.";
+            // A renamed row keeps its saved ID. Unsaved rows have no sign-in to reset.
+            if (!_originalProfiles.TryGetValue(selected, out var saved) || saved.Id is not { } id)
+            {
+                TestResult = "Save the environment before resetting its sign-in.";
+                return;
+            }
+            await _profiles.SignOutAsync(id);
+            TestResult = $"Sign-in reset for {saved.Name}.";
         }
         catch (InvalidOperationException ex)
         {
@@ -287,22 +295,27 @@ internal class EnvironmentEditorViewModel : ViewModelBase
             var options = await GeneralOptions.GetLiveInstanceAsync();
             var validated = new List<CliEnvironmentProfile>();
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string? current = null;
+            int? current = null;
+            int? activeIndex = null;
             CliEnvironmentProfile? active = null;
             foreach (var env in Environments)
             {
                 _originalProfiles.TryGetValue(env, out var original);
                 if (!names.Add(env.Name))
                     throw new ArgumentException($"The environment name '{env.Name}' is already in use.");
+                // Rows loaded from the catalog keep their IDs, so the backend can tell a rename or edit from a new profile.
                 var profile = _profiles!.CreateDraft(env.Name, env.ConnectionString, original);
-                validated.Add(profile);
-                if (catalog.Current is not null && string.Equals(original?.Name, catalog.Current, StringComparison.OrdinalIgnoreCase))
-                    current = profile.Name;
+                if (catalog.CurrentId is { } currentId && original?.Id == currentId)
+                    current = validated.Count;
                 if (env.IsChecked)
+                {
                     active = profile;
+                    activeIndex = validated.Count;
+                }
+                validated.Add(profile);
             }
             var global = options.CurrentEnvironmentStorage == SettingsStorageTypes.Options;
-            await _profiles!.SaveAsync(catalog.Revision, validated.ToArray(), global ? active?.Name ?? current : current);
+            await _profiles!.SaveAsync(catalog.Revision, validated.ToArray(), global ? activeIndex ?? current : current);
             if (!global && active is not null)
                 await _environmentProvider.SetActiveEnvironmentAsync(active.ToEnvironment(), false);
             else

@@ -113,7 +113,7 @@ public class SqlPlanningBenchmarks
         var request = new BackendRequest
         {
             Operation = "sql.page",
-            Environment = Profile.Name,
+            ProfileId = backend.ProfileId,
             OrganizationUrl = Profile.OrganizationUrl.AbsoluteUri,
             FetchXml = plan.Translation.FetchXml,
             EntitySet = plan.EntitySet,
@@ -233,7 +233,7 @@ public class SqlPlanningBenchmarks
         var request = new BackendRequest
         {
             Operation = "sql.plan",
-            Environment = Profile.Name,
+            ProfileId = backend.ProfileId,
             Sql = Query,
             SqlParameters = Query.Contains("@name", StringComparison.Ordinal)
                 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["name"] = "Example" }

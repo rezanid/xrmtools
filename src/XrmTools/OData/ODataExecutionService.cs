@@ -157,10 +157,12 @@ internal sealed class ODataExecutionService
     private readonly Func<DataverseEnvironment, HttpRequestMessage, CancellationToken, string?, Task<HttpResponseMessage>> send;
 
 #if !NET11_0_OR_GREATER
+    // The VSIX uses the backend's operation binding as the identity evidence: it changes with the profile, the
+    // signed-in principal or the sign-in revision, and the backend refuses to send a request under a stale binding.
     public ODataExecutionService(IEnvironmentSelection environments, IDataverseConnection connection)
         : this(environments.GetSelectedEnvironmentAsync,
-            (environment, token) => connection.GetPrincipalAsync(environment, true, token),
-            (environment, request, token, principal) => connection.SendAsync(environment, request, false, token, principal)) { }
+            async (environment, token) => await connection.PrepareAsync(environment, true, token).ConfigureAwait(false),
+            (environment, request, token, binding) => connection.SendAsync(environment, request, false, token, binding)) { }
 #endif
 
     internal ODataExecutionService(Func<Task<DataverseEnvironment?>> selectEnvironment,

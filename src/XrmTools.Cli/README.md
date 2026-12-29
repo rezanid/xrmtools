@@ -230,11 +230,14 @@ example an unknown column.
 
 The error object always has `code`, `message`, `suggestions`, and `retryable`. `retryable` means
 the **whole command** is safe to repeat without intervention. A transient error after streaming rows
-to stdout, saving a profile or starting interactive authentication is not retryable. A failed atomic
+to stdout, saving a profile or starting interactive authentication is not retryable, and neither is
+any error whose `outcome` is `unknown`. A failed atomic
 file export does not publish partial rows. The CLI does not automatically replay a failed request.
 When known, the error also has
 `httpStatus`, `correlationId`, `retryAfterSeconds`, `location` (`line` and `column` in the query),
-and `reason`. For sign-in, `reason` explains why interaction is needed: `noSession`,
+`outcome` and `reason`. `outcome` is present once the command resolved an environment: `notDispatched`
+(no request reached Dataverse), `responded` (Dataverse answered every request sent) or `unknown` (a
+request may have reached Dataverse without an answer; check its effect before repeating it). For sign-in, `reason` explains why interaction is needed: `noSession`,
 `accountUnavailable`, `accountAmbiguous`, `interactionRequired`, `additionalAction`,
 `consentRequired`, or `passwordExpired`. `provider` (`entra` or `dataverse`) identifies the service
 that reported `providerCode`, such as the Entra OAuth error `invalid_client` or a Dataverse code like
@@ -350,32 +353,44 @@ Explicit single-request captures are scoped to the document and authenticated id
 
 ## Local backend
 
-Launch the packaged CLI as `dotnet xrmtools.dll backend serve`. The backend accepts a UTF-8 JSON object per line on stdin and emits UTF-8 JSON events on stdout. Keep stdin open for the session. Its EOF stops the server and cancels outstanding requests. Start with `hello` and check that the reply has `version: 1`. Use a unique non-empty GUID in `id` for each active request. Events carry the same ID. `complete` and `error` are terminal. Send `{"id":"<request-guid>","operation":"cancel"}` to cancel an active request. A cancelled write may already have reached Dataverse.
+Launch the packaged CLI as `dotnet xrmtools.dll backend serve`. The backend accepts a UTF-8 JSON object per line on stdin and emits UTF-8 JSON events on stdout. Keep stdin open for the session. Its EOF stops the server and cancels outstanding requests. Use a unique non-empty GUID in `id` for each active request. Events carry the same ID. `complete` and `error` are terminal. Send `{"id":"<request-guid>","operation":"cancel"}` to cancel an active request.
+
+This is a private protocol between Visual Studio and the CLI bundled in the same extension, not a public API. Start with `{"id":"<guid>","operation":"hello","version":2}`. The reply is `complete` with `version: 2`. Any other version, or any request before a successful `hello`, returns `protocolMismatch` with the backend's own `version` and an instruction to reinstall or update Xrm Tools. There is no fallback protocol. A host that receives a different `version`, or no `version`, must stop using the process.
+
+Saved profiles are addressed by `profileId`, an immutable GUID that only this protocol exposes. A rename keeps it; removing a profile and saving another with the same name and URL produces a new ID that never inherits sign-in state. Operations that target a saved profile also accept `organizationUrl` and reject the request with `profileChanged` when the profile's URL no longer matches.
 
 | Operation | Request fields and behavior |
 | --- | --- |
-| `profiles.list` | Returns `catalog` with `profiles` in catalog order, `current`, and `revision`. |
-| `profiles.resolveUrl` | Takes `organizationUrl` and returns the first matching `profile` in catalog order. |
-| `profiles.use` | Takes `environment` and sets the CLI's current profile. A Visual Studio project or solution should supply its resolved profile explicitly to connection operations. |
-| `profiles.rename` | Takes `environment` and `newName`. The new name replaces the old name in place within the catalog. |
-| `profiles.save` | Takes the draft `profiles`, desired `current`, and the previously read `revision`. Commits the entire catalog in one replacement or rejects a stale revision. |
-| `profiles.import` | Takes `profiles` and optional `current`. Appends new names in input order, accepts an identical existing profile on a retry, rejects conflicting names, and preserves an existing current selection. |
-| `profiles.importVsix` | Takes `profiles`, optional `current`, and a Visual Studio settings source ID in `importSource`. Imports each source once, keeps both profiles when names conflict, and returns `renamedProfiles` and the resulting catalog. |
-| `profiles.test` | Takes an unsaved `profile`, optional `signInMethod` and `ownerWindow`. Returns `identity`. A user draft without an explicit method returns `signInRequired`; an explicit method uses an isolated draft sign-in cache. |
-| `auth.signIn`, `auth.signOut` | Take `environment`. Sign-in accepts `signInMethod` of `auto`, `browser`, `device-code`, or `wam`. Supply a live Windows HWND as a decimal integer in `ownerWindow` for hosted WAM. Display any `instruction` event to the user. |
-| `auth.identity` | Takes `environment` and acquires authentication silently. Returns the authenticated `principal` when available. |
-| `http.send` | Takes `environment`, `method`, and an organization-relative `path` under `/api/data/v9.2/`. Optional `headers` map names to arrays of values. Supply `upload: true` for a request body and optionally its `contentLength` in bytes. Supply `organizationUrl` or `expectedPrincipal` to reject requests when the selected profile's URL or authenticated identity has changed. |
+| `profiles.list` | Returns `catalog` with `profiles` in catalog order (each with `id`), `currentId`, `revision` and `vsixImports`. |
+| `profiles.use` | Takes `profileId` and sets the CLI's current profile. Selection never changes sign-in state. A Visual Studio project or solution should supply its resolved profile explicitly to connection operations. |
+| `profiles.save` | Takes the complete list of `profiles`, optional `currentIndex` into that list, and the previously read `revision`. A row with a saved `id` keeps that profile: a new name is a rename, and only an identity-related change (URL, method, client, tenant or application credential) invalidates its sign-in. A row without `id` is a new profile. Saved profiles missing from the list are removed. An unknown or repeated `id` is rejected. Commits the entire catalog in one replacement or rejects a stale revision with `profileChanged`. Omitting `currentIndex` clears the selection. |
+| `profiles.import` | Takes `profiles` without `id` and optional `currentIndex`. Appends new names in input order, accepts an identical existing profile on a retry, rejects conflicting names, and preserves an existing current selection. |
+| `profiles.importVsix` | Takes `profiles` without `id`, optional `currentIndex`, and a Visual Studio settings source ID in `importSource`. Imports each source once, keeps both profiles when names conflict, and returns `renamedProfiles` and the resulting catalog. |
+| `profiles.test` | Takes an unsaved `profile`, optional `signInMethod` and `ownerWindow`. Returns `identity`. The draft never shares sign-in state with a saved profile. A user draft without an explicit method returns `signInRequired`; an explicit method uses an isolated draft sign-in cache. |
+| `auth.prepare` | Takes `profileId`. Authenticates silently and returns an opaque `binding` to the profile, its sign-in revision and the signed-in identity, without a Dataverse request. With `verify: true` it also returns `identity` from WhoAmI, sent under that binding once and reused for later requests with the same binding. |
+| `auth.signIn`, `auth.signOut` | Take `profileId`. Sign-in accepts `signInMethod` of `auto`, `browser`, `device-code`, or `wam`, and returns the new `binding`. Supply a live Windows HWND as a decimal integer in `ownerWindow` for hosted WAM. Display any `instruction` event to the user. |
+| `http.send` | Takes `profileId`, `method`, and an organization-relative `path` under `/api/data/v9.2/`. Optional `headers` map names to arrays of values. Supply `upload: true` for a request body and optionally its `contentLength` in bytes. Supply a `binding` from `auth.prepare` or `auth.signIn` to send only if the profile, sign-in revision and identity are unchanged; silent token renewal for the same identity keeps a binding valid. |
+| `sql.plan`, `sql.page`, `explorer.*` | Take `profileId` and the operation's own fields. |
 
 Profiles in the protocol contain `name` and `organizationUrl`. Optional `userAuthentication` contains `clientId` and `tenantId` overrides. Optional `appAuthentication` contains `kind` (1 federated, 2 certificate, 3 client secret), `clientId`, `tenantId`, and the `credentials` prefix. For a client secret or certificate password, `appAuthentication.secretReference` can hold `source` (1 environment variable, 2 Windows Credential Manager) and `name`. Use at most one authentication object. Credential values stay out of the protocol.
 
-For `http.send`, connect to the pipe announced in the `upload` event, stream the body, and close the pipe to mark EOF. The `headers` event carries the HTTP `status`, response headers, and the download pipe name when there is a body. Read that pipe until EOF, then check the terminal event to distinguish success from a truncated transfer. Hosts can have multiple requests in flight. Connect to local byte-mode pipes in the direction indicated by the event. The server uses current-user-only pipes and keeps bearer tokens in the backend. A transport completion preserves HTTP error status codes for the caller. Before opening the upload pipe or sending HTTP, the backend can return `signInRequired` or `missingCredential`. The latter includes the profile name in `environment` and the missing source and name in `credentialReference`. `sql.page` and `profiles.test` also return `signInRequired` when Dataverse rejects the access token. Visual Studio only starts sign-in for explicit actions. Completion requests skip suggestions that require an unavailable connection.
+For `http.send`, connect to the pipe announced in the `upload` event, stream the body, and close the pipe to mark EOF. The `headers` event carries the HTTP `status`, response headers, and the download pipe name when there is a body. Read that pipe until EOF, then check the terminal event to distinguish success from a truncated transfer. Hosts can have multiple requests in flight. Connect to local byte-mode pipes in the direction indicated by the event. The server uses current-user-only pipes and keeps bearer tokens in the backend. A transport completion preserves HTTP error status codes for the caller.
+
+Every `error` event has `code` and a locally written `message`. When the failure concerns a saved or draft profile, `environment` names it. `outcome` states what the operation did to Dataverse:
+
+| `outcome` | Meaning | Host rule |
+| --- | --- | --- |
+| `notDispatched` | No request reached the HTTP handoff. | The request may be sent again, unless the host already streamed upload content. |
+| `responded` | Every request that was handed off returned response headers. | The result is known. Do not repeat a write because of the error code alone. |
+| `unknown` | A request was handed off without a response, for example after a timeout, cancellation or connection reset. | Assume it may have taken effect. Never replay a write automatically. |
+
+Codes include `signInRequired`, `missingCredential` (with `credentialReference`), `wamUnavailable`, `bindingChanged` (the environment's sign-in or identity changed after the operation was prepared; with `notDispatched` the request was not sent), `profileNotFound`, `profileChanged`, `tokenRejected`, `forbidden`, `throttled` and `dataverse` (with `httpStatus`, `correlationId` and `providerCode` when Dataverse supplied them), `authenticationFailed`, `network`, `timeout`, `configuration`, `connection`, `transport`, `cancelled`, `protocolMismatch` and `internal`. Remote messages, tokens and principals never appear in events. Visual Studio only starts sign-in for explicit actions, and only replays a `notDispatched` request whose content it has not streamed. Completion requests skip suggestions that require an unavailable connection.
 
 Send a Dataverse batch as a `POST` to `/api/data/v9.2/$batch` with a multipart body and matching `Content-Type` header. `DataverseBatchContent` writes operations and change sets incrementally from .NET. The backend streams the multipart response unchanged, including the status of each operation. Clients should inspect the individual responses. The backend does not automatically replay writes or batches.
 
-The catalog is written to `profiles/catalog.json` ([upgrade notes](#upgrading-an-existing-profile-directory)). The backend still speaks v1: `profiles.save` matches names in the supplied revision. An unmatched name is a new profile, not a rename inferred from the URL or list position. Use `profiles.rename` or CLI `env rename` for an identity-preserving rename.
+The catalog is written to `profiles/catalog.json` ([upgrade notes](#upgrading-an-existing-profile-directory)). Its format did not change for protocol version 2.
 
 Visual Studio uses the backend bundled with the extension. It imports existing environment options once per Visual Studio settings instance. Successful imports are silent, and a notification reports naming conflicts or profiles that could not be converted. Environment-variable and Windows Credential Manager references are preserved, and migrated literal app secrets are stored in the Windows credential store. Prefer one profile per Dataverse URL for project or solution settings that store only the URL. If there are several profiles at that URL, resolution uses the first match in catalog order.
-
 ### Backend benchmarks
 
 From `src/XrmTools.Cli`, run the dedicated BenchmarkDotNet project:

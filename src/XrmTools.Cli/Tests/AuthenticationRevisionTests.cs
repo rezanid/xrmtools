@@ -337,10 +337,10 @@ public sealed class AuthenticationRevisionTests
         var revision = revisions.ForProfile(saved);
         var initial = revision.Value;
         var snapshot = await store.ReadCatalogAsync(token);
-        await store.SaveAsync(snapshot.Revision, [new("Dev", saved.OrganizationUrl)], "dev", token);
+        await store.SaveAsync(snapshot.Revision, [new(saved.Id, new("Dev", saved.OrganizationUrl))], 0, token);
         Assert.Equal(saved, await store.FindAsync("Dev", token));
         Assert.Equal(initial, revision.Value);
-        await store.SaveAsync((await store.ReadCatalogAsync(token)).Revision, [new("DEV", saved.OrganizationUrl)], "Dev", token);
+        await store.SaveAsync((await store.ReadCatalogAsync(token)).Revision, [new(saved.Id, new("DEV", saved.OrganizationUrl))], 0, token);
         var cosmetic = (await store.FindAsync("dev", token))!;
         Assert.Equal(saved.AuthenticationPartition, cosmetic.AuthenticationPartition);
 
@@ -364,7 +364,7 @@ public sealed class AuthenticationRevisionTests
         {
             var before = revision.Value;
             snapshot = await store.ReadCatalogAsync(token);
-            await store.SaveAsync(snapshot.Revision, [edit], "Dev", token);
+            await store.SaveAsync(snapshot.Revision, [new(saved.Id, edit)], 0, token);
             var after = (await store.FindAsync("Dev", token))!;
             Assert.Equal(saved.Id, after.Id);
             Assert.True(partitions.Add(after.AuthenticationPartition));
@@ -391,7 +391,7 @@ public sealed class AuthenticationRevisionTests
         var catalog = await store.ReadCatalogAsync(token);
         var changed = new EnvironmentProfile("Dev", Fakes.Profile.OrganizationUrl,
             userAuthentication: new UserAuthenticationProfile(Guid.NewGuid()));
-        await store.SaveAsync(catalog.Revision, [changed, other], catalog.Current, token);
+        await store.SaveAsync(catalog.Revision, [new(dev.Id, changed), new(other.Id, other)], 1, token);
         Assert.NotEqual(devRevision, revisions.ForProfile(dev).Value);
         Assert.Equal(otherRevision, revisions.ForProfile(other).Value);
     }
@@ -495,7 +495,7 @@ public sealed class AuthenticationRevisionTests
         var connections = new BackendConnections(http, _ => authentication, revisions, async (profile, ct) =>
         {
             checks++;
-            return profile == await profiles.FindAsync(profile.Name, ct);
+            return RevisionedEnvironmentAuthentication.IsSameIdentity(profile, await profiles.FindAsync(profile.Id, ct));
         });
         await connections.GetTokenLeaseAsync(original, token);
         await connections.GetTokenLeaseAsync(original, token);
@@ -503,7 +503,7 @@ public sealed class AuthenticationRevisionTests
         var changed = new EnvironmentProfile("Dev", original.OrganizationUrl,
             userAuthentication: new UserAuthenticationProfile(Guid.NewGuid()));
         var catalog = await profiles.ReadCatalogAsync(token);
-        await profiles.SaveAsync(catalog.Revision, [changed], catalog.Current, token);
+        await profiles.SaveAsync(catalog.Revision, [new(original.Id, changed)], 0, token);
         await Assert.ThrowsAsync<ProfileConflictException>(() => connections.GetTokenLeaseAsync(original, token));
         await connections.GetTokenLeaseAsync((await profiles.FindAsync(changed.Name, token))!, token);
         Assert.Equal(3, checks);

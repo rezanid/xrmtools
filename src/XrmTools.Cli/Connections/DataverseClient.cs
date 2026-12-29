@@ -13,7 +13,12 @@ public interface IDataverseConnection
 
 public sealed class DataverseClient(HttpClient http, IEnvironmentAccessTokenProvider authentication) : IDataverseConnection
 {
-    public async Task<WhoAmIResult> WhoAmIAsync(EnvironmentProfile profile, CancellationToken cancellationToken)
+    public Task<WhoAmIResult> WhoAmIAsync(EnvironmentProfile profile, CancellationToken cancellationToken) =>
+        WhoAmIAsync((request, token) => new DataverseWebApi(http, authentication).SendAsync(profile, request, token), cancellationToken);
+
+    /// <summary>Runs WhoAmI through a caller-supplied sender, for example one that enforces an operation binding.</summary>
+    internal static async Task<WhoAmIResult> WhoAmIAsync(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, DataverseWebApi.ApiRoot + "WhoAmI");
 
@@ -22,8 +27,7 @@ public sealed class DataverseClient(HttpClient http, IEnvironmentAccessTokenProv
 
         try
         {
-            using var response = await new DataverseWebApi(http, authentication).SendAsync(profile, request, timeout.Token)
-                .ConfigureAwait(false);
+            using var response = await send(request, timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 // A post-dispatch rejection keeps its status, request ID and service code; it is not a sign-in challenge.

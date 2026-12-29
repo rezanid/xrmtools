@@ -18,7 +18,7 @@ public class ODataExecutionServiceTests
     public ODataExecutionServiceTests()
     {
         selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(environment);
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
             .ReturnsAsync("user:tenant:alice");
         connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
             .ReturnsAsync(() => HttpResponse(200));
@@ -31,7 +31,7 @@ public class ODataExecutionServiceTests
         var document = ODataDocument.Parse("GET /WhoAmI");
         await service.SendAsync(document, document.Requests[0], environment, TestContext.Current.CancellationToken);
         await service.SendAsync(document, document.Requests[0], environment, TestContext.Current.CancellationToken);
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()), Times.Exactly(2));
         connection.Verify(t => t.SendAsync(environment, It.Is<HttpRequestMessage>(m => m.Headers.Authorization == null), false, It.IsAny<CancellationToken>(), "user:tenant:alice"), Times.Exactly(2));
     }
 
@@ -48,7 +48,7 @@ public class ODataExecutionServiceTests
     public async Task ValidatesDestinationBeforeAuthentication()
     {
         await Assert.ThrowsAsync<InvalidOperationException>(() => SendAsync("GET https://other.example/api/data/v9.2/WhoAmI", TestContext.Current.CancellationToken));
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public class ODataExecutionServiceTests
         await Assert.ThrowsAsync<FormatException>(() => new ODataExecutionService(selection.Object, connection.Object)
             .SendAsync(document, document.Requests[0], environment, TestContext.Current.CancellationToken));
 
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
     }
 
@@ -73,7 +73,7 @@ public class ODataExecutionServiceTests
     [Fact]
     public async Task StopsWhenBackendRequiresSignIn()
     {
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ThrowsAsync(new CliBackendException("signInRequired", "Sign in first."));
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ThrowsAsync(new CliBackendException("signInRequired", "Sign in first."));
         await Assert.ThrowsAsync<CliBackendException>(() => SendAsync("GET /WhoAmI", TestContext.Current.CancellationToken));
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
     }
@@ -84,14 +84,14 @@ public class ODataExecutionServiceTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendAsync("GET /WhoAmI", cts.Token));
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task CancellationDuringAuthenticationPreventsDispatch()
     {
         using var cts = new CancellationTokenSource();
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
             .Returns(() => { cts.Cancel(); return Task.FromResult("user:tenant:alice"); });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendAsync("POST /new_Api", cts.Token));
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
@@ -111,7 +111,7 @@ public class ODataExecutionServiceTests
     {
         selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync((DataverseEnvironment)null);
         await Assert.ThrowsAsync<InvalidOperationException>(() => SendAsync("GET /WhoAmI", TestContext.Current.CancellationToken));
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
 

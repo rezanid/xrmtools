@@ -3,6 +3,7 @@ namespace XrmTools.Tests.UI;
 using CommunityToolkit.Mvvm.Input;
 using Moq;
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -41,12 +42,15 @@ public class EnvironmentEditorViewModelTests
     public async Task Disconnect_PreventsConcurrentEditsAndReenablesActionsAfterCompletion()
     {
         var completion = new TaskCompletionSource<bool>();
+        var id = Guid.NewGuid();
         var profiles = new Mock<IEnvironmentProfileEditor>();
-        profiles.Setup(c => c.SignOutAsync("New Environment", It.IsAny<CancellationToken>()))
+        profiles.Setup(c => c.SignOutAsync(id, It.IsAny<CancellationToken>()))
             .Returns(completion.Task);
         var vm = new EnvironmentEditorViewModel(null, profiles.Object);
-        vm.AddEnvironmentCommand.Execute(null);
-        vm.SelectedEnvironment.EnvironmentUrl = "https://contoso.crm.dynamics.com";
+        vm.LoadCatalog(new CliProfileCatalog(Guid.NewGuid(), null,
+            [new CliEnvironmentProfile("Dev", "https://contoso.crm.dynamics.com/", null, null) { Id = id }], null), null);
+        // An unsaved rename still resets the saved profile, found by its ID rather than the edited name.
+        vm.SelectedEnvironment.Name = "Renamed";
 
         var operation = ((IAsyncRelayCommand)vm.ResetSignInCommand).ExecuteAsync(null);
         Assert.False(vm.IsIdle);
@@ -61,8 +65,64 @@ public class EnvironmentEditorViewModelTests
         Assert.True(vm.IsIdle);
         Assert.True(vm.AddEnvironmentCommand.CanExecute(null));
         Assert.True(vm.SaveCommand.CanExecute(null));
-        Assert.Contains("Sign-in reset", vm.TestResult);
-        profiles.Verify(f => f.SignOutAsync("New Environment", It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal("Sign-in reset for Dev.", vm.TestResult);
+        profiles.Verify(f => f.SignOutAsync(id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ResetSignInForAnUnsavedEnvironmentAsksToSaveFirst()
+    {
+        var profiles = new Mock<IEnvironmentProfileEditor>(MockBehavior.Strict);
+        var vm = new EnvironmentEditorViewModel(null, profiles.Object);
+        vm.AddEnvironmentCommand.Execute(null);
+        vm.SelectedEnvironment.EnvironmentUrl = "https://contoso.crm.dynamics.com";
+        await ((IAsyncRelayCommand)vm.ResetSignInCommand).ExecuteAsync(null);
+        Assert.Equal("Save the environment before resetting its sign-in.", vm.TestResult);
+    }
+
+    [Fact]
+    public void LoadedProfilesAreCheckedByIdentityNotName()
+    {
+        var active = Guid.NewGuid();
+        var vm = new EnvironmentEditorViewModel(null, Mock.Of<IEnvironmentProfileEditor>());
+        vm.LoadCatalog(new CliProfileCatalog(Guid.NewGuid(), active,
+        [
+            new CliEnvironmentProfile("Dev", "https://contoso.crm.dynamics.com/", null, null) { Id = Guid.NewGuid() },
+            new CliEnvironmentProfile("dev", "https://contoso.crm.dynamics.com/", null, null) { Id = active }
+        ], null), new DataverseEnvironment { Name = "Dev", ConnectionString = "https://contoso.crm.dynamics.com/", ProfileId = active });
+        Assert.Equal([false, true], vm.Environments.Select(environment => environment.IsChecked));
+    }
+
+    [Fact]
+    public void DraftsKeepTheSavedIdentityForRenamesAndCredentialEdits()
+    {
+        var id = Guid.NewGuid();
+        var original = new CliEnvironmentProfile("Dev", "https://contoso.crm.dynamics.com/", null, null) { Id = id };
+        var profiles = CreateProfiles();
+        Assert.Equal(id, profiles.CreateDraft("Renamed", "https://contoso.crm.dynamics.com", original).Id);
+        Assert.Equal(id, profiles.CreateDraft("Dev", "TenantId=7a1c6c69-54eb-43d4-97cf-641dea14de61;Url=https://contoso.crm.dynamics.com", original).Id);
+        Assert.Null(profiles.CreateDraft("Dev", "https://contoso.crm.dynamics.com").Id);
+        Assert.Equal(id, original.ToEnvironment().ProfileId);
+    }
+
+    [Fact]
+    public void BackendErrorsKeepDispatchOutcomeAndOnlyUnsentRequestsAreReplayable()
+    {
+        var reply = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            code = "tokenRejected", message = "Rejected.", outcome = "responded", httpStatus = 401,
+            correlationId = "44444444-4444-4444-4444-444444444444"
+        });
+        var responded = Assert.IsType<CliBackendException>(CliBackendClient.GetOperationError(reply, CancellationToken.None));
+        Assert.Equal(("responded", 401, Guid.Parse("44444444-4444-4444-4444-444444444444")),
+            (responded.Outcome, responded.HttpStatus.Value, responded.CorrelationId.Value));
+        Assert.False(responded.IsReplayable);
+
+        var unsent = new CliBackendException("signInRequired", "Sign in.") { Outcome = "notDispatched" };
+        Assert.True(unsent.IsReplayable);
+        unsent.InputConsumed = true;
+        Assert.False(unsent.IsReplayable);
+        Assert.False(new CliBackendException("signInRequired", "Sign in.").IsReplayable);
     }
 
     [Theory]

@@ -45,7 +45,7 @@ public sealed class SqlPlanningParityTests
         var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["name"] = "Example" };
         var reply = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name, Sql = sql, SqlParameters = parameters
+            Operation = "sql.plan", ProfileId = backend.ProfileId, Sql = sql, SqlParameters = parameters
         });
         Assert.Equal("complete", reply.Kind);
         var plan = Assert.IsType<SqlPreparedQuery>(reply.SqlPlan);
@@ -87,7 +87,7 @@ public sealed class SqlPlanningParityTests
         using var error = JsonDocument.Parse(cli.Error);
         var cliDiagnostic = error.RootElement.GetProperty("error").GetProperty("message").GetString();
         if (expectedMessage.Length != 0) Assert.Contains(expectedMessage, cliDiagnostic);
-        var reply = await backend.CallAsync(new() { Operation = "sql.plan", Environment = Fakes.Profile.Name, Sql = sql });
+        var reply = await backend.CallAsync(new() { Operation = "sql.plan", ProfileId = backend.ProfileId, Sql = sql });
         Assert.Equal("error", reply.Kind);
         Assert.Equal("configuration", reply.Code);
         var backendMessage = reply.Message ?? throw new InvalidOperationException("The backend omitted the diagnostic.");
@@ -114,7 +114,7 @@ public sealed class SqlPlanningParityTests
         Assert.Contains("Supply a value for SQL parameter @name", cliMissing.Error);
         var backendMissing = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name, Sql = SimpleQuery
+            Operation = "sql.plan", ProfileId = backend.ProfileId, Sql = SimpleQuery
         });
         Assert.Equal("error", backendMissing.Kind);
         Assert.Contains("Supply a value for SQL parameter @name", backendMissing.Message);

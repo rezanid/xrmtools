@@ -23,13 +23,15 @@ internal sealed record CliError(string Code, string Message, string[] Suggestion
     public string? ProviderCode { get; init; }
     public int[]? EntraCodes { get; init; }
     public int? RetryAfterSeconds { get; init; }
+    /// <summary>Whether a Dataverse request was sent. Present only when the command resolved an environment.</summary>
+    public string? Outcome { get; init; }
 }
 internal sealed record CliErrorEnvelope(CliError Error);
 
 internal static class CliErrors
 {
     internal const string Schema = """
-        {"type":"object","properties":{"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"},"suggestions":{"type":"array","items":{"type":"string"}},"retryable":{"type":"boolean"},"httpStatus":{"type":"integer","minimum":100,"maximum":599},"location":{"type":"object","properties":{"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1}},"required":["line","column"],"additionalProperties":false},"correlationId":{"type":"string","format":"uuid"},"reason":{"type":"string","enum":["noSession","accountUnavailable","accountAmbiguous","interactionRequired","additionalAction","consentRequired","passwordExpired","environmentVariable","windowsCredential","brokerFailed","identityUnavailable"]},"provider":{"type":"string","enum":["entra","dataverse"]},"providerCode":{"type":"string","maxLength":64},"entraCodes":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":8},"retryAfterSeconds":{"type":"integer","minimum":0,"maximum":3600}},"required":["code","message","suggestions","retryable"],"additionalProperties":false}},"required":["error"],"additionalProperties":false}
+        {"type":"object","properties":{"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"},"suggestions":{"type":"array","items":{"type":"string"}},"retryable":{"type":"boolean"},"httpStatus":{"type":"integer","minimum":100,"maximum":599},"location":{"type":"object","properties":{"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1}},"required":["line","column"],"additionalProperties":false},"correlationId":{"type":"string","format":"uuid"},"reason":{"type":"string","enum":["noSession","accountUnavailable","accountAmbiguous","interactionRequired","additionalAction","consentRequired","passwordExpired","environmentVariable","windowsCredential","brokerFailed","identityUnavailable"]},"provider":{"type":"string","enum":["entra","dataverse"]},"providerCode":{"type":"string","maxLength":64},"entraCodes":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":8},"retryAfterSeconds":{"type":"integer","minimum":0,"maximum":3600},"outcome":{"type":"string","enum":["notDispatched","responded","unknown"]}},"required":["code","message","suggestions","retryable"],"additionalProperties":false}},"required":["error"],"additionalProperties":false}
         """;
 
     private const string AggregateLimit = "0x8004e023";
@@ -43,6 +45,16 @@ internal static class CliErrors
             detail = detail with { Retryable = false, Message = $"Environment '{added.Name}' was saved. {detail.Message}" };
         else if (detail.Retryable && (invocation?.AuthenticationMayChange == true || !isOutputFile && invocation?.HasStreamedRows == true))
             detail = detail with { Retryable = false };
+        if (invocation is { Target: not null })
+        {
+            var outcome = invocation.Dispatch.Outcome;
+            // A request that may have reached Dataverse may have applied a write; never advertise repeating it.
+            detail = detail with
+            {
+                Outcome = DispatchEvidence.Name(outcome),
+                Retryable = detail.Retryable && outcome != DispatchOutcome.Unknown
+            };
+        }
         var message = machine ? JsonSerializer.Serialize(new CliErrorEnvelope(detail), CliResultJson.Default.CliErrorEnvelope)
             : FormatHuman(detail);
         try { await error.WriteLineAsync(message); }
@@ -251,6 +263,8 @@ internal static class CliErrors
             facts.Add(FormattableString.Invariant($"retry after {delay}s"));
         if (detail.CorrelationId is { } id)
             facts.Add($"correlation ID {id:D}");
+        if (detail.Outcome == "unknown")
+            facts.Add("a request may have reached Dataverse");
         if (facts.Count != 0)
             text.Append(" (").AppendJoin("; ", facts).Append(')');
         return text.ToString();

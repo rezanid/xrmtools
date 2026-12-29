@@ -12,13 +12,18 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.VisualStudio.Threading;
 using XrmTools.Options;
 
 [Export]
 internal sealed class CliBackendClient : IDisposable
 {
+    /// <summary>The private protocol shared with the bundled backend. Both ship in the same VSIX.</summary>
+    internal const int ProtocolVersion = 2;
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(30);
     private readonly object lifecycle = new();
     private Session? session;
+    private CliBackendException? incompatible;
     private bool disposed;
 
     public Task<JsonElement> CallAsync(string operation, object arguments, CancellationToken token) =>
@@ -28,6 +33,21 @@ internal sealed class CliBackendClient : IDisposable
     {
         token.ThrowIfCancellationRequested();
         var active = await GetSessionAsync(token).ConfigureAwait(false);
+        try { await active.Ready.WithCancellation(token).ConfigureAwait(false); }
+        catch (CliBackendException error) when (error.Code == "protocolMismatch")
+        {
+            // A mismatched installation stays mismatched. Do not relaunch the backend for every caller.
+            lock (lifecycle)
+            {
+                incompatible = error;
+                if (ReferenceEquals(session, active))
+                {
+                    session = null;
+                    active.Dispose();
+                }
+            }
+            throw;
+        }
         return await active.CallAsync(operation, arguments, onEvent, token).ConfigureAwait(false);
     }
 
@@ -37,11 +57,18 @@ internal sealed class CliBackendClient : IDisposable
         if (code == "cancelled")
             return new OperationCanceledException("The Dataverse operation was cancelled.", token);
         var message = reply.GetProperty("message").GetString();
-        if (code == "missingCredential" && reply.TryGetProperty("credentialReference", out var reference))
-            return new CliCredentialException(reply.GetProperty("environment").GetString(), reference.GetProperty("source").GetInt32(),
-                reference.GetProperty("name").GetString(), message);
-        return new CliBackendException(code, message);
+        CliBackendException error = code == "missingCredential" && reply.TryGetProperty("credentialReference", out var reference)
+            ? new CliCredentialException(reply.GetProperty("environment").GetString(), reference.GetProperty("source").GetInt32(),
+                reference.GetProperty("name").GetString(), message)
+            : new CliBackendException(code, message);
+        error.Outcome = reply.TryGetProperty("outcome", out var outcome) ? outcome.GetString() : null;
+        error.HttpStatus = reply.TryGetProperty("httpStatus", out var status) ? status.GetInt32() : null;
+        error.CorrelationId = reply.TryGetProperty("correlationId", out var correlation) ? correlation.GetGuid() : null;
+        return error;
     }
+
+    internal static CliBackendException ProtocolMismatch() => new("protocolMismatch",
+        "Visual Studio and the bundled Xrm Tools CLI use different backend protocol versions. Reinstall or update Xrm Tools, then restart Visual Studio.");
 
     private async Task<Session> GetSessionAsync(CancellationToken token)
     {
@@ -49,6 +76,8 @@ internal sealed class CliBackendClient : IDisposable
         {
             if (disposed)
                 throw new ObjectDisposedException(nameof(CliBackendClient));
+            if (incompatible is not null)
+                throw new CliBackendException(incompatible.Code, incompatible.Message);
             if (session?.IsRunning == true)
                 return session;
         }
@@ -63,6 +92,8 @@ internal sealed class CliBackendClient : IDisposable
         {
             if (disposed)
                 throw new ObjectDisposedException(nameof(CliBackendClient));
+            if (incompatible is not null)
+                throw new CliBackendException(incompatible.Code, incompatible.Message);
             if (session?.IsRunning != true)
             {
                 session?.Dispose();
@@ -140,9 +171,30 @@ internal sealed class CliBackendClient : IDisposable
             process.ErrorDataReceived += (_, _) => { };
             process.BeginErrorReadLine();
             _ = ReadAsync();
+            Ready = HandshakeAsync();
         }
 
+        /// <summary>Completes once the backend confirms the protocol. Every other request waits for it.</summary>
+        public Task Ready { get; }
+
         public bool IsRunning => !stopped && !process.HasExited;
+
+        private async Task HandshakeAsync()
+        {
+            using var timeout = new CancellationTokenSource(HandshakeTimeout);
+            JsonElement reply;
+            try { reply = await CallAsync("hello", new { version = ProtocolVersion }, null, timeout.Token).ConfigureAwait(false); }
+            catch (CliBackendException error) when (error.Code == "protocolMismatch") { throw ProtocolMismatch(); }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                Dispose();
+                throw new CliBackendException("backendUnavailable", "The Dataverse CLI backend did not start in time. Check the Xrm Tools output for details.");
+            }
+            // An older backend ignores the requested version and reports its own.
+            if (!reply.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
+                version.GetInt32() != ProtocolVersion)
+                throw ProtocolMismatch();
+        }
 
         public async Task<JsonElement> CallAsync(string operation, object arguments, Func<JsonElement, Task>? onEvent, CancellationToken token)
         {
@@ -280,6 +332,14 @@ internal class CliBackendException(string? code, string? message)
     : InvalidOperationException(message ?? "The Dataverse CLI backend could not complete the operation.")
 {
     public string? Code { get; } = code;
+    /// <summary><c>notDispatched</c>, <c>responded</c> or <c>unknown</c> when the backend reported the Dataverse outcome.</summary>
+    public string? Outcome { get; internal set; }
+    public int? HttpStatus { get; internal set; }
+    public Guid? CorrelationId { get; internal set; }
+    /// <summary>Set once request content started streaming. Such a request cannot be sent again.</summary>
+    public bool InputConsumed { get; internal set; }
+    /// <summary>True only when no Dataverse request was sent and the request can be rebuilt unchanged.</summary>
+    public bool IsReplayable => Outcome == "notDispatched" && !InputConsumed;
 }
 
 internal sealed class CliCredentialException(string? environment, int source, string? referenceName, string? message)

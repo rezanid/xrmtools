@@ -92,12 +92,12 @@ public class SqlEditorPathBenchmarks
     {
         var reply = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Profile.Name, Sql = "SELECT name FROM account ORDER BY name"
+            Operation = "sql.plan", ProfileId = backend.ProfileId, Sql = "SELECT name FROM account ORDER BY name"
         });
         var plan = reply.SqlPlan ?? throw new InvalidOperationException(reply.Message);
         return new()
         {
-            Operation = "sql.page", Environment = Profile.Name, OrganizationUrl = Profile.OrganizationUrl.AbsoluteUri,
+            Operation = "sql.page", ProfileId = backend.ProfileId, OrganizationUrl = Profile.OrganizationUrl.AbsoluteUri,
             FetchXml = plan.Translation.FetchXml, EntitySet = plan.EntitySet, Columns = plan.Columns.Select(c => c.Name).ToArray()
         };
     }

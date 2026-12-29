@@ -51,6 +51,7 @@ internal sealed class CliApplication(string version, CliGroup[] groups)
                     if (command is null)
                         throw new CliUsageException("Select a resource and action.");
                     context = CliParser.Parse(command, args.AsSpan(consumed), output, error, cancellationToken);
+                    context.Invocation.Dispatch.Track();
                     if (command.Outputs is null)
                         await command.Execute(context);
                     else

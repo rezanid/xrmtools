@@ -155,7 +155,8 @@ internal abstract class XrmCompletionSourceBase(
     }
 
     private static bool IsUnavailable(CliBackendException error) =>
-        error.Code is "missingCredential" or "signInRequired" or "configuration" or "backendUnavailable";
+        error.Code is "missingCredential" or "signInRequired" or "tokenRejected" or "configuration" or "backendUnavailable" or
+            "profileNotFound" or "profileChanged" or "protocolMismatch";
 
     private CompletionItem ToCompletionItem(EntityMetadata entity)
     {

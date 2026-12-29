@@ -32,7 +32,7 @@ public class ODataChainingExecutionTests
         var session = Captured(document, "{\"url\":\"https://other.example/api/data/v9.2/accounts\"}", "principal");
         var run = session.Begin(document, document.Requests[1], environment);
         await Assert.ThrowsAsync<InvalidOperationException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, session, run));
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
     }
 
@@ -43,7 +43,7 @@ public class ODataChainingExecutionTests
         var session = Captured(document, "{\"value\":\"one\\ntwo\"}", "principal");
         var run = session.Begin(document, document.Requests[1], environment);
         await Assert.ThrowsAsync<FormatException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, session, run));
-        connection.Verify(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        connection.Verify(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
     }
 
@@ -55,7 +55,7 @@ public class ODataChainingExecutionTests
         var document = ODataDocument.Parse("# @name a\nGET /WhoAmI\n### Next\nGET /accounts({{a.response.body.$.id}})");
         var session = Captured(document, "{\"id\":\"123\"}", principal);
         var run = session.Begin(document, document.Requests[1], environment);
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, session, run));
         Assert.Contains("identity", error.Message);
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
@@ -68,7 +68,7 @@ public class ODataChainingExecutionTests
         var document = ODataDocument.Parse("# @name a\nGET /WhoAmI\n### Next\nGET /accounts({{a.response.body.$.id}})");
         var session = Captured(document, "{\"id\":\"123\"}", principal);
         var run = session.Begin(document, document.Requests[1], environment);
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(principal);
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(principal);
         await Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, session, run);
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.Is<HttpRequestMessage>(r => r.RequestUri.AbsolutePath.EndsWith("/accounts(123)")), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Once);
     }
@@ -80,7 +80,7 @@ public class ODataChainingExecutionTests
         var document = ODataDocument.Parse("# @name a\nGET /WhoAmI\n### Next\nGET /accounts({{a.response.body.$.id}})");
         var session = Captured(document, "{\"id\":\"123\"}", principal);
         var run = session.Begin(document, document.Requests[1], environment);
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
             .Returns(() => { session.Begin(document, document.Requests[0], environment); return Task.FromResult(principal); });
         await Assert.ThrowsAsync<InvalidOperationException>(() => Service().SendAsync(document, document.Requests[1], environment, CancellationToken.None, session, run));
         connection.Verify(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()), Times.Never);
@@ -96,7 +96,7 @@ public class ODataChainingExecutionTests
         var session = Captured(document, "old", "principal");
         var run = session.Begin(document, document.Requests[0], environment);
         Assert.Null(session.Get("a"));
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
         connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>())).ReturnsAsync(() => HttpResponse(statusCode));
         var response = await Service().SendAsync(document, document.Requests[0], environment, CancellationToken.None, session, run);
         Assert.Equal(expected, response.CanCapture);
@@ -110,7 +110,7 @@ public class ODataChainingExecutionTests
         var run = session.Begin(document, document.Requests[0], environment);
         var other = new DataverseEnvironment { ConnectionString = "Url=https://other.crm.dynamics.com;TenantId=tenant" };
         selection.SetupSequence(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(environment).ReturnsAsync(environment).ReturnsAsync(other);
-        connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
+        connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
         var response = await Service().SendAsync(document, document.Requests[0], environment, CancellationToken.None, session, run);
         Assert.Equal(200, response.StatusCode);
         Assert.False(response.CanCapture);

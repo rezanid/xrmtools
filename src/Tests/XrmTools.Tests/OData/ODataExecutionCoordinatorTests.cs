@@ -340,7 +340,7 @@ public class ODataExecutionCoordinatorTests
             var selection = new Mock<IEnvironmentSelection>();
             selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(Environment);
             var connection = new Mock<IDataverseConnection>();
-            connection.Setup(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
+            connection.Setup(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>())).ReturnsAsync(UserPrincipal("alice"));
             connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))
                 .ReturnsAsync(() => HttpResponse(200, new string('x', ODataTransport.PreviewLimit + 1)));
             var coordinator = first.GetCoordinator(new ODataExecutionService(selection.Object, connection.Object));
@@ -371,7 +371,7 @@ public class ODataExecutionCoordinatorTests
         var selection = new Mock<IEnvironmentSelection>();
         selection.Setup(s => s.GetSelectedEnvironmentAsync()).ReturnsAsync(Environment);
         var connection = new Mock<IDataverseConnection>();
-        connection.SetupSequence(a => a.GetPrincipalAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+        connection.SetupSequence(a => a.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
             .ReturnsAsync(UserPrincipal("alice")).ReturnsAsync(UserPrincipal(matching ? "alice" : "bob"));
         var targets = new List<string>();
         connection.Setup(t => t.SendAsync(It.IsAny<DataverseEnvironment>(), It.IsAny<HttpRequestMessage>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<string>()))

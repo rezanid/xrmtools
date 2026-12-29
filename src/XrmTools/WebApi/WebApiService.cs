@@ -46,7 +46,7 @@ internal class WebApiService(
         CancellationToken cancellationToken)
     {
         if (request == null) throw new ArgumentNullException(nameof(request));
-        var sessionKey = $"{environment.Name}\n{environment.Url}";
+        var sessionKey = $"{environment.ProfileId:N}\n{environment.Url}";
 
         // Session token used by elastic tables to enable strong consistency
         // See https://learn.microsoft.com/power-apps/developer/data-platform/use-elastic-tables?tabs=webapi#sending-the-session-token

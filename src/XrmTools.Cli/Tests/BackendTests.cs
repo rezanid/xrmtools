@@ -50,7 +50,7 @@ public sealed class BackendTests
         });
         var request = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT TOP (10) c.*, a.* FROM contact AS c LEFT JOIN account AS a ON c.parentcustomerid = a.accountid"
         };
         var plan = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request)).SqlPlan);
@@ -64,7 +64,7 @@ public sealed class BackendTests
         using var output = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new BackendRequest
         {
-            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            Operation = "sql.page", ProfileId = backend.ProfileId, EntitySet = plan.EntitySet,
             FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
         }, null, output));
         using var json = JsonDocument.Parse(output.ToArray());
@@ -96,7 +96,7 @@ public sealed class BackendTests
         });
         var request = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT c.*, c.fullname AS extra FROM contact AS c"
         };
         var reply = await backend.CallAsync(request);
@@ -106,7 +106,7 @@ public sealed class BackendTests
         using var output = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new BackendRequest
         {
-            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            Operation = "sql.page", ProfileId = backend.ProfileId, EntitySet = plan.EntitySet,
             FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
         }, null, output));
         using var json = JsonDocument.Parse(output.ToArray());
@@ -155,14 +155,14 @@ public sealed class BackendTests
         });
         var reply = await backend.CallAsync(new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT c.fullname, c.parentcustomerid AS customer, c.ownerid AS owner FROM contact AS c"
         });
         var plan = Assert.IsType<Sql.SqlPreparedQuery>(reply.SqlPlan);
         using var output = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new BackendRequest
         {
-            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            Operation = "sql.page", ProfileId = backend.ProfileId, EntitySet = plan.EntitySet,
             FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
         }, null, output));
         using var json = JsonDocument.Parse(output.ToArray());
@@ -203,7 +203,7 @@ public sealed class BackendTests
         });
         var reply = await backend.CallAsync(new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Operation = "sql.plan", ProfileId = backend.ProfileId, SqlCodeGeneration = true,
             Sql = "SELECT TOP 1 c.fullname, a.primarycontactid AS manager FROM contact AS c " +
                   "LEFT JOIN account AS a ON c.parentcustomerid = a.accountid"
         });
@@ -242,7 +242,7 @@ public sealed class BackendTests
         });
         var planReply = await backend.CallAsync(new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT c.fullname, c.new_interests AS interests FROM contact AS c WHERE CONTAINS_CHOICES(c.new_interests, 1)"
         });
         var plan = Assert.IsType<Sql.SqlPreparedQuery>(planReply.SqlPlan);
@@ -252,7 +252,7 @@ public sealed class BackendTests
             using var output = new MemoryStream();
             Assert.Equal(200, await backend.TransferAsync(new BackendRequest
             {
-                Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+                Operation = "sql.page", ProfileId = backend.ProfileId, EntitySet = plan.EntitySet,
                 FetchXml = plan.Translation.FetchXml, SqlColumns = plan.Columns
             }, null, output));
             return JsonDocument.Parse(output.ToArray());
@@ -348,7 +348,7 @@ public sealed class BackendTests
         });
         var planRequest = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = includeOption ? """
                 SELECT cat.ber_s_title, q.ber_s_label AS question_label, r.ber_responseid, o.ber_s_label AS option_label
                 FROM ber_category AS cat
@@ -371,7 +371,7 @@ public sealed class BackendTests
         using var output = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new()
         {
-            Operation = "sql.page", Environment = Fakes.Profile.Name, EntitySet = plan.EntitySet,
+            Operation = "sql.page", ProfileId = backend.ProfileId, EntitySet = plan.EntitySet,
             FetchXml = plan.Translation.FetchXml, Columns = plan.Columns.Select(column => column.Name).ToArray()
         }, null, output));
         using var result = JsonDocument.Parse(output.ToArray());
@@ -427,7 +427,7 @@ public sealed class BackendTests
         });
         var reply = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Operation = "sql.plan", ProfileId = backend.ProfileId, SqlCodeGeneration = true,
             Sql = "SELECT TOP 10 fullname FROM contact WHERE createdon BETWEEN @first AND @last OR birthday = @day"
         });
         var plan = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>(reply.SqlCodePlan);
@@ -453,7 +453,7 @@ public sealed class BackendTests
         });
         var reply = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Operation = "sql.plan", ProfileId = backend.ProfileId, SqlCodeGeneration = true,
             Sql = "SELECT SUM(revenue) AS total, MAX(createdon) AS latest, COUNT(DISTINCT statecode) AS states " +
                 "FROM account WHERE statecode = @state HAVING total > @threshold AND (states >= @STATE OR latest IS NULL)"
         });
@@ -489,7 +489,7 @@ public sealed class BackendTests
         });
         var request = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT fullname FROM contact WHERE IS_CURRENT_USER(ownerid) OR IS_CURRENT_USER_OR_TEAM(ownerid)"
         };
         var execution = await backend.CallAsync(request);
@@ -523,7 +523,7 @@ public sealed class BackendTests
         });
         var request = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT fullname FROM contact WHERE CONTAINS_CHOICES(new_interests, @interest, 2)",
             SqlParameters = new() { ["interest"] = "1" }
         };
@@ -559,7 +559,7 @@ public sealed class BackendTests
         });
         var request = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT fullname FROM contact WHERE IN_FISCAL_PERIOD_AND_YEAR(createdon, @period, @year)",
             SqlParameters = new() { ["period"] = "3", ["year"] = "2026" }
         };
@@ -593,7 +593,7 @@ public sealed class BackendTests
         });
         var request = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT address1_city AS city, COUNT(*) AS contacts FROM contact GROUP BY address1_city HAVING contacts >= 2"
         };
         var execution = Assert.IsType<Sql.SqlPreparedQuery>((await backend.CallAsync(request)).SqlPlan);
@@ -625,7 +625,7 @@ public sealed class BackendTests
         });
         var planRequest = new BackendRequest
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT TOP 1 a.name FROM account AS a WHERE a.name = 'A & <B>'"
         };
         var planReply = await backend.CallAsync(planRequest);
@@ -639,7 +639,7 @@ public sealed class BackendTests
         Assert.Equal(0, dataRequests);
         var codeReply = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name, SqlCodeGeneration = true,
+            Operation = "sql.plan", ProfileId = backend.ProfileId, SqlCodeGeneration = true,
             Sql = "SELECT TOP 1 a.name FROM account AS a WHERE a.name NOT LIKE @Name OR (a.name NOT IN ('fixed', @name) AND a.name != @name) AND a.name = @name"
         });
         var codePlan = Assert.IsType<XrmTools.Sql.SqlCodeGenerationPlan>(codeReply.SqlCodePlan);
@@ -657,7 +657,7 @@ public sealed class BackendTests
         var page = new BackendRequest
         {
             Operation = "sql.page",
-            Environment = Fakes.Profile.Name,
+            ProfileId = backend.ProfileId,
             OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri,
             EntitySet = plan.EntitySet,
             FetchXml = fetchXml,
@@ -668,7 +668,7 @@ public sealed class BackendTests
         Assert.Equal(0, dataRequests);
         var invalidSelection = await backend.CallAsync(new()
         {
-            Operation = "sql.plan", Environment = Fakes.Profile.Name,
+            Operation = "sql.plan", ProfileId = backend.ProfileId,
             Sql = "SELECT name\r\nFROM account AS a\r\nWHERE x.name = N'😀'",
             SqlLineOffset = 4, SqlCharacterOffset = 6
         });
@@ -732,7 +732,7 @@ public sealed class BackendTests
         using var download = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new()
         {
-            Operation = "explorer.tableChildren", Environment = Fakes.Profile.Name, Table = "account"
+            Operation = "explorer.tableChildren", ProfileId = backend.ProfileId, Table = "account"
         }, null, download));
         var children = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.ExplorerTableChildren)!;
         Assert.Equal(3, started);
@@ -759,7 +759,7 @@ public sealed class BackendTests
                 : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"value":[]}""") }));
         var reply = await backend.CallAsync(new()
         {
-            Operation = "explorer.tableChildren", Environment = Fakes.Profile.Name, Table = "account"
+            Operation = "explorer.tableChildren", ProfileId = backend.ProfileId, Table = "account"
         });
         Assert.Equal("error", reply.Kind);
         Assert.Equal("connection", reply.Code);
@@ -806,7 +806,7 @@ public sealed class BackendTests
         using var download = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new()
         {
-            Operation = "explorer.tables", Environment = Fakes.Profile.Name, Table = logicalName
+            Operation = "explorer.tables", ProfileId = backend.ProfileId, Table = logicalName
         }, null, download));
         var tables = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.ExplorerTableArray)!;
         Assert.Equal(1, requests);
@@ -866,7 +866,7 @@ public sealed class BackendTests
         using var solutionDownload = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new()
         {
-            Operation = "explorer.solutions", Environment = Fakes.Profile.Name
+            Operation = "explorer.solutions", ProfileId = backend.ProfileId
         }, null, solutionDownload));
         var solution = Assert.Single(JsonSerializer.Deserialize(solutionDownload.ToArray(), ExplorerMetadataJson.Default.ExplorerSolutionArray)!);
         Assert.Equal(new ExplorerSolution(Guid.Parse(solutionId), "Contoso Core", "contoso_core"), solution);
@@ -874,7 +874,7 @@ public sealed class BackendTests
         using var tableDownload = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new()
         {
-            Operation = "explorer.tables", Environment = Fakes.Profile.Name, SolutionId = solution.SolutionId
+            Operation = "explorer.tables", ProfileId = backend.ProfileId, SolutionId = solution.SolutionId
         }, null, tableDownload));
         var tables = JsonSerializer.Deserialize(tableDownload.ToArray(), ExplorerMetadataJson.Default.ExplorerTableArray)!;
         Assert.Equal(new[] { "account", "contact" }, tables.Select(table => table.LogicalName));
@@ -886,7 +886,7 @@ public sealed class BackendTests
         await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Unexpected HTTP request."));
         var reply = await backend.CallAsync(new()
         {
-            Operation = "explorer.tables", Environment = Fakes.Profile.Name, Table = "account' or 'a' eq 'a"
+            Operation = "explorer.tables", ProfileId = backend.ProfileId, Table = "account' or 'a' eq 'a"
         });
         Assert.Equal("configuration", reply.Code);
         Assert.Null(reply.Pipe);
@@ -940,7 +940,7 @@ public sealed class BackendTests
         using var download = new MemoryStream();
         Assert.Equal(200, await backend.TransferAsync(new()
         {
-            Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name,
+            Operation = "explorer.tableMetadata", ProfileId = backend.ProfileId,
             OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri, Table = "account"
         }, null, download));
         var metadata = JsonSerializer.Deserialize(download.ToArray(), ExplorerMetadataJson.Default.DataverseTableMetadata)!;
@@ -978,7 +978,7 @@ public sealed class BackendTests
     [Theory]
     [InlineData(null, "configuration")]
     [InlineData("account')?$expand=other", "configuration")]
-    [InlineData("account", "connection")]
+    [InlineData("account", "dataverse")]
     public async Task ExplorerMetadataReportsErrorsBeforeOpeningTheDataPipe(string? table, string code)
     {
         int requests = 0;
@@ -987,11 +987,13 @@ public sealed class BackendTests
             requests++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         });
-        var error = await backend.CallAsync(new() { Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name, Table = table });
+        var error = await backend.CallAsync(new() { Operation = "explorer.tableMetadata", ProfileId = backend.ProfileId, Table = table });
         Assert.Equal("error", error.Kind);
         Assert.Equal(code, error.Code);
         Assert.Null(error.Pipe);
-        Assert.Equal(code == "connection" ? 1 : 0, requests);
+        Assert.Equal(code == "dataverse" ? 1 : 0, requests);
+        Assert.Equal(code == "dataverse" ? "responded" : "notDispatched", error.Outcome);
+        Assert.Equal(code == "dataverse" ? 404 : null, error.HttpStatus);
     }
 
     [Fact]
@@ -1006,7 +1008,7 @@ public sealed class BackendTests
             throw new InvalidOperationException("The request should have been cancelled.");
         });
         var id = Guid.NewGuid();
-        await backend.SendAsync(new() { Id = id, Operation = "explorer.tableMetadata", Environment = Fakes.Profile.Name, Table = "account" });
+        await backend.SendAsync(new() { Id = id, Operation = "explorer.tableMetadata", ProfileId = backend.ProfileId, Table = "account" });
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
         await backend.SendAsync(new() { Id = id, Operation = "cancel" });
         var reply = await backend.ReceiveAsync();
@@ -1025,7 +1027,7 @@ public sealed class BackendTests
             TestContext.Current.CancellationToken, timeout: TimeSpan.FromSeconds(10));
         var result = await backend.CallAsync(new()
         {
-            Operation = "http.send", Environment = profile.Name, Method = "POST", Path = Accounts, Upload = true
+            Operation = "http.send", ProfileId = backend.ProfileId, Method = "POST", Path = Accounts, Upload = true
         });
         Assert.Equal("error", result.Kind);
         Assert.Equal("missingCredential", result.Code);
@@ -1037,55 +1039,199 @@ public sealed class BackendTests
     public async Task VsixImportPreservesConflictAndDoesNotReimportDeletedProfiles()
     {
         await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
-        var original = new EnvironmentProfile(Fakes.Profile.Name, new Uri("https://legacy.crm.dynamics.com"));
+        var original = new BackendProfile(null, Fakes.Profile.Name, new Uri("https://legacy.crm.dynamics.com"));
         var source = Guid.NewGuid().ToString("N");
-        var request = new BackendRequest { Operation = "profiles.importVsix", ImportSource = source, Profiles = [original], Current = original.Name };
+        var request = new BackendRequest { Operation = "profiles.importVsix", ImportSource = source, Profiles = [original], CurrentIndex = 0 };
         var imported = await backend.CallAsync(request);
         Assert.Equal("complete", imported.Kind);
         var catalog = imported.Catalog!;
         Assert.Contains(source, catalog.VsixImports!);
-        Assert.Equal("Dev VS", catalog.Current);
+        Assert.Equal("Dev VS", catalog.Profiles.Single(p => p.Id == catalog.CurrentId).Name);
         Assert.Equal("Dev → Dev VS", Assert.Single(imported.RenamedProfiles!));
         Assert.Equal([Fakes.Profile.OrganizationUrl, original.OrganizationUrl], catalog.Profiles.Select(p => p.OrganizationUrl));
-        await backend.CallAsync(new() { Operation = "profiles.save", Revision = catalog.Revision, Profiles = [Fakes.Profile] });
+        await backend.CallAsync(new() { Operation = "profiles.save", Revision = catalog.Revision, Profiles = [catalog.Profiles[0]] });
         var retried = await backend.CallAsync(request);
         Assert.Contains(source, retried.Catalog!.VsixImports!);
         Assert.Empty(retried.RenamedProfiles!);
-        Assert.Equivalent(Fakes.Profile, Assert.Single(retried.Catalog.Profiles));
+        Assert.Equal(backend.ProfileId, Assert.Single(retried.Catalog.Profiles).Id);
     }
 
     [Fact]
-    public async Task ReportsIdentityWithoutATokenAndRejectsRequestsBoundToADifferentIdentity()
+    public async Task ImportRejectsRowsClaimingASavedIdentity()
     {
-        var sends = 0;
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
+        var claimed = new BackendProfile(backend.ProfileId, "Copy", Fakes.Profile.OrganizationUrl);
+        var reply = await backend.CallAsync(new() { Operation = "profiles.import", Profiles = [claimed] });
+        Assert.Equal(("error", "configuration"), (reply.Kind, reply.Code));
+    }
+
+    [Fact]
+    public async Task PrepareBindsWithoutDataverseRequestsAndVerifyRunsWhoAmIOncePerBinding()
+    {
+        var whoAmI = 0;
+        var writes = 0;
         await using var backend = await CreateHarnessAsync((request, _) =>
         {
-            sends++;
             Assert.Equal("Bearer offline-token", request.Headers.Authorization?.ToString());
+            if (request.RequestUri!.AbsolutePath.EndsWith("/WhoAmI", StringComparison.Ordinal))
+            {
+                whoAmI++;
+                return Task.FromResult(Fakes.SuccessResponse());
+            }
+            writes++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
         });
-        var identity = await backend.CallAsync(new() { Operation = "auth.identity", Environment = "Dev" });
-        Assert.Equal("complete", identity.Kind);
-        Assert.Equal("user:offline", identity.Principal);
-        Assert.DoesNotContain("offline-token", System.Text.Json.JsonSerializer.Serialize(identity, BackendJson.Default.BackendEvent));
+        var prepared = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId });
+        Assert.Equal("complete", prepared.Kind);
+        Assert.Null(prepared.Identity);
+        Assert.Equal(0, whoAmI);
+        Assert.True(OperationBinding.TryParse(prepared.Binding, out var binding));
+        Assert.Equal(backend.ProfileId, binding.ProfileId);
+        var wire = System.Text.Json.JsonSerializer.Serialize(prepared, BackendJson.Default.BackendEvent);
+        Assert.DoesNotContain("offline-token", wire);
+        Assert.DoesNotContain("user:offline", wire);
 
+        for (var i = 0; i < 2; i++)
+        {
+            var verified = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId, Verify = true });
+            Assert.Equal(prepared.Binding, verified.Binding);
+            Assert.Equal(Fakes.Identity, verified.Identity);
+        }
+        Assert.Equal(1, whoAmI);
+
+        Assert.Equal(204, await backend.TransferAsync(new BackendRequest
+        {
+            Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts, Binding = prepared.Binding
+        }, null, Stream.Null));
+        Assert.Equal(1, writes);
+        Assert.Equal(1, backend.Authentication.Acquisitions);
+    }
+
+    [Theory]
+    [InlineData("stamp")]
+    [InlineData("revision")]
+    [InlineData("profile")]
+    public async Task StaleBindingsAreRejectedBeforeDispatch(string change)
+    {
+        var sends = 0;
+        await using var backend = await CreateHarnessAsync((_, _) =>
+        {
+            sends++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        });
+        var prepared = await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId });
+        Assert.True(OperationBinding.TryParse(prepared.Binding, out var binding));
+        var stale = change switch
+        {
+            "stamp" => binding with { Stamp = new string('A', 22) },
+            "revision" => binding with { Revision = binding.Revision + 2 },
+            _ => binding with { ProfileId = Guid.NewGuid() }
+        };
         var rejected = await backend.CallAsync(new()
         {
-            Operation = "http.send", Environment = "Dev", Method = "PATCH", Path = Accounts, ExpectedPrincipal = "other"
+            Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts, Binding = stale.ToString()
         });
-        Assert.Equal("connection", rejected.Code);
-        Assert.Contains("identity changed", rejected.Message);
+        Assert.Equal(("error", "bindingChanged", "notDispatched"), (rejected.Kind, rejected.Code, rejected.Outcome));
+        Assert.Contains("was not sent", rejected.Message);
         Assert.Equal(0, sends);
 
-        await backend.SendAsync(new()
+        var malformed = await backend.CallAsync(new()
         {
-            Id = Guid.NewGuid(), Operation = "http.send", Environment = "Dev", Method = "PATCH", Path = Accounts,
-            ExpectedPrincipal = identity.Principal
+            Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts, Binding = "not-a-binding"
         });
-        Assert.Equal(204, (await backend.ReceiveAsync()).Status);
-        Assert.Equal("complete", (await backend.ReceiveAsync()).Kind);
+        Assert.Equal(("configuration", "notDispatched"), (malformed.Code, malformed.Outcome));
+        Assert.Equal(0, sends);
+    }
+
+    [Fact]
+    public async Task ChangedPrincipalAfterTokenRejectionInvalidatesTheBinding()
+    {
+        var responses = new Queue<HttpStatusCode>([HttpStatusCode.Unauthorized]);
+        var sends = 0;
+        await using var backend = await CreateHarnessAsync((_, _) =>
+        {
+            sends++;
+            return Task.FromResult(new HttpResponseMessage(responses.Count > 0 ? responses.Dequeue() : HttpStatusCode.NoContent));
+        });
+        var binding = (await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId })).Binding;
+        var request = new BackendRequest { Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts, Binding = binding };
+        Assert.Equal(401, await backend.TransferAsync(request, null, Stream.Null));
+
+        // The rejected token is evicted; silent renewal returns another account.
+        backend.Authentication.Principal = "user:other";
+        var rejected = await backend.CallAsync(request);
+        Assert.Equal(("bindingChanged", "notDispatched"), (rejected.Code, rejected.Outcome));
         Assert.Equal(1, sends);
-        Assert.Equal(1, backend.Authentication.Acquisitions);
+        var rebound = (await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId })).Binding;
+        Assert.NotEqual(binding, rebound);
+    }
+
+    [Fact]
+    public async Task SilentRenewalForTheSamePrincipalKeepsTheBinding()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)));
+        backend.Authentication.Lifetime = TimeSpan.FromMinutes(1);
+        var binding = (await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId })).Binding;
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(204, await backend.TransferAsync(new BackendRequest
+            {
+                Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts, Binding = binding
+            }, null, Stream.Null));
+        Assert.Equal(3, backend.Authentication.Acquisitions);
+    }
+
+    [Fact]
+    public async Task RenameKeepsBindingsWhileRemovalAndRecreationDoNot()
+    {
+        var sends = 0;
+        await using var backend = await CreateHarnessAsync((_, _) =>
+        {
+            sends++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        });
+        var binding = (await backend.CallAsync(new() { Operation = "auth.prepare", ProfileId = backend.ProfileId })).Binding;
+        var catalog = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        var renamed = catalog.Profiles[0] with { Name = "Renamed" };
+        Assert.Equal("complete", (await backend.CallAsync(new()
+        {
+            Operation = "profiles.save", Revision = catalog.Revision, Profiles = [renamed], CurrentIndex = 0
+        })).Kind);
+        var after = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        Assert.Equal((backend.ProfileId, "Renamed", backend.ProfileId), (after.Profiles[0].Id!.Value, after.Profiles[0].Name, after.CurrentId!.Value));
+        var send = new BackendRequest { Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts, Binding = binding };
+        Assert.Equal(204, await backend.TransferAsync(send, null, Stream.Null));
+
+        // Same name and URL, but no ID: a new profile that never inherits the removed one's identity.
+        var recreated = renamed with { Id = null };
+        Assert.Equal("complete", (await backend.CallAsync(new()
+        {
+            Operation = "profiles.save", Revision = after.Revision, Profiles = [recreated]
+        })).Kind);
+        var replaced = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        var successor = Assert.Single(replaced.Profiles).Id!.Value;
+        Assert.NotEqual(backend.ProfileId, successor);
+        Assert.Null(replaced.CurrentId);
+        var removed = await backend.CallAsync(send);
+        Assert.Equal(("profileNotFound", "notDispatched"), (removed.Code, removed.Outcome));
+        var foreign = await backend.CallAsync(send with { ProfileId = successor });
+        Assert.Equal(("bindingChanged", "notDispatched"), (foreign.Code, foreign.Outcome));
+        Assert.Equal(1, sends);
+    }
+
+    [Fact]
+    public async Task BulkSaveRejectsUnknownAndDuplicateIdentities()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
+        var catalog = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        var saved = catalog.Profiles[0];
+        foreach (var rows in new[] { new[] { saved with { Id = Guid.NewGuid() } }, [saved, saved with { Name = "Copy" }] })
+        {
+            var reply = await backend.CallAsync(new() { Operation = "profiles.save", Revision = catalog.Revision, Profiles = rows });
+            Assert.Equal(("error", "configuration"), (reply.Kind, reply.Code));
+        }
+        Assert.Equal(catalog.Revision, (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!.Revision);
+        var outOfRange = await backend.CallAsync(new() { Operation = "profiles.save", Revision = catalog.Revision, Profiles = [saved], CurrentIndex = 1 });
+        Assert.Equal("error", outOfRange.Kind);
     }
 
     [Fact]
@@ -1094,49 +1240,39 @@ public sealed class BackendTests
         await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Unexpected Web API request."));
         var rejected = await backend.CallAsync(new()
         {
-            Operation = "http.send", Environment = "Dev", Method = "PATCH", Path = Accounts,
+            Operation = "http.send", ProfileId = backend.ProfileId, Method = "PATCH", Path = Accounts,
             OrganizationUrl = "https://other.crm.dynamics.com", Upload = true
         });
-        Assert.Equal("configuration", rejected.Code);
+        Assert.Equal("profileChanged", rejected.Code);
         Assert.Contains("URL changed", rejected.Message);
         Assert.Equal(0, backend.Authentication.Acquisitions);
     }
 
     [Fact]
-    public async Task CatalogUsesFirstUrlMatchAndRenameUpdatesCurrentWithoutAlias()
+    public async Task CatalogSelectionIsByIdAndStaleSavesAreRejected()
     {
         await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException());
-        var later = new EnvironmentProfile("Alpha", Fakes.Profile.OrganizationUrl);
-        var result = await backend.CallAsync(new() { Operation = "profiles.import", Profiles = [Fakes.Profile, later], Current = "dev" });
+        var later = new BackendProfile(null, "Alpha", Fakes.Profile.OrganizationUrl);
+        var result = await backend.CallAsync(new() { Operation = "profiles.import", Profiles = [later], CurrentIndex = 0 });
         Assert.Equal("complete", result.Kind);
-        var lookup = await backend.CallAsync(new() { Operation = "profiles.resolveUrl", OrganizationUrl = later.OrganizationUrl.AbsoluteUri });
-        Assert.Equivalent(Fakes.Profile, lookup.Profile);
-        var wire = System.Text.Json.JsonSerializer.SerializeToElement(lookup, BackendJson.Default.BackendEvent);
-        Assert.Equal(["name", "organizationUrl"], wire.GetProperty("profile").EnumerateObject().Select(item => item.Name));
         var before = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
-        Assert.Equal("complete", (await backend.CallAsync(new()
-        {
-            Operation = "profiles.import", Profiles = [Fakes.Profile, later], Current = "dev"
-        })).Kind);
-        Assert.Equal(before.Revision, (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog?.Revision);
-        Assert.Equal("Dev", before.Current);
+        var alpha = before.Profiles.Single(p => p.Name == "Alpha");
+        Assert.Equal(alpha.Id, before.CurrentId);
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(before, BackendJson.Default.BackendCatalog);
+        Assert.Equal(["id", "name", "organizationUrl"], wire.GetProperty("profiles")[0].EnumerateObject().Select(item => item.Name));
 
-        Assert.Equal("complete", (await backend.CallAsync(new()
-        {
-            Operation = "profiles.rename", Environment = "DEV", NewName = "Renamed profile"
-        })).Kind);
-        lookup = await backend.CallAsync(new() { Operation = "profiles.resolveUrl", OrganizationUrl = later.OrganizationUrl.AbsoluteUri });
-        Assert.Equal("Renamed profile", lookup.Profile?.Name);
+        Assert.Equal("complete", (await backend.CallAsync(new() { Operation = "profiles.use", ProfileId = backend.ProfileId })).Kind);
         var after = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
-        Assert.Equal("Renamed profile", after.Current);
-        Assert.DoesNotContain(after.Profiles, item => item.Name == "Dev");
+        Assert.Equal(backend.ProfileId, after.CurrentId);
 
-        var stale = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [later], Revision = before.Revision });
-        Assert.Equal("configuration", stale.Code);
+        var stale = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [alpha], Revision = before.Revision });
+        Assert.Equal("profileChanged", stale.Code);
         Assert.Equal(2, (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog?.Profiles.Length);
-        var saved = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [later], Current = "Alpha", Revision = after.Revision });
+        var saved = await backend.CallAsync(new() { Operation = "profiles.save", Profiles = [alpha], CurrentIndex = 0, Revision = after.Revision });
         Assert.Equal("complete", saved.Kind);
-        Assert.Equivalent(later, Assert.Single((await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!.Profiles));
+        var final = (await backend.CallAsync(new() { Operation = "profiles.list" })).Catalog!;
+        Assert.Equal(alpha, Assert.Single(final.Profiles));
+        Assert.Equal(alpha.Id, final.CurrentId);
     }
 
     [Fact]
@@ -1151,8 +1287,9 @@ public sealed class BackendTests
         Assert.Equal((nint)42, backend.LastDraft.Value.Item3);
         Assert.Null(await backend.Profiles.FindAsync(draft.Name, TestContext.Current.CancellationToken));
 
-        var signedIn = await backend.CallAsync(new() { Operation = "auth.signIn", Environment = "Dev", SignInMethod = "wam", OwnerWindow = 43 });
+        var signedIn = await backend.CallAsync(new() { Operation = "auth.signIn", ProfileId = backend.ProfileId, SignInMethod = "wam", OwnerWindow = 43 });
         Assert.Equal("complete", signedIn.Kind);
+        Assert.True(OperationBinding.TryParse(signedIn.Binding, out _));
         Assert.Equal((InteractiveSignInMethod.Wam, (nint)43), backend.Authentication.LastSignIn);
     }
 
@@ -1167,27 +1304,74 @@ public sealed class BackendTests
     }
 
     [Fact]
-    public async Task PostDispatchUnauthorizedKeepsTheLegacySignInRequiredWireCode()
+    public async Task PostDispatchUnauthorizedIsTokenRejectedWithRespondedOutcome()
     {
         var dataRequests = 0;
         await using var backend = await BackendHarness.CreateAsync(Fakes.Profile, (_, _) =>
         {
             dataRequests++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
-        }, TestContext.Current.CancellationToken,
-            () => throw new DataverseResponseException(new HttpResponseMessage(HttpStatusCode.Unauthorized), "Rejected."),
-            TimeSpan.FromSeconds(45));
+            var response = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            response.Headers.Add("x-ms-service-request-id", "44444444-4444-4444-4444-444444444444");
+            return Task.FromResult(response);
+        }, TestContext.Current.CancellationToken, () => throw new InvalidOperationException(), TimeSpan.FromSeconds(45));
 
-        var tested = await backend.CallAsync(new() { Operation = "profiles.test", Profile = Fakes.Profile });
-        Assert.Equal(("error", "signInRequired"), (tested.Kind, tested.Code));
         var page = await backend.CallAsync(new()
         {
-            Operation = "sql.page", Environment = Fakes.Profile.Name, OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri,
+            Operation = "sql.page", ProfileId = backend.ProfileId, OrganizationUrl = Fakes.Profile.OrganizationUrl.AbsoluteUri,
             EntitySet = "accounts", FetchXml = """<fetch><entity name="account"><attribute name="name"/></entity></fetch>""",
             Columns = ["name"]
         });
-        Assert.Equal(("error", "signInRequired"), (page.Kind, page.Code));
+        Assert.Equal(("error", "tokenRejected", "responded", (int?)401), (page.Kind, page.Code, page.Outcome, page.HttpStatus));
+        Assert.Equal("Dev", page.Environment);
         Assert.Equal(1, dataRequests);
+    }
+
+    [Fact]
+    public async Task HandlerFailureAfterHandoffReportsAnUnknownOutcome()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new HttpRequestException("Connection reset."));
+        var reply = await backend.CallAsync(new() { Operation = "http.send", ProfileId = backend.ProfileId, Method = "POST", Path = Accounts });
+        Assert.Equal(("error", "unknown"), (reply.Kind, reply.Outcome));
+        Assert.DoesNotContain("Connection reset", reply.Message);
+    }
+
+    [Fact]
+    public async Task UploadCancelledBeforeHandoffIsNotDispatched()
+    {
+        await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Network must not be reached."));
+        var request = new BackendRequest
+        {
+            Id = Guid.NewGuid(), Operation = "http.send", ProfileId = backend.ProfileId, Method = "POST", Path = Accounts,
+            Upload = true, ContentLength = 4
+        };
+        await backend.SendAsync(request);
+        Assert.Equal("upload", (await backend.ReceiveAsync()).Kind);
+        // The host abandons the request before streaming content, so nothing reached the HTTP handoff.
+        await backend.SendAsync(new() { Id = request.Id, Operation = "cancel" });
+        var reply = await backend.ReceiveAsync();
+        Assert.Equal(("error", "cancelled", "notDispatched"), (reply.Kind, reply.Code, reply.Outcome));
+    }
+
+    [Fact]
+    public async Task HandshakeIsRequiredAndMismatchedVersionsFailClosed()
+    {
+        await using var backend = await BackendHarness.CreateAsync(Fakes.Profile,
+            (_, _) => throw new InvalidOperationException("Network must not be reached."), TestContext.Current.CancellationToken,
+            timeout: TimeSpan.FromSeconds(45), negotiate: false);
+        var early = await backend.CallAsync(new() { Operation = "profiles.list" });
+        Assert.Equal(("error", "protocolMismatch", (int?)BackendServer.ProtocolVersion), (early.Kind, early.Code, early.Version));
+        Assert.Contains("Reinstall or update Xrm Tools", early.Message);
+        foreach (int? version in new int?[] { null, 1, BackendServer.ProtocolVersion + 1 })
+        {
+            var hello = await backend.CallAsync(new() { Operation = "hello", Version = version });
+            Assert.Equal(("error", "protocolMismatch"), (hello.Kind, hello.Code));
+            Assert.Equal("protocolMismatch", (await backend.CallAsync(new() { Operation = "profiles.list" })).Code);
+        }
+        var accepted = await backend.CallAsync(new() { Operation = "hello", Version = BackendServer.ProtocolVersion });
+        Assert.Equal(("complete", (int?)BackendServer.ProtocolVersion), (accepted.Kind, accepted.Version));
+        Assert.Equal("complete", (await backend.CallAsync(new() { Operation = "profiles.list" })).Kind);
+        foreach (var removed in new[] { "profiles.rename", "profiles.resolveUrl", "auth.identity" })
+            Assert.Equal(("configuration", "Unknown backend operation."), (await backend.CallAsync(new() { Operation = removed, ProfileId = backend.ProfileId }) is var gone ? (gone.Code, gone.Message) : default));
     }
 
     [Fact]
@@ -1260,11 +1444,12 @@ public sealed class BackendTests
             throw new InvalidOperationException();
         });
         var id = Guid.NewGuid();
-        await backend.SendAsync(new() { Id = id, Operation = "http.send", Environment = "Dev", Method = "GET", Path = Accounts });
+        await backend.SendAsync(new() { Id = id, Operation = "http.send", ProfileId = backend.ProfileId, Method = "GET", Path = Accounts });
         await reached.Task.WaitAsync(TestContext.Current.CancellationToken);
         await backend.SendAsync(new() { Id = id, Operation = "cancel" });
         Assert.Equal("cancelled", (await backend.ReceiveAsync()).Code);
-        Assert.Equal(1, (await backend.CallAsync(new() { Operation = "hello" })).Version);
+        var hello = await backend.CallAsync(new() { Operation = "hello", Version = BackendServer.ProtocolVersion });
+        Assert.Equal(("complete", (int?)BackendServer.ProtocolVersion), (hello.Kind, hello.Version));
     }
 
     [Theory]
@@ -1277,7 +1462,7 @@ public sealed class BackendTests
         await using var backend = await CreateHarnessAsync((_, _) => throw new InvalidOperationException("Network must not be reached."));
         var result = await backend.CallAsync(new()
         {
-            Operation = "http.send", Environment = "Dev", Method = "GET", Path = path,
+            Operation = "http.send", ProfileId = backend.ProfileId, Method = "GET", Path = path,
             Headers = header is null ? null : new() { [header] = ["invalid"] }
         });
         Assert.Equal("configuration", result.Code);

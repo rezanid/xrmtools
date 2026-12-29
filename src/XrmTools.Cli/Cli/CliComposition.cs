@@ -185,11 +185,12 @@ internal sealed class CliComposition : IDisposable
             FindEditorProfileAsync(profiles.Value, environment, token);
     }
 
+    // The name resolves once on selection. Later loads follow the captured ID, so a rename does not break them.
     private static async Task<EnvironmentProfile> FindEditorProfileAsync(IEnvironmentProfileStore profiles,
         ODataEnvironment environment, CancellationToken token)
     {
-        var profile = await profiles.FindAsync(environment.Name, token).ConfigureAwait(false);
-        return profile is not null && profile.Id == environment.ProfileId && profile.OrganizationUrl == environment.OrganizationUrl
+        var profile = await profiles.FindAsync(environment.ProfileId, token).ConfigureAwait(false);
+        return profile is not null && profile.OrganizationUrl == environment.OrganizationUrl
             ? profile : throw new ConnectionConfigurationException("The selected Dataverse profile changed.");
     }
 
@@ -212,7 +213,8 @@ internal sealed class CliComposition : IDisposable
 
     private BackendConnections CreateConnections(IEnvironmentProfileStore profiles) =>
         new(http.Value, profile => CreateAuthentication(profile, profiles), revisions.Value,
-            async (profile, token) => profile == await profiles.FindAsync(profile.Name, token).ConfigureAwait(false));
+            async (profile, token) => RevisionedEnvironmentAuthentication.IsSameIdentity(profile,
+                await profiles.FindAsync(profile.Id, token).ConfigureAwait(false)));
 
     private IDataverseConnection CreateAppConnection(AppAuthenticationProfile profile)
     {

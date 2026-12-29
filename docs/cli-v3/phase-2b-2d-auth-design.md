@@ -404,7 +404,7 @@ Use controlled clocks, barriers, fake providers/HTTP, in-memory IPC, independent
 | --- | --- | --- |
 | M1 — **implemented** | Offline characterization, provider/transport facts and redaction, CLI mapping, exit alignment (including exit 6) and schema/README alignment. No interaction behavior or backend wire code changes. See [M1 implementation](#m1-implementation). | None |
 | M2 — **implemented** | [Profile identity and CLI lifecycle](#m2-implementation) (D2/D6): immutable profile IDs and catalog migration; revision, MSAL partition, tenant hint and WAM marker keyed by ID; rename and cosmetic edits preserve authentication, identity edits invalidate it; `env add` saves only, with `--login` and `--use`; first-profile auto-selection only; `env remove` confirmation with `--yes`/`-y`, clearing a removed selection without fallback; failed login keeps the saved profile; isolated draft testing. Names stay on the wire. | M1 |
-| M3 | Revision-aware common binding and dispatch evidence, guarded WhoAmI and matched backend/VSIX handshake. Wire references switch from names to profile IDs in the same protocol change. Test stale actors, version skew and upload boundaries. | M2 |
+| M3 — **implemented** | [Operation binding, dispatch evidence and backend protocol v2](#m3-implementation): revision-aware common binding, dispatch outcome on every backend and CLI error, guarded WhoAmI once per binding and a matched backend/VSIX handshake. Backend references use profile IDs; ID-based bulk save distinguishes rename, edit, removal and recreation. LSP protocols still take names (M7). | M2 |
 | M4 | VS coordinator, contextual recovery for explicit operations, saved profile actions, unified unresolved-environment recovery (Create environment, Select existing environment, Dismiss) and the existing toolbar snapshot. Migrate Explorer as the first vertical slice. Prove single prompt, cancellation, silent startup and invalidation. | M2–M3 |
 | M5 | Registration/unregister, web resources and bound repositories. Authenticate and bind before writes; stop and report partial outcome when interaction becomes necessary after writes begin. Fake remote fault matrix required. | M3–M4 |
 | M6 | SQL/FetchXML runs and page binding, generation, completion, trace and scoped notices. Ship by consumer with automatic vs explicit tests. Audit PAC retries separately. | M3–M4 |
@@ -422,6 +422,14 @@ The approved decisions changed the order after M1. The rationale below describes
 - **D2 removes the old M2 interaction flags, not the host-policy tests.** M2 makes `env add` save-only by default, limits CLI interaction to `env login` and explicit `--login`, and verifies silent ordinary commands, isolated drafts and no app-to-user fallback in terminals and pipelines.
 - **M8 shrinks.** Profile identity and lifecycle move to M2; M8 keeps resolver precedence, repository-bound selection and the VS scope migration.
 - **D4 simplifies M5.** No continuous monitoring, per-request WhoAmI or privilege prompts. Authenticate and bind once before writes, allow silent renewal, and stop with a partial outcome if interaction is required after the first write.
+
+After M3:
+
+- **M4** can call `auth.prepare` before an explicit operation, key prompt coalescing and the unresolved-environment UX by `profileId`, and interpret `signInRequired`, `bindingChanged`, `profileNotFound` and `profileChanged` without parsing messages. Expected-epoch sign-in, account hints and the coordinator remain M4 work. The VSIX already refuses to replay anything except an unbound, `notDispatched` request without consumed input.
+- **M5** uses one `auth.prepare` (optionally `verify`) per registration and passes its `binding` to every write. A `bindingChanged`, `signInRequired` or `unknown` outcome after the first write stops the sequence and reports the partial result. No new backend primitive is needed.
+- **M6** moves SQL/FetchXML paging and generation onto bindings; `sql.page` and `sql.plan` already take `profileId`.
+- **M7** still changes three LSP protocols from names to IDs. Until then a rename leaves editors bound to the old name, which then resolves to nothing (or to a new ID) and reloads; it cannot reach the old partition.
+- **M8** resolves repository-bound selections to a `profileId` and reuses the backend contract unchanged.
 
 Do not enable repository-bound writes before the corresponding safeguards exist. Each matched protocol change ships with both ends and package tests; remove obsolete paths rather than support indefinite parallel contracts. Future MCP consumes these rules; this milestone does not implement MCP.
 
@@ -459,7 +467,7 @@ M1 is implemented in the CLI repository only. Interaction behavior, the VSIX and
 
 ### Error object
 
-Added fields: `reason`, `provider` (`entra` or `dataverse`), `providerCode`, `entraCodes` and `retryAfterSeconds`. `retryable` means safe to repeat the **whole command** without intervention, not merely a transient cause. Never advertise automatic retry after publishing rows, saving a profile or starting interactive sign-in. Atomic file output does not publish partial rows. The closed schema lists every field and every `reason` value. Limit credential reference hints to safe names in local terminal output. Never echo an arbitrary provider field just because it looks like an identifier. `stage` and `outcome` remain M3 work.
+Added fields: `reason`, `provider` (`entra` or `dataverse`), `providerCode`, `entraCodes` and `retryAfterSeconds`. `retryable` means safe to repeat the **whole command** without intervention, not merely a transient cause. Never advertise automatic retry after publishing rows, saving a profile or starting interactive sign-in. Atomic file output does not publish partial rows. The closed schema lists every field and every `reason` value. Limit credential reference hints to safe names in local terminal output. Never echo an arbitrary provider field just because it looks like an identifier. `stage` and `outcome` remain M3 work. (M3 added `outcome`; `stage` was not needed and is not emitted.)
 
 ### Verification
 
@@ -475,8 +483,8 @@ No additional token, metadata, WhoAmI or preflight request is needed. A small sh
 ### Remaining limitations
 
 - Runtime `EnsureSuccessStatusCode` paths and `ExplorerTableMetadataReader` still produce generic failures without Dataverse codes.
-- The VSIX still sees the unchanged backend codes; richer backend detail ships with M3.
-- `sql.page` and `profiles.test` keep the legacy `signInRequired` wire code for a Dataverse token rejection.
+- The VSIX still sees the unchanged backend codes; richer backend detail ships with M3. (Resolved in M3.)
+- `sql.page` and `profiles.test` keep the legacy `signInRequired` wire code for a Dataverse token rejection. (M3 reports `tokenRejected` with `outcome: responded` instead.)
 - `auth.grant_revoked` and `env.ambiguous` from the proposed table are not emitted: MSAL gives no reliable revocation signal, and ambiguity needs the M8 resolver.
 - `cli.invalid_configuration` was kept instead of renaming it to `env.invalid_configuration`.
 - M1 still used names for authentication keys; M2 replaces them.
@@ -493,7 +501,7 @@ No additional token, metadata, WhoAmI or preflight request is needed. A small sh
 | Authentication generation | Starts at zero. A saved organization, method, client, tenant, application credential reference/prefix or certificate setting change advances it under the catalog lock. Changing the configuration back cannot reopen an earlier partition. |
 | Catalog revision | Optimistic concurrency token for bulk saves, not an authentication revision. Selection changes do not invalidate unrelated sessions. |
 
-The Phase 1G odd/even mapped counter remains separate. `AuthenticationRevisionStore.ForProfile` shares it by ID. `Authentication.cs` includes the ID/generation, cache location, client, tenant and organization in the MSAL and WAM keys; `TenantDiscoveringAuthentication.cs` isolates the tenant hint by partition, client and organization. A rename preserves the ID, generation and sign-in files but advances the counter so old name-bound consumers revalidate. The same partition survives an unchanged configuration save. Removal or an identity edit retires it before deleting matching CLI-owned local files. The cleanup does not enumerate or delete external secrets, Windows credentials, certificates or broker accounts.
+The Phase 1G odd/even mapped counter remains separate. `AuthenticationRevisionStore.ForProfile` shares it by ID. `Authentication.cs` includes the ID/generation, cache location, client, tenant and organization in the MSAL and WAM keys; `TenantDiscoveringAuthentication.cs` isolates the tenant hint by partition, client and organization. A rename preserves the ID, generation and sign-in files but advances the counter so old name-bound consumers revalidate (M3 stops advancing it; every consumer now keys by ID). The same partition survives an unchanged configuration save. Removal or an identity edit retires it before deleting matching CLI-owned local files. The cleanup does not enumerate or delete external secrets, Windows credentials, certificates or broker accounts.
 
 ### Migration and recovery
 
@@ -511,7 +519,7 @@ The Phase 1G odd/even mapped counter remains separate. `AuthenticationRevisionSt
 - `env test <name>` uses silent WhoAmI. An application draft with `--url` uses only its supplied configuration. A delegated draft has no saved session and returns `auth.sign_in_required` without launching UI. The existing explicit v1 Visual Studio draft method still uses a separate temporary cache.
 - `env remove` confirms the resolved name and URL on stderr, accepts only an affirmative answer, and checks the same saved object again under lock. Decline/EOF exits 130. Non-terminal, JSON and file-output paths require `--yes` / `-y` or exit 2. Removing the current profile clears selection without fallback.
 - Backend v1 and all three editor protocols still take names. SQL, FetchXML and OData metadata resolve the name and URL on selection, discard superseded resolutions, and include the internal ID and mapped revision in local cache keys. The completion path uses the mapping, not a catalog lookup. An old name/URL cannot load metadata for a replacement ID. Explicit sign-in/out recheck the saved binding under the mutation lease; ordinary silent renewal does not perform that extra read.
-- **v1 limitation:** `env rename` and `profiles.rename` are explicit renames. `profiles.save` only describes the final rows and expected revision. It matches existing names case-insensitively and treats an unmatched name as a new row. The VS bulk editor cannot prove a rename versus delete/add; never guess from position or URL. A delete/re-add with identical name and settings inside one unpublished edit is indistinguishable from no change. M3 owns matched ID-aware wire binding. Repository selection, VS interaction changes and `env edit` are not part of M2.
+- **v1 limitation:** `env rename` and `profiles.rename` are explicit renames. `profiles.save` only describes the final rows and expected revision. It matches existing names case-insensitively and treats an unmatched name as a new row. The VS bulk editor cannot prove a rename versus delete/add; never guess from position or URL. A delete/re-add with identical name and settings inside one unpublished edit is indistinguishable from no change. M3 owns matched ID-aware wire binding (resolved in M3). Repository selection, VS interaction changes and `env edit` are not part of M2.
 
 ### Measurements
 
@@ -530,3 +538,87 @@ Warm resolution added 0.029 ms and 0.016 ms at the median respectively. It still
 `tools/Verify-XrmTools.ps1 -IncludeLiveTests` passed the Release build, VSIX inspection and both win-x64 and win-arm64 CLI, backend v1 and SQL/FetchXML/OData LSP smoke runs. Offline: **2,637 passed**, zero failed (Core 330, Meta.Xsd 34, XrmTools 965, WebApi 4, CLI 1,304); only the optional OData ABNF corpus was skipped. All **23 read-only live tests** passed using isolated homes and application credentials. The benchmark project also built.
 
 Offline cases cover migration contention, cancellation, invalid snapshots, imported references, rename and reuse, generation changes and reversal, stale login/logout, tenant hints and synthetic WAM/cache files, prompt rejection, saved versus draft testing, unchanged wire fields and late editor selection. No live delegated login, WAM, Keychain/Secret Service, installed VSIX interactions or Dataverse writes were exercised.
+
+## M3 implementation
+
+M3 changes the private backend protocol, the VSIX client and the CLI error object together. It does not add VS dialogs, toolbar changes or Explorer UX (M4), and LSP protocols still take names (M7).
+
+### Operation binding
+
+`C/BackendConnections.cs` defines `OperationBinding`: profile ID, stable authentication revision and a 22-character stamp. The stamp is the first 16 bytes of SHA-256 over a domain label, the profile ID, its authentication generation and the authenticated principal, base64url-encoded. It is deterministic, so a host can hold it across requests, and one-way, so neither the principal nor a token crosses the protocol. Hosts treat the string as opaque.
+
+| Step | Network cost | Behavior |
+| --- | --- | --- |
+| `auth.prepare` | None beyond silent token acquisition (usually a cache hit) | Acquires a silent lease, checks the revision is stable and returns the binding. Fails with `signInRequired` before any Dataverse request when interaction is needed. |
+| `auth.prepare` with `verify` | One WhoAmI per binding | Sends WhoAmI under the new binding and caches the result with it. Another verify of the same binding returns that result without a request. A new principal, revision or generation yields a new binding, so cached evidence can never describe another identity. |
+| Bound `http.send` | One token lookup, no extra request | Rejects a different profile ID before authentication. After silent acquisition it compares revision and stamp, then sends with the same checked lease (`VerifiedLease`), so binding does not add a second acquisition. The revision is checked again immediately before the HTTP handoff. |
+| Unbound `http.send` | Unchanged | Kept for reads and the existing VSIX paths that do not need a stable identity across steps. |
+
+Silent renewal for the same principal keeps a binding valid. A token whose principal differs from the one remembered for the current revision advances the shared Phase 1G revision, so every binding to that profile, in every process, fails as `bindingChanged` before dispatch. The remembered principal survives eviction of a rejected token. Sign-in, sign-out, removal and identity edits change the revision or generation. A rename, cosmetic edit or selection change changes neither: the M2 store no longer advances the counter for a rename, because every backend reference is now an ID. There is no background monitoring and no per-request WhoAmI.
+
+### Dispatch evidence
+
+`Connections/DispatchEvidence.cs` keeps an ambient, per-operation record with three outcomes. `DataverseWebApi` marks the operation as dispatching immediately before `HttpClient.SendAsync` and as responded once response headers arrive. Failures before the handoff stay `notDispatched`. A request that was handed off without a response, including a timeout, cancellation, connection reset or a failure while streaming an upload, is `unknown`. A revision change discovered after a response is `bindingChanged` with `responded`. The backend attaches `outcome` to every `error` event. The CLI starts tracking after parsing and reports `outcome` whenever a command resolved an environment; human output adds that a request may have reached Dataverse when it is `unknown`. An `unknown` outcome also clears `retryable`, so a transient failure such as a connection reset is only advertised as safe to repeat when nothing was sent or every request was answered.
+
+The VSIX replays a request automatically only if it was unbound, failed with `signInRequired`, has outcome `notDispatched` and the transport has not started streaming its body (`CliBackendException.IsReplayable`). Everything else surfaces to the caller. No write or batch is replayed by the backend.
+
+### Protocol version 2
+
+- `hello` is mandatory and handled before any other request. A missing or different version returns `protocolMismatch` with the backend's `version: 2` and a reinstall instruction. The VSIX treats a different reply as a permanent mismatch for that backend path and stops relaunching it.
+- Saved profiles are addressed by `profileId`. `profiles.list` returns IDs and `currentId`; `profiles.use`, `auth.signIn`, `auth.signOut`, `http.send`, `sql.*` and `explorer.*` take `profileId`. An optional `organizationUrl` rejects a request whose profile URL changed (`profileChanged`).
+- `profiles.save` takes ID rows and `currentIndex`. A known ID with a new name is a rename. An identity-related change rotates only that profile's generation. A row without an ID is new, even if it repeats a removed profile's name, URL and settings, so recreation never inherits sign-in state. Omitted IDs are removed. Unknown or duplicate IDs are rejected as invalid rather than treated as a concurrent removal; a stale catalog revision is `profileChanged`. This resolves the M2 bulk-save ambiguity. Imports reject rows that claim an ID.
+- Removed: `profiles.rename`, `profiles.resolveUrl`, `auth.identity` and the special case that rewrote a Dataverse 401 into `signInRequired`. New: `auth.prepare`. `profiles.test` keeps its isolated draft behavior.
+- Error codes: `signInRequired`, `missingCredential`, `wamUnavailable`, `bindingChanged`, `profileNotFound`, `profileChanged`, `tokenRejected`, `forbidden`, `throttled`, `dataverse`, `authenticationFailed`, `network`, `timeout`, `configuration`, `connection`, `transport`, `cancelled`, `protocolMismatch` and `internal`. Dataverse failures carry `httpStatus`, `correlationId` and `providerCode` when known. Messages are written locally; remote bodies, principals and tokens are not forwarded.
+
+VSIX consumers changed accordingly: `DataverseEnvironment.ProfileId` (not shown in property grids) carries the ID. `CliDataverseConnection.PrepareAsync` replaces `GetPrincipalAsync`; the OData service compares bindings instead of principals for capture reuse. The environment editor saves by ID and keeps the original ID on drafts. Resetting sign-in for an unsaved environment explains that it must be saved first. Completion treats the new authentication and protocol codes as "unavailable", not as errors.
+
+### Verification
+
+New offline tests cover: preparation without Dataverse requests, one WhoAmI per binding, stale stamp/revision/profile bindings rejected before dispatch, a different principal after token rejection invalidating the revision, silent renewal keeping the binding, rename keeping bindings while removal and recreation do not, unknown and duplicate IDs in bulk save, ID-based selection, post-dispatch 401 as `tokenRejected`/`responded`, a handler failure after handoff as `unknown`, upload cancellation before handoff as `notDispatched`, mandatory handshake and mismatched versions, CLI `outcome` reporting and ambient dispatch tracking. VSIX tests cover catalog loading by ID, draft IDs, unsaved reset, replayability and local rejection of requests without a profile ID.
+
+`tools/Verify-XrmTools.ps1 -IncludeLiveTests` passed the Release solution build (VSIX 89.6 MB, 664 files), all offline projects — Core 330, Meta.Xsd 34, XrmTools 974, WebApi 4 and CLI 1,318 (**2,660 passed**, zero failed; only the optional OData ABNF corpus skipped) — and both win-x64 and win-arm64 CLI, backend and SQL/FetchXML/OData LSP smoke runs. The backend smoke now checks that a request before `hello` and a version 1 `hello` both fail with `protocolMismatch`, and version 2 succeeds. All **23 read-only live tests** passed with isolated homes and application credentials. No delegated sign-in, WAM, installed VSIX, real profile directory or Dataverse write was involved.
+
+### Measurements
+
+Windows ARM64, .NET 11.0.1, Release builds of M2 (`80138ea`, exported with `git archive` into an isolated directory) and M3, isolated synthetic homes with 1 or 50 profiles, no credentials or network. Backend startup is process launch, `hello` and the first `profiles.list` (20 samples after 3 warm-ups per run); warm is 1,000 `profiles.list` round trips after 100 warm-ups. Two runs per build in M2/M3/M3/M2 order; median / p95 in ms per run:
+
+| Measurement | M2 | M3 |
+| --- | --- | --- |
+| Startup, 1 profile | 143.7 / 168.1; 157.3 / 238.4 | 149.7 / 182.5; 139.2 / 174.7 |
+| Startup, 50 profiles | 227.2 / 283.0; 135.7 / 147.0 | 178.4 / 202.6; 156.4 / 224.1 |
+| Warm list, 1 profile | 0.376 / 0.578; 0.396 / 2.860 | 0.386 / 0.788; 0.325 / 0.471 |
+| Warm list, 50 profiles | 0.526 / 0.919; 0.511 / 0.900 | 0.714 / 1.497; 0.529 / 0.985 |
+
+The differences are within run-to-run variation. The M3 list includes an ID per profile and the selected ID.
+
+BenchmarkDotNet (`--inProcess --job Short`), backend relay of unbound `http.send` against the in-process stub:
+
+| Scenario | M2 mean / allocated | M3 mean / allocated |
+| --- | --- | --- |
+| Small GET | 213.5 µs / 17.49 KB | 212.5 µs / 18.15 KB |
+| 8 MiB download | 1.84 ms / 17.68 KB | 2.01 ms / 18.29 KB |
+| 8 MiB upload | 2.88 ms / 25.01 KB | 2.89 ms / 25.94 KB |
+| Multipart batch | 317.2 µs / 26.28 KB | 340.5 µs / 27.18 KB |
+| Explorer, 4 sequential relays, no delay | 1.59 ms / 190.7 KB | 1.33 ms / 192.5 KB |
+| Explorer, combined backend, no delay | 396 µs / 145.3 KB | 414 µs / 145.9 KB |
+| Explorer, 4 sequential relays, 20 ms stub | 93.7 ms / 255.3 KB | 93.0 ms / 196.5 KB |
+| Explorer, combined backend, 20 ms stub | 31.4 ms / 148.9 KB | 31.2 ms / 149.6 KB |
+
+The short job's error intervals overlap for every timing. Each relayed request allocates about 0.6–0.9 KB more, for dispatch evidence and per-request state; there is no extra I/O. Request counts are asserted by tests rather than timed: `auth.prepare` sends no Dataverse request, `verify` sends one WhoAmI per binding, a bound send performs one token lookup and one HTTP request, and a principal change costs one revision increment. Bound-send overhead is a profile ID comparison and a cached stamp comparison; it was not benchmarked separately because current consumers mostly send unbound requests until M4–M6.
+
+### Release migration and rollback
+
+- The catalog format is unchanged from M2. No profile migration runs, and an M2 CLI can read a catalog written by M3. Rename no longer advances the authentication revision, which is harmless to an M2 reader.
+- The VSIX and its bundled backend must ship together. A mismatched pair fails at `hello` with an actionable message instead of misbehaving: an older VSIX (which never sends `hello`) receives `protocolMismatch` on its first request, and a newer VSIX rejects an older backend that answers with version 1. The VSIX launches only its own bundled backend, so this happens only with a partial or manually altered installation.
+- External scripts that drove `backend serve` must send `hello` version 2, use `profileId` and replace `profiles.rename`, `profiles.resolveUrl` and `auth.identity` with `env rename`, `profiles.list` and `auth.prepare`. The protocol is documented as private.
+- CLI JSON errors gain an optional `outcome` field; the closed schema lists it. Consumers that reject unknown fields must update their schema.
+- Rollback: reinstall the previous VSIX (and CLI) as a pair. Profiles and sign-in state remain usable by M2. Bindings are in-memory only, so nothing persistent needs to be reverted.
+
+### Remaining limitations
+
+- LSP protocols still use names and URLs (M7). Editors resolve them to IDs internally and cannot reach a removed profile's partition.
+- CLI `retryable` is cleared whenever `outcome` is `unknown`. Because the CLI does not classify each request as a read or a write, a read that timed out after handoff is also reported as not retryable; repeating it remains safe.
+- `env whoami` keeps its own WhoAmI call; it does not use backend binding evidence.
+- The positive VSIX sign-in-then-replay path is covered by backend tests and manual reasoning, not a VSIX unit test, because `CliBackendClient` is concrete.
+- `FrameworkClient/XrmTools.Explorer.FrameworkBenchmark.csproj` was already broken at M2 and is not built by the verifier. It and its `ExplorerBenchmarkWorker` host were not exercised against protocol version 2.
+- Expected-epoch sign-in, account hints, prompt coordination and every M4 UX item remain unimplemented.

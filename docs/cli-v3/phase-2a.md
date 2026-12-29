@@ -203,6 +203,8 @@ Use `table`, `column`, `relationship`, `key`, `optionset`, `message`, `customapi
 
 Human-readable errors go to stderr. JSON and NDJSON modes emit a structured error as the final stderr line. Use stable machine codes, actionable suggestions and, where available, safe provider codes, correlation IDs, retry delays and source locations. Redact sensitive details. Set `retryable` only when the whole command can safely be repeated without intervention, not merely because the cause is transient.
 
+Once a command has resolved an environment, `outcome` reports what it did to Dataverse: `notDispatched` (no request was sent), `responded` (every request sent was answered) or `unknown` (a request may have reached Dataverse without an answer). Treat `unknown` as possibly applied and check its effect before repeating a write; the CLI never sets `retryable` for it.
+
 ```json
 {
   "error": {

@@ -125,7 +125,7 @@ internal sealed class SqlEditor(IEnvironmentSelection environments, CliBackendCl
         var parameters = generateCode ? null : await PromptForParametersAsync(input.Text, token).ConfigureAwait(false);
         var result = await backend.CallAsync("sql.plan", new
         {
-            environment = environment.Name,
+            profileId = CliDataverseConnection.RequireProfileId(environment),
             organizationUrl = serviceUrl.GetLeftPart(UriPartial.Authority),
             sql = input.Text,
             sqlLineOffset = input.LineOffset,

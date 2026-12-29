@@ -17,16 +17,19 @@ internal sealed record BackendRequest
 {
     public Guid Id { get; init; }
     public string? Operation { get; init; }
-    public string? Environment { get; init; }
-    public string? NewName { get; init; }
+    public int? Version { get; init; }
+    public Guid? ProfileId { get; init; }
     public string? ImportSource { get; init; }
     public string? OrganizationUrl { get; init; }
+    /// <summary>An unsaved draft for <c>profiles.test</c>. It has no saved identity.</summary>
     public EnvironmentProfile? Profile { get; init; }
-    public EnvironmentProfile[]? Profiles { get; init; }
+    public BackendProfile[]? Profiles { get; init; }
     public Guid? Revision { get; init; }
-    public string? Current { get; init; }
+    /// <summary>Index into <see cref="Profiles"/> of the row to select, or null.</summary>
+    public int? CurrentIndex { get; init; }
     public string? SignInMethod { get; init; }
-    public string? ExpectedPrincipal { get; init; }
+    public string? Binding { get; init; }
+    public bool Verify { get; init; }
     public long? OwnerWindow { get; init; }
     public string? Method { get; init; }
     public string? Path { get; init; }
@@ -54,13 +57,17 @@ internal sealed record BackendEvent(Guid Id, string Kind)
     public int? Version { get; init; }
     public string? Code { get; init; }
     public string? Message { get; init; }
+    /// <summary>On errors: <c>notDispatched</c>, <c>responded</c> or <c>unknown</c> for the operation's Dataverse requests.</summary>
+    public string? Outcome { get; init; }
+    public int? HttpStatus { get; init; }
+    public Guid? CorrelationId { get; init; }
+    public string? ProviderCode { get; init; }
     public string? Pipe { get; init; }
     public int? Status { get; init; }
     public Dictionary<string, string[]>? Headers { get; init; }
-    public ProfileCatalog? Catalog { get; init; }
-    public EnvironmentProfile? Profile { get; init; }
+    public BackendCatalog? Catalog { get; init; }
     public WhoAmIResult? Identity { get; init; }
-    public string? Principal { get; init; }
+    public string? Binding { get; init; }
     public string? Environment { get; init; }
     public AppSecretReference? CredentialReference { get; init; }
     public string[]? RenamedProfiles { get; init; }
@@ -70,14 +77,39 @@ internal sealed record BackendEvent(Guid Id, string Kind)
     public string? SqlTemplate { get; init; }
 }
 
+/// <summary>A saved profile on the private wire. Only this host contract exposes the immutable ID.</summary>
+internal sealed record BackendProfile(Guid? Id, string Name, Uri OrganizationUrl,
+    AppAuthenticationProfile? AppAuthentication = null, UserAuthenticationProfile? UserAuthentication = null)
+{
+    public static BackendProfile From(EnvironmentProfile profile) =>
+        new(profile.Id, profile.Name, profile.OrganizationUrl, profile.AppAuthentication, profile.UserAuthentication);
+
+    public EnvironmentProfile ToProfile() => new(Name, OrganizationUrl, AppAuthentication, UserAuthentication);
+}
+
+internal sealed record BackendCatalog(Guid Revision, Guid? CurrentId, BackendProfile[] Profiles, string[]? VsixImports)
+{
+    public static BackendCatalog From(ProfileCatalog catalog) =>
+        new(catalog.Revision, catalog.Find(catalog.Current)?.Id, Array.ConvertAll(catalog.Profiles, BackendProfile.From), catalog.VsixImports);
+}
+
 internal sealed class BackendServer(FileEnvironmentProfileStore profiles, BackendConnections connections,
     Func<EnvironmentProfile, InteractiveSignInMethod?, nint, Func<string, Task>, CancellationToken, Task<WhoAmIResult>> testProfile,
     Func<string, PipeDirection, NamedPipeServerStream>? openPipe = null)
 {
     private const int MaxConcurrentOperations = 32;
     private const int CopyBufferSize = 64 * 1024;
+    /// <summary>The private Visual Studio protocol. Both ends ship together; any difference fails closed.</summary>
+    internal const int ProtocolVersion = 2;
     private readonly ConcurrentDictionary<Guid, PendingOperation> active = new();
     private readonly SemaphoreSlim outputLock = new(1, 1);
+    private bool negotiated;
+
+    private static BackendEvent ProtocolMismatch(Guid id) => new(id, "error")
+    {
+        Code = "protocolMismatch", Version = ProtocolVersion,
+        Message = "Visual Studio and the bundled Xrm Tools CLI use different backend protocol versions. Reinstall or update Xrm Tools, then restart Visual Studio."
+    };
 
     public async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancellationToken)
     {
@@ -113,6 +145,22 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                     continue;
                 }
 
+                // Negotiated in order on the read loop, so no other request can run before the versions match.
+                if (request.Operation == "hello")
+                {
+                    negotiated = request.Version == ProtocolVersion;
+                    await EmitAsync(output, negotiated
+                        ? new(request.Id, "complete") { Version = ProtocolVersion }
+                        : ProtocolMismatch(request.Id), lifetime.Token);
+                    continue;
+                }
+
+                if (!negotiated)
+                {
+                    await EmitAsync(output, ProtocolMismatch(request.Id), lifetime.Token);
+                    continue;
+                }
+
                 if (request.Operation == "cancel")
                 {
                     if (active.TryGetValue(request.Id, out var operation))
@@ -145,38 +193,18 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
 
     private async Task HandleAsync(TextWriter output, BackendRequest request, PendingOperation pending, CancellationToken lifetime)
     {
+        var state = new RequestState();
+        state.Evidence.Track();
         try
         {
-            var final = await DispatchAsync(request, message => EmitAsync(output, message, lifetime), pending.Token);
+            var final = await DispatchAsync(request, state, message => EmitAsync(output, message, lifetime), pending.Token);
             await EmitAsync(output, final, lifetime);
         }
         catch (Exception exception)
         {
-            var (code, message) = exception switch
-            {
-                SignInRequiredException => ("signInRequired", "Sign in to this environment and retry."),
-                // These v1 operations historically surfaced a post-dispatch 401 as a sign-in challenge.
-                DataverseResponseException { Status: System.Net.HttpStatusCode.Unauthorized }
-                    when request.Operation is "profiles.test" or "sql.page" => ("signInRequired", "Sign in to this environment and retry."),
-                WamSignInException => ("wamUnavailable", exception.Message),
-                MissingAppCredentialException => ("missingCredential", exception.Message),
-                ConnectionConfigurationException => ("configuration", exception.Message),
-                ConnectionException => ("connection", exception.Message),
-                OperationCanceledException when pending.Token.IsCancellationRequested || exception is SignInCancelledException => ("cancelled", "The operation was cancelled."),
-                OperationCanceledException => ("timeout", "The operation timed out."),
-                HttpRequestException or IOException => ("transport", "An HTTP or local streaming connection failed."),
-                _ => ("internal", "The backend could not complete this operation.")
-            };
             if (!lifetime.IsCancellationRequested)
             {
-                try
-                {
-                    await EmitAsync(output, new(request.Id, "error")
-                    {
-                        Code = code, Message = message, Environment = request.Environment ?? request.Profile?.Name,
-                        CredentialReference = (exception as MissingAppCredentialException)?.Reference
-                    }, lifetime);
-                }
+                try { await EmitAsync(output, Describe(exception, request, state, pending.Token), lifetime); }
                 catch (Exception error) when (error is IOException || lifetime.IsCancellationRequested) { }
             }
         }
@@ -187,32 +215,85 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
         }
     }
 
-    private async Task<BackendEvent> DispatchAsync(BackendRequest request, Func<BackendEvent, Task> emit, CancellationToken token)
+    // Messages are local templates. Remote bodies, exception text from providers and principals never cross the wire.
+    private static BackendEvent Describe(Exception exception, BackendRequest request, RequestState state, CancellationToken token)
+    {
+        var target = state.Profile ?? request.Profile;
+        var detail = new BackendEvent(request.Id, "error")
+        {
+            Outcome = DispatchEvidence.Name(state.Evidence.Outcome), Environment = target?.Name
+        };
+        return exception switch
+        {
+            SignInRequiredException => detail with { Code = "signInRequired", Message = "Sign in to this environment and retry." },
+            AuthenticationChangedException => detail with { Code = "bindingChanged", Message = exception.Message },
+            ProfileNotFoundException => detail with { Code = "profileNotFound",
+                Message = "The environment was removed or replaced. Select an environment and retry." },
+            ProfileConflictException => detail with { Code = "profileChanged", Message = exception.Message },
+            WamSignInException => detail with { Code = "wamUnavailable", Message = exception.Message },
+            MissingAppCredentialException missing => detail with
+            {
+                Code = "missingCredential", Message = exception.Message, CredentialReference = missing.Reference
+            },
+            ConnectionConfigurationException => detail with { Code = "configuration", Message = exception.Message },
+            DataverseResponseException response => detail with
+            {
+                Code = response.Status switch
+                {
+                    System.Net.HttpStatusCode.Unauthorized => "tokenRejected",
+                    System.Net.HttpStatusCode.Forbidden => "forbidden",
+                    System.Net.HttpStatusCode.TooManyRequests => "throttled",
+                    _ => "dataverse"
+                },
+                Message = response.Status switch
+                {
+                    System.Net.HttpStatusCode.Unauthorized when target?.AppAuthentication is not null =>
+                        "Dataverse rejected the application token. Check the tenant and the application user's security roles.",
+                    System.Net.HttpStatusCode.Unauthorized => "Dataverse rejected the access token. Sign in to this environment again and retry.",
+                    System.Net.HttpStatusCode.Forbidden => "Dataverse denied access. Check the account's security roles.",
+                    System.Net.HttpStatusCode.TooManyRequests => "Dataverse throttled the request. Wait, then retry.",
+                    _ => response.Message
+                },
+                HttpStatus = (int)response.Status, CorrelationId = response.CorrelationId, ProviderCode = response.ErrorCode
+            },
+            DataverseNetworkException { TimedOut: true } => detail with { Code = "timeout", Message = exception.Message },
+            DataverseNetworkException => detail with { Code = "network", Message = exception.Message },
+            AuthenticationFailureException failure => detail with
+            {
+                Code = "authenticationFailed", Message = exception.Message,
+                ProviderCode = failure.Provider?.Code, CorrelationId = failure.Provider?.CorrelationId
+            },
+            ConnectionException => detail with { Code = "connection", Message = exception.Message },
+            OperationCanceledException when token.IsCancellationRequested || exception is SignInCancelledException =>
+                detail with { Code = "cancelled", Message = "The operation was cancelled." },
+            OperationCanceledException => detail with { Code = "timeout", Message = "The operation timed out." },
+            HttpRequestException or IOException => detail with { Code = "transport", Message = "An HTTP or local streaming connection failed." },
+            _ => detail with { Code = "internal", Message = "The backend could not complete this operation." }
+        };
+    }
+
+    private async Task<BackendEvent> DispatchAsync(BackendRequest request, RequestState state, Func<BackendEvent, Task> emit,
+        CancellationToken token)
     {
         var result = new BackendEvent(request.Id, "complete");
         switch (request.Operation)
         {
-            case "hello": return result with { Version = 1 };
-            case "profiles.list": return result with { Catalog = await profiles.ReadCatalogAsync(token) };
-            case "profiles.resolveUrl":
-                var url = EnvironmentProfile.ParseOrganizationUrl(request.OrganizationUrl);
-                var catalog = await profiles.ReadCatalogAsync(token);
-                return result with { Profile = Array.Find(catalog.Profiles, profile => profile.OrganizationUrl == url) };
+            case "profiles.list": return result with { Catalog = BackendCatalog.From(await profiles.ReadCatalogAsync(token)) };
             case "profiles.use":
-                await profiles.SetCurrentAsync(await FindAsync(request, token), token);
-                return result;
-            case "profiles.rename":
-                await profiles.RenameAsync(Required(request.Environment), Required(request.NewName), token);
+                await profiles.SetCurrentAsync(await FindAsync(request, state, token), token);
                 return result;
             case "profiles.save":
-                await profiles.SaveAsync(request.Revision ?? throw MissingFields(), request.Profiles ?? throw MissingFields(), request.Current, token);
+                var saved = Array.ConvertAll(request.Profiles ?? throw MissingFields(), row => new ProfileRow(row.Id, row.ToProfile()));
+                await profiles.SaveAsync(request.Revision ?? throw MissingFields(), saved, request.CurrentIndex, token);
                 return result;
             case "profiles.import":
-                await profiles.ImportAsync(request.Profiles ?? throw MissingFields(), request.Current, token);
+                var imported = NewProfiles(request);
+                await profiles.ImportAsync(imported, CurrentName(imported, request), token);
                 return result;
             case "profiles.importVsix":
-                var renamed = await profiles.ImportVsixAsync(Required(request.ImportSource), request.Profiles ?? throw MissingFields(), request.Current, token);
-                return result with { RenamedProfiles = renamed, Catalog = await profiles.ReadCatalogAsync(token) };
+                var legacy = NewProfiles(request);
+                var renamed = await profiles.ImportVsixAsync(Required(request.ImportSource), legacy, CurrentName(legacy, request), token);
+                return result with { RenamedProfiles = renamed, Catalog = BackendCatalog.From(await profiles.ReadCatalogAsync(token)) };
             case "profiles.test":
                 var draft = request.Profile ?? throw MissingFields();
                 var method = request.SignInMethod is null ? (InteractiveSignInMethod?)null : ParseMethod(request.SignInMethod);
@@ -220,17 +301,24 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                     message => emit(new(request.Id, "instruction") { Message = message }), token);
                 return result with { Identity = identity };
             case "auth.signIn":
-                await connections.SignInAsync(await FindAsync(request, token), ParseMethod(request.SignInMethod), Owner(request),
+                var signInProfile = await FindAsync(request, state, token);
+                await connections.SignInAsync(signInProfile, ParseMethod(request.SignInMethod), Owner(request),
                     message => emit(new(request.Id, "instruction") { Message = message }), token);
-                return result;
+                // Return the new binding so the host needs no follow-up identity request.
+                return result with { Binding = (await connections.PrepareAsync(signInProfile, token)).ToString() };
             case "auth.signOut":
-                await connections.SignOutAsync(await FindAsync(request, token), token);
+                await connections.SignOutAsync(await FindAsync(request, state, token), token);
                 return result;
-            case "auth.identity":
-                var lease = await connections.GetTokenLeaseAsync(await FindAsync(request, token), token);
-                return result with { Principal = lease.Principal };
+            case "auth.prepare":
+                var prepared = await FindAsync(request, state, token);
+                var binding = await connections.PrepareAsync(prepared, token);
+                return result with
+                {
+                    Binding = binding.ToString(),
+                    Identity = request.Verify ? await connections.VerifyAsync(prepared, binding, token) : null
+                };
             case "http.send":
-                await SendAsync(request, await FindAsync(request, token), emit, token);
+                await SendAsync(request, await FindAsync(request, state, token), emit, token);
                 return result;
             case "sql.template":
                 return result with { SqlTemplate = SqlExplorerDrop.CreateQuery(Required(request.Table), request.PrimaryColumn,
@@ -240,7 +328,7 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 try
                 {
                     var query = SqlQueryService.ParseAndValidate(sql);
-                    var sqlProfile = await FindAsync(request, token);
+                    var sqlProfile = await FindAsync(request, state, token);
                     var metadataSession = connections.OpenMetadataSession(sqlProfile, token);
                     if (request.SqlCodeGeneration)
                         return result with { SqlCodePlan = await SqlQueryService.PrepareCodeValidatedAsync(sql, query, metadataSession, token) };
@@ -294,7 +382,7 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                     throw new ConnectionConfigurationException($"SQL ({documentLine},{documentColumn}): {error.Message}");
                 }
             case "sql.page":
-                var pageProfile = await FindAsync(request, token);
+                var pageProfile = await FindAsync(request, state, token);
                 using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     deadline.CancelAfter(TimeSpan.FromMinutes(5));
@@ -320,22 +408,22 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
                 }
                 return result;
             case "explorer.tableMetadata":
-                var metadataProfile = await FindAsync(request, token);
+                var metadataProfile = await FindAsync(request, state, token);
                 await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.DataverseTableMetadata,
                     ct => ExplorerTableMetadataReader.ReadAsync(connections, metadataProfile, Required(request.Table), ct), emit, token);
                 return result;
             case "explorer.tableChildren":
-                var childrenProfile = await FindAsync(request, token);
+                var childrenProfile = await FindAsync(request, state, token);
                 await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableChildren,
                     ct => ExplorerTableMetadataReader.ReadChildrenAsync(connections, childrenProfile, Required(request.Table), ct), emit, token);
                 return result;
             case "explorer.tables":
-                var listProfile = await FindAsync(request, token);
+                var listProfile = await FindAsync(request, state, token);
                 await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerTableArray,
                     ct => ExplorerTableMetadataReader.ListAsync(connections, listProfile, request.Table, request.SolutionId, ct), emit, token);
                 return result;
             case "explorer.solutions":
-                var solutionProfile = await FindAsync(request, token);
+                var solutionProfile = await FindAsync(request, state, token);
                 await SendExplorerAsync(request.Id, ExplorerMetadataJson.Default.ExplorerSolutionArray,
                     ct => ExplorerTableMetadataReader.ListSolutionsAsync(connections, solutionProfile, ct), emit, token);
                 return result;
@@ -350,6 +438,10 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
         var token = deadline.Token;
         var path = Required(message.Path);
+        OperationBinding? binding = null;
+        if (message.Binding is not null)
+            binding = OperationBinding.TryParse(message.Binding, out var parsed) ? parsed
+                : throw new ConnectionConfigurationException("The operation binding is invalid. Prepare the operation again.");
         if (!Uri.TryCreate(path, UriKind.Relative, out var relative) ||
             !path.StartsWith(DataverseWebApi.ApiRoot, StringComparison.Ordinal))
             throw new ConnectionConfigurationException("Use a relative Dataverse Web API request path.");
@@ -372,8 +464,9 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
             await upload!.WaitForConnectionAsync(token);
         }
 
-        using var response = await connections.SendAsync(profile, request, token, message.ExpectedPrincipal,
-            upload is null ? null : ConnectUploadAsync);
+        using var response = binding is { } bound
+            ? await connections.SendAsync(profile, request, bound, upload is null ? null : ConnectUploadAsync, token)
+            : await connections.SendAsync(profile, request, token, null, upload is null ? null : ConnectUploadAsync);
         var headers = response.Headers.Concat(response.Content.Headers)
             .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.SelectMany(pair => pair.Value).ToArray(), StringComparer.OrdinalIgnoreCase);
@@ -431,14 +524,24 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
         "Keep-Alive", "Upgrade", "TE", "Trailer", "Expect"
     };
 
-    private async Task<EnvironmentProfile> FindAsync(BackendRequest request, CancellationToken token)
+    private async Task<EnvironmentProfile> FindAsync(BackendRequest request, RequestState state, CancellationToken token)
     {
-        var profile = await profiles.FindAsync(Required(request.Environment), token)
-            ?? throw new ConnectionConfigurationException("The named environment does not exist.");
+        var id = request.ProfileId is { } value && value != Guid.Empty ? value : throw MissingFields();
+        var profile = await profiles.FindAsync(id, token) ?? throw new ProfileNotFoundException(id.ToString("D"));
         if (request.OrganizationUrl is not null && EnvironmentProfile.ParseOrganizationUrl(request.OrganizationUrl) != profile.OrganizationUrl)
-            throw new ConnectionConfigurationException("The environment URL changed. Select the environment again.");
+            throw new ProfileConflictException("The environment URL changed. Select the environment again.");
+        state.Profile = profile;
         return profile;
     }
+
+    // Imported rows are always new profiles. A row ID would claim an identity the request cannot own.
+    private static EnvironmentProfile[] NewProfiles(BackendRequest request) =>
+        Array.ConvertAll(request.Profiles ?? throw MissingFields(), row => row.Id is null ? row.ToProfile()
+            : throw new ConnectionConfigurationException("Imported profiles cannot carry saved identities."));
+
+    private static string? CurrentName(EnvironmentProfile[] profiles, BackendRequest request) =>
+        request.CurrentIndex is not { } index ? null
+            : (uint)index < (uint)profiles.Length ? profiles[index].Name : throw MissingFields();
 
     private async Task EmitAsync(TextWriter output, BackendEvent message, CancellationToken token)
     {
@@ -469,6 +572,12 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
     private static string Required(string? value) => !string.IsNullOrWhiteSpace(value) ? value : throw MissingFields();
     private static ConnectionConfigurationException MissingFields() => new("A required request field is missing.");
 
+    private sealed class RequestState
+    {
+        public readonly DispatchEvidence Evidence = new();
+        public EnvironmentProfile? Profile;
+    }
+
     private sealed class PendingOperation(CancellationToken lifetime) : IDisposable
     {
         private readonly CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
@@ -482,4 +591,5 @@ internal sealed class BackendServer(FileEnvironmentProfileStore profiles, Backen
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(BackendRequest))]
 [JsonSerializable(typeof(BackendEvent))]
+[JsonSerializable(typeof(BackendCatalog))]
 internal sealed partial class BackendJson : JsonSerializerContext;

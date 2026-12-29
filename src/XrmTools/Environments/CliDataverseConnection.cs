@@ -15,9 +15,18 @@ using XrmTools.WebApi;
 
 internal interface IDataverseConnection
 {
-    Task<string?> GetPrincipalAsync(DataverseEnvironment environment, bool allowInteraction, CancellationToken token);
+    /// <summary>
+    /// Authenticates silently, or interactively when allowed, and returns an opaque binding to the environment's current
+    /// profile, identity and sign-in revision. It sends no Dataverse request.
+    /// </summary>
+    Task<string> PrepareAsync(DataverseEnvironment environment, bool allowInteraction, CancellationToken token);
+
+    /// <summary>
+    /// Sends one Dataverse request. With a <paramref name="binding"/>, the backend refuses to send it if the environment,
+    /// identity or sign-in changed since <see cref="PrepareAsync"/>; the request is never retried.
+    /// </summary>
     Task<HttpResponseMessage> SendAsync(DataverseEnvironment environment, HttpRequestMessage request,
-        bool allowInteraction, CancellationToken token, string? expectedPrincipal = null);
+        bool allowInteraction, CancellationToken token, string? binding = null);
 }
 
 [Export]
@@ -25,58 +34,62 @@ internal interface IDataverseConnection
 [method: ImportingConstructor]
 internal sealed class CliDataverseConnection(CliBackendClient backend, CliWebApiTransport transport) : IDataverseConnection
 {
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> signInLocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> signInLocks = new();
 
-    public async Task<string?> GetPrincipalAsync(DataverseEnvironment environment, bool allowInteraction, CancellationToken token)
+    internal static Guid RequireProfileId(DataverseEnvironment environment) => environment.ProfileId
+        ?? throw new CliBackendException("profileNotFound", "The environment was removed or replaced. Select an environment and retry.");
+
+    public async Task<string> PrepareAsync(DataverseEnvironment environment, bool allowInteraction, CancellationToken token)
     {
-        try { return await ReadPrincipalAsync(environment, token).ConfigureAwait(false); }
+        var id = RequireProfileId(environment);
+        try { return await ReadBindingAsync(environment, id, token).ConfigureAwait(false); }
         catch (CliBackendException error) when (allowInteraction && error.Code == "signInRequired")
         {
-            var gate = signInLocks.GetOrAdd(environment.Name!, _ => new SemaphoreSlim(1, 1));
+            var gate = signInLocks.GetOrAdd(id, _ => new SemaphoreSlim(1, 1));
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                try { return await ReadPrincipalAsync(environment, token).ConfigureAwait(false); }
+                try { return await ReadBindingAsync(environment, id, token).ConfigureAwait(false); }
                 catch (CliBackendException retry) when (retry.Code == "signInRequired")
                 {
                     var options = await GeneralOptions.GetLiveInstanceAsync();
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                     var shell = await VS.GetServiceAsync<SVsUIShell, IVsUIShell>();
                     var owner = shell is not null && shell.GetDialogOwnerHwnd(out var handle) == 0 ? handle : IntPtr.Zero;
-                    Task SignInAsync(string method) => backend.CallAsync("auth.signIn", new
+                    // The sign-in reply carries the new binding, so no separate identity request follows.
+                    async Task<string> SignInAsync(string method) => (await backend.CallAsync("auth.signIn", new
                     {
-                        environment = environment.Name, organizationUrl = environment.Url,
+                        profileId = id, organizationUrl = environment.Url,
                         signInMethod = method, ownerWindow = owner.ToInt64()
-                    }, token);
-                    try { await SignInAsync(options.UseWindowsAccountManager && owner != IntPtr.Zero ? "wam" : "browser").ConfigureAwait(false); }
+                    }, token).ConfigureAwait(false)).GetProperty("binding").GetString()!;
+                    try { return await SignInAsync(options.UseWindowsAccountManager && owner != IntPtr.Zero ? "wam" : "browser").ConfigureAwait(false); }
                     catch (CliBackendException failure) when (failure.Code == "wamUnavailable")
                     {
-                        await SignInAsync("browser").ConfigureAwait(false);
+                        return await SignInAsync("browser").ConfigureAwait(false);
                     }
-                    return await ReadPrincipalAsync(environment, token).ConfigureAwait(false);
                 }
             }
             finally { gate.Release(); }
         }
     }
 
-    private async Task<string?> ReadPrincipalAsync(DataverseEnvironment environment, CancellationToken token)
+    private async Task<string> ReadBindingAsync(DataverseEnvironment environment, Guid id, CancellationToken token)
     {
-        var reply = await backend.CallAsync("auth.identity", new
+        var reply = await backend.CallAsync("auth.prepare", new
         {
-            environment = environment.Name, organizationUrl = environment.Url
+            profileId = id, organizationUrl = environment.Url
         }, token).ConfigureAwait(false);
-        return reply.TryGetProperty("principal", out var principal) ? principal.GetString() : null;
+        return reply.GetProperty("binding").GetString()!;
     }
 
     public async Task<HttpResponseMessage> SendAsync(DataverseEnvironment environment, HttpRequestMessage request,
-        bool allowInteraction, CancellationToken token, string? expectedPrincipal = null)
+        bool allowInteraction, CancellationToken token, string? binding = null)
     {
-        try { return await transport.SendAsync(environment, request, token, expectedPrincipal).ConfigureAwait(false); }
-        catch (CliBackendException error) when (allowInteraction && expectedPrincipal is null && error.Code == "signInRequired")
+        try { return await transport.SendAsync(environment, request, token, binding).ConfigureAwait(false); }
+        catch (CliBackendException error) when (allowInteraction && binding is null && error.Code == "signInRequired" && error.IsReplayable)
         {
-            // The backend requests authentication before opening the upload pipe or sending HTTP.
-            await GetPrincipalAsync(environment, true, token).ConfigureAwait(false);
+            // Nothing reached Dataverse and no request content was read, so the same request can be sent again.
+            await PrepareAsync(environment, true, token).ConfigureAwait(false);
             return await transport.SendAsync(environment, request, token).ConfigureAwait(false);
         }
     }

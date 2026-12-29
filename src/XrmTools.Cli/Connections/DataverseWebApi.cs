@@ -33,7 +33,12 @@ public sealed class DataverseWebApi(HttpClient http, IEnvironmentAccessTokenProv
 
         if (readyToSend is not null)
             await readyToSend().ConfigureAwait(false);
-        return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        // From here the request may reach Dataverse. Without response headers, its effect is unknown.
+        var evidence = DispatchEvidence.Current;
+        evidence?.Dispatching();
+        var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        evidence?.Responded();
+        return response;
     }
 
     internal static Uri ResolveTarget(EnvironmentProfile profile, string path)

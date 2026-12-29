@@ -12,8 +12,12 @@ public interface IEnvironmentProfileStore
     Task<EnvironmentProfile> AddAsync(EnvironmentProfile profile, CancellationToken cancellationToken, bool use = false);
     Task RenameAsync(string name, string newName, CancellationToken cancellationToken);
     Task<EnvironmentProfile?> FindAsync(string name, CancellationToken cancellationToken);
+    Task<EnvironmentProfile?> FindAsync(Guid id, CancellationToken cancellationToken);
     Task<IReadOnlyList<EnvironmentProfile>> ListAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>One row of a bulk save. A null ID adds a new profile; an existing ID edits or renames that profile.</summary>
+public readonly record struct ProfileRow(Guid? Id, EnvironmentProfile Profile);
 
 public sealed record ProfileCatalog(Guid Revision, string? Current, EnvironmentProfile[] Profiles)
 {
@@ -98,28 +102,44 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
         }, cancellationToken);
     }
 
-    public Task SaveAsync(Guid expectedRevision, EnvironmentProfile[] profiles, string? current, CancellationToken cancellationToken) =>
-        UpdateAsync(catalog =>
+    /// <summary>
+    /// Replaces the catalog with <paramref name="rows"/>. Rows are matched by immutable ID, never by name, URL or position:
+    /// a known ID keeps its identity (rename and cosmetic edits preserve sign-in, identity edits rotate it), a row without an
+    /// ID is a new profile even if it repeats a removed profile, and an omitted ID is removed.
+    /// <paramref name="current"/> is an index into <paramref name="rows"/>; null clears the selection.
+    /// </summary>
+    public Task SaveAsync(Guid expectedRevision, IReadOnlyList<ProfileRow> rows, int? current, CancellationToken cancellationToken)
+    {
+        if (current is { } index && (uint)index >= (uint)rows.Count)
+            throw InvalidCatalog();
+        return UpdateAsync(catalog =>
         {
             if (catalog.Revision != expectedRevision)
                 throw new ProfileConflictException("The environment catalog changed. Reload it before saving.");
-            // v1 bulk saves identify existing rows by name within the expected snapshot.
-            // A different name is a new row, never an inferred rename based on URL or position.
-            ValidateCatalog(new ProfileCatalog(Guid.Empty, current, profiles));
-            var saved = Array.ConvertAll(profiles, profile =>
+            var ids = new HashSet<Guid>(rows.Count);
+            var saved = new EnvironmentProfile[rows.Count];
+            for (int i = 0; i < saved.Length; i++)
             {
-                var original = catalog.Find(profile.Name);
-                if (original is null)
-                    return profile.AsNew();
-                return profile with
+                var (id, profile) = rows[i];
+                if (id is null)
+                {
+                    saved[i] = profile.AsNew();
+                    continue;
+                }
+                if (!ids.Add(id.Value))
+                    throw InvalidCatalog();
+                // The expected revision matched, so an unknown ID is not a concurrent removal but an invalid request.
+                var original = Array.Find(catalog.Profiles, item => item.Id == id.Value) ?? throw InvalidCatalog();
+                saved[i] = profile with
                 {
                     Id = original.Id,
                     AuthenticationGeneration = original.SameConfiguration(profile)
                         ? original.AuthenticationGeneration : checked(original.AuthenticationGeneration + 1)
                 };
-            });
-            return catalog with { Current = current, Profiles = saved };
+            }
+            return catalog with { Current = current is { } selected ? saved[selected].Name : null, Profiles = saved };
         }, cancellationToken);
+    }
 
     public Task ImportAsync(EnvironmentProfile[] profiles, string? current, CancellationToken cancellationToken)
     {
@@ -180,6 +200,9 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
 
     public async Task<EnvironmentProfile?> FindAsync(string name, CancellationToken cancellationToken) =>
         (await ReadCatalogAsync(cancellationToken).ConfigureAwait(false)).Find(EnvironmentProfile.ValidateName(name));
+
+    public async Task<EnvironmentProfile?> FindAsync(Guid id, CancellationToken cancellationToken) =>
+        Array.Find((await ReadCatalogAsync(cancellationToken).ConfigureAwait(false)).Profiles, profile => profile.Id == id);
 
     public async Task<IReadOnlyList<EnvironmentProfile>> ListAsync(CancellationToken cancellationToken) =>
         (await ReadCatalogAsync(cancellationToken).ConfigureAwait(false)).Profiles.OrderBy(profile => profile.Name, Names).ToArray();
@@ -338,10 +361,10 @@ public sealed class FileEnvironmentProfileStore(string directory, Authentication
                     continue;
                 }
                 var next = Array.Find(updated.Profiles, profile => profile.Id == previous.Id);
-                if (next == previous) continue;
-                if (next is null || previous.AuthenticationGeneration != next.AuthenticationGeneration)
-                    retired.Add(previous);
-                // Invalidate outstanding name-based v1 bindings on rename without deleting sign-in state.
+                // A rename or selection change keeps the identity. Every reference is by ID, so in-flight
+                // bindings and sign-in state stay valid. Removal and identity edits retire both.
+                if (next is not null && previous.AuthenticationGeneration == next.AuthenticationGeneration) continue;
+                retired.Add(previous);
                 if (revisions is not null)
                     changes.Add(await revisions.ForProfile(previous).BeginChangeAsync(cancellationToken).ConfigureAwait(false));
             }

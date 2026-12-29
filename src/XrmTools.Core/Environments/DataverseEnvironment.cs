@@ -72,14 +72,22 @@ public record DataverseEnvironment
     [Browsable(false)]
     public bool IsAutehnticated { get; set; }
 
+    /// <summary>
+    /// The immutable ID of the saved profile this environment came from. A recreated profile with the same name or
+    /// connection gets another ID, so it is a different environment.
+    /// </summary>
+    [Browsable(false)]
+    public Guid? ProfileId { get; set; }
+
     public virtual bool Equals(DataverseEnvironment? other)
     {
         if (other is null) return false;
         if (ReferenceEquals(this, other)) return true;
 
-        // Only consider Url and ConnectionString in equality
-        return (Name is null && other.Name is null && string.IsNullOrEmpty(ConnectionString) && string.IsNullOrEmpty(other.ConnectionString))
-            || (Name is not null && other.Name is not null && ConnectionString == other.ConnectionString);
+        // Only consider the profile identity, Url and ConnectionString in equality
+        return ProfileId == other.ProfileId &&
+            ((Name is null && other.Name is null && string.IsNullOrEmpty(ConnectionString) && string.IsNullOrEmpty(other.ConnectionString))
+            || (Name is not null && other.Name is not null && ConnectionString == other.ConnectionString));
     }
 
     public override int GetHashCode()
