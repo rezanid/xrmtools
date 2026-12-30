@@ -16,6 +16,7 @@ using Moq;
 using Xunit;
 using XrmTools.Analyzers;
 using XrmTools.Environments;
+using XrmTools.Tests.Environments;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Meta.Attributes;
 using XrmTools.Meta.Model.Configuration;
@@ -32,6 +33,144 @@ using XrmTools.Xrm.Repositories;
 
 public sealed class PluginRegistrationDependencyTests
 {
+    [Fact]
+    public async Task BindsAuthenticationBeforeTheFirstRegistrationLookup()
+    {
+        using var fixture = new Fixture(package: false, bound: false);
+
+        var result = await fixture.RegisterAsync();
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(new[] { "prepare", "bind", "lookup" }, fixture.OperationEvents.Take(3));
+        Assert.Single(fixture.Connection.Invocations.Where(call => call.Method.Name == nameof(IDataverseConnection.PrepareAsync)));
+    }
+
+    [Fact]
+    public async Task ExpiredSessionStopsBeforeAnyRegistrationLookup()
+    {
+        using var fixture = new Fixture(package: false, bound: false);
+        fixture.Connection.Setup(connection => connection.PrepareAsync(
+                It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .Callback(() => fixture.OperationEvents.Add("prepare"))
+            .ThrowsAsync(FakeBackend.SignInRequired());
+
+        var result = await fixture.RegisterAsync();
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("sign in", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(new[] { "prepare" }, fixture.OperationEvents);
+        Assert.Empty(fixture.Events);
+    }
+
+    [Fact]
+    public async Task ApplicationCredentialFailureStopsBeforeRegistrationLookup()
+    {
+        using var fixture = new Fixture(package: false, bound: false);
+        var applicationEnvironment = new DataverseEnvironment
+        {
+            ConnectionString = "Url=https://example.crm.dynamics.com;ClientId=11111111-1111-1111-1111-111111111111;ClientSecret={env:XRMTOOLS_MISSING}",
+            ProfileId = Guid.NewGuid(),
+            Name = "Build"
+        };
+        fixture.EnvironmentProvider.Setup(provider => provider.GetActiveEnvironmentAsync(false)).ReturnsAsync(applicationEnvironment);
+        var backend = new FakeBackend
+        {
+            Prepare = _ => throw new CliBackendException("missingCredential", "Set the configured client secret environment variable.")
+        };
+        var host = new FakeHost();
+        using var coordinator = backend.Coordinator(host);
+        fixture.Connection.Setup(connection => connection.PrepareAsync(
+                It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .Returns<DataverseEnvironment, bool, CancellationToken>((environment, allowInteraction, token) =>
+                coordinator.PrepareAsync(environment, allowInteraction, token));
+        using var gesture = AuthenticationGesture.Begin("Registering plugins");
+
+        var result = await fixture.RegisterAsync();
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("client secret", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(fixture.Events);
+        Assert.Empty(fixture.OperationEvents);
+        Assert.Equal(1, backend.Count("auth.prepare"));
+        Assert.Equal(0, backend.Count("auth.signIn"));
+        Assert.Empty(host.Shown);
+    }
+
+    [Fact]
+    public async Task ExplicitRegistrationRecoversInteractivelyBeforeItsFirstLookup()
+    {
+        using var fixture = new Fixture(package: false, bound: false);
+        var backend = new FakeBackend();
+        var host = new FakeHost();
+        using var coordinator = backend.Coordinator(host);
+        var signedIn = false;
+        backend.Prepare = _ => signedIn
+            ? Task.FromResult("binding")
+            : throw FakeBackend.SignInRequired("user@example.com");
+        backend.SignIn = _ =>
+        {
+            signedIn = true;
+            return Task.FromResult("binding");
+        };
+        fixture.Connection.Setup(connection => connection.PrepareAsync(
+                It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .Callback(() => fixture.OperationEvents.Add("prepare"))
+            .Returns<DataverseEnvironment, bool, CancellationToken>((environment, allowInteraction, token) =>
+                coordinator.PrepareAsync(environment, allowInteraction, token));
+
+        using var gesture = AuthenticationGesture.Begin("Registering plugins");
+        var result = await fixture.RegisterAsync();
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(new[] { "auth.prepare", "auth.prepare", "auth.signIn" }, backend.Operations);
+        Assert.Equal(new[] { "prepare", "bind", "lookup" }, fixture.OperationEvents.Take(3));
+        Assert.Single(host.Shown);
+    }
+
+    [Fact]
+    public async Task CancelledRegistrationRecoveryIsQuietAndSendsNoRemoteLookup()
+    {
+        using var fixture = new Fixture(package: false, bound: false);
+        var backend = new FakeBackend
+        {
+            Prepare = _ => throw FakeBackend.SignInRequired("user@example.com")
+        };
+        var host = new FakeHost { Confirm = (_, _) => Task.FromResult(false) };
+        using var coordinator = backend.Coordinator(host);
+        fixture.Connection.Setup(connection => connection.PrepareAsync(
+                It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .Returns<DataverseEnvironment, bool, CancellationToken>((environment, allowInteraction, token) =>
+                coordinator.PrepareAsync(environment, allowInteraction, token));
+
+        using var gesture = AuthenticationGesture.Begin("Registering plugins");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(fixture.RegisterAsync);
+
+        Assert.Empty(fixture.Events);
+        Assert.Equal(2, backend.Count("auth.prepare"));
+        Assert.Equal(0, backend.Count("auth.signIn"));
+    }
+
+    [Fact]
+    public async Task SilentRenewalUsesOnePreparationAndDoesNotPrompt()
+    {
+        using var fixture = new Fixture(package: false, bound: false);
+        var backend = new FakeBackend { Prepare = _ => Task.FromResult("binding") };
+        var host = new FakeHost();
+        using var coordinator = backend.Coordinator(host);
+        fixture.Connection.Setup(connection => connection.PrepareAsync(
+                It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .Returns<DataverseEnvironment, bool, CancellationToken>((environment, allowInteraction, token) =>
+                coordinator.PrepareAsync(environment, allowInteraction, token));
+
+        using var gesture = AuthenticationGesture.Begin("Registering plugins");
+        var result = await fixture.RegisterAsync();
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(1, backend.Count("auth.prepare"));
+        Assert.Equal(0, backend.Count("auth.signIn"));
+        Assert.Empty(host.Shown);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -75,6 +214,8 @@ public sealed class PluginRegistrationDependencyTests
         Assert.DoesNotContain("steps", fixture.Events);
         Assert.Equal(failApi ? new[] { "assembly/package", "api" } : new[] { "assembly/package", "api", "lookup" }, fixture.Events);
         Assert.Equal(1, fixture.Changes);
+        if (failApi)
+            Assert.Contains("may have applied", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -128,8 +269,22 @@ public sealed class PluginRegistrationDependencyTests
         var result = await fixture.RegisterAsync();
         Assert.False(result.Succeeded);
         Assert.Contains("step and image registration", result.Message);
+        Assert.Contains("may have applied", result.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(new[] { "assembly/package", "api", "lookup", "steps" }, fixture.Events);
         Assert.Equal(1, fixture.Changes);
+    }
+
+    [Fact]
+    public async Task AmbiguousBatchOutcomeIsReportedWithoutReplayingTheWrite()
+    {
+        using var fixture = new Fixture(package: false, bound: false) { FailUnknown = true };
+
+        var result = await fixture.RegisterAsync();
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("may have applied", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(fixture.Batches);
+        Assert.Equal(new[] { "assembly/package" }, fixture.Events);
     }
 
     [Theory]
@@ -290,6 +445,9 @@ public sealed class PluginRegistrationDependencyTests
         private readonly string? packagePath;
         private readonly PluginAssemblyConfig model;
         private readonly Mock<IWebApiService> webApi = new(MockBehavior.Strict);
+        private readonly Mock<IWebApiOperationContext> operationContext = new();
+        public readonly Mock<IDataverseConnection> Connection = new();
+        public readonly Mock<IEnvironmentProvider> EnvironmentProvider = new();
         private readonly PluginRegistrationService service;
         private readonly PluginAssembly serverAssembly;
         private readonly bool existing;
@@ -306,15 +464,22 @@ public sealed class PluginRegistrationDependencyTests
         public readonly Guid ExistingPropertyId = Guid.NewGuid();
         public readonly Guid ApiPluginId;
         public readonly List<string> Events = [];
+        public readonly List<string> OperationEvents = [];
         public readonly List<string> Batches = [];
         public readonly CustomApi Api;
         public readonly PluginStepConfig Step;
         public bool FailApi;
         public bool FailStep;
+        public bool FailUnknown;
         public bool MissingMessage;
         public bool MissingFilter;
         public int Changes;
-        private static readonly DataverseEnvironment Environment = new() { ConnectionString = "https://example.crm.dynamics.com" };
+        private static readonly DataverseEnvironment TestEnvironment = new()
+        {
+            ConnectionString = "https://example.crm.dynamics.com",
+            ProfileId = Guid.NewGuid(),
+            Name = "Test"
+        };
 
         public Fixture(bool package, bool bound, bool existing = false)
         {
@@ -391,12 +556,19 @@ public sealed class PluginRegistrationDependencyTests
                     : Array.Empty<SdkMessage>());
             var factory = new Mock<IRepositoryFactory>();
             factory.Setup(f => f.CreateRepository<ISdkMessageRepository>()).Returns(repository.Object);
-            var environment = new Mock<IEnvironmentProvider>();
-            environment.Setup(e => e.GetActiveEnvironmentAsync(true)).ReturnsAsync(Environment);
+            EnvironmentProvider.Setup(e => e.GetActiveEnvironmentAsync(false)).ReturnsAsync(TestEnvironment);
+            Connection.Setup(connection => connection.PrepareAsync(
+                    It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+                .Callback(() => OperationEvents.Add("prepare"))
+                .ReturnsAsync("binding");
+            operationContext.Setup(context => context.Bind(It.IsAny<DataverseEnvironment>(), "binding"))
+                .Callback(() => OperationEvents.Add("bind"))
+                .Returns(new EmptyScope());
 
             webApi.Setup(api => api.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<PluginAssembly>>>(), false, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() =>
                 {
+                    OperationEvents.Add("lookup");
                     assemblyQueries++;
                     return new ODataQueryResponse<PluginAssembly>
                     {
@@ -430,12 +602,14 @@ public sealed class PluginRegistrationDependencyTests
                     Batches.Add(body);
                     var phase = Batches.Count switch { 1 => "assembly/package", 2 => "api", _ => "steps" };
                     Events.Add(phase);
+                    if (FailUnknown && Batches.Count == 1)
+                        throw new CliBackendException("networkError", "The response was lost.") { Outcome = "unknown" };
                     var result = await BatchAsync(changeset.Count(), FailApi && phase == "api" || FailStep && phase == "steps", token);
                     if (phase == "api" && !FailApi) apiCommitted = true;
                     return result;
                 });
-            service = new PluginRegistrationService(webApi.Object, environment.Object, metadata.Object, factory.Object,
-                Mock.Of<ILogger<PluginRegistrationService>>(), validator.Object);
+            service = new PluginRegistrationService(webApi.Object, EnvironmentProvider.Object, Connection.Object, operationContext.Object,
+                metadata.Object, factory.Object, Mock.Of<ILogger<PluginRegistrationService>>(), validator.Object);
             service.RegistrationChanged += (_, _) => Changes++;
         }
 
@@ -467,6 +641,11 @@ public sealed class PluginRegistrationDependencyTests
         {
             File.Delete(file);
             if (packagePath is not null) File.Delete(packagePath);
+        }
+
+        private sealed class EmptyScope : IDisposable
+        {
+            public void Dispose() { }
         }
     }
 

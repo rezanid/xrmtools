@@ -154,12 +154,13 @@ public sealed class ExplorerAuthenticationTests
         using var harness = new Harness("Tables");
         harness.SignedIn = true;
         await harness.ViewModel.InitializeAsync();
+        var staleStatus = harness.Coordinator.GetStatus(harness.Environment!)!;
         var child = harness.ViewModel.RootNodes[0].Children[0];
-        var loads = 0;
+        var attempts = 0;
         child.LoadChildrenAsync = _ =>
         {
+            attempts++;
             if (!harness.SignedIn) throw FakeBackend.SignInRequired("ada@contoso.com", "expired");
-            loads++;
             return Task.CompletedTask;
         };
         // The cached session expires while Explorer is open.
@@ -167,14 +168,19 @@ public sealed class ExplorerAuthenticationTests
 
         // Expansion restored by the tree, for example after a search or virtualization.
         await harness.ViewModel.ExpandNodeAsync(child, deliberate: false);
+        Assert.Equal(1, attempts);
         Assert.Equal(0, harness.Host.Prompts);
         Assert.Equal(Strings.Explorer_SignInRequired, child.LoadError);
         Assert.False(harness.LoggedException);
 
+        // A delayed success notification from the initial load must not retry against the expired session.
+        await harness.ViewModel.OnAuthenticationChangedAsync(new(harness.Environment!.ProfileId!.Value, staleStatus));
+        Assert.Equal(1, attempts);
+
         await harness.ViewModel.ExpandNodeAsync(child, deliberate: true);
         Assert.Equal(1, harness.Host.Prompts);
         Assert.Equal(string.Format(Strings.Auth_Operation_ExpandExplorer, child.DisplayName), harness.Host.Shown[0].Operation);
-        Assert.Equal(1, loads);
+        Assert.Equal(3, attempts);
         Assert.Null(child.LoadError);
     });
 

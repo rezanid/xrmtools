@@ -56,6 +56,15 @@ internal sealed class CliDataverseConnection(AuthenticationCoordinator coordinat
             try { return await transport.SendAsync(environment, request, token).ConfigureAwait(false); }
             finally { gesture?.MarkWritesStarted(); }
         }
+        catch (CliBackendException error) when (error.Code == "signInRequired" && binding is not null)
+        {
+            if (error.Outcome != "notDispatched")
+                gesture?.MarkWritesStarted();
+            var reported = coordinator.ReportSignInRequired(environment, error);
+            if (gesture?.WritesStarted == true)
+                throw AuthenticationCoordinator.RequiredAfterWrites(error);
+            throw reported;
+        }
         catch (CliBackendException error) when (error.Code != "signInRequired" && AuthenticationCoordinator.IsApplication(environment) &&
             AuthenticationCoordinator.IsAuthenticationFailure(error))
         {

@@ -146,15 +146,20 @@ public sealed class CollectionSessionTests
         var root = new CategoryNode { Id = "Assemblies", IsExpanded = true };
         root.SetArtifactCategory("Assemblies");
         var child = new CustomApiNode { Id = "a", DisplayName = "API", Parent = root }; root.Children.Add(child);
-        using var vm = new DataverseExplorerViewModel([new Provider(root)], Mock.Of<ILogger>(), getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(Environment)));
+        using var vm = new DataverseExplorerViewModel([new Provider(root)], Mock.Of<ILogger>(),
+            getEnvironment: () => Task.FromResult(ExplorerTests.EnvironmentAt(Environment)), data: Mock.Of<IExplorerDataService>());
         vm.InitializeAsync().GetAwaiter().GetResult(); vm.SelectedNode = child;
         vm.ApplySearchAsync("API", false, null).GetAwaiter().GetResult();
         var control = new DataverseExplorerWindowControl { DataContext = vm };
         control.Measure(new Size(300, 600)); control.Arrange(new Rect(0, 0, 300, 600)); control.UpdateLayout();
+        var picker = Assert.IsType<XrmTools.UI.EnvironmentPicker>(control.FindName("EnvironmentPicker"));
+        var solutionButton = Assert.IsType<XrmTools.Shell.Controls.Button>(picker.FindName("SolutionButton"));
+        Assert.True(solutionButton.IsEnabled);
         vm.BeginCollectionAsync(new DocumentationOperation(), root).GetAwaiter().GetResult();
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Equal(Visibility.Collapsed, ((FrameworkElement)control.FindName("BrowseTree")).Visibility);
-        Assert.Equal(Visibility.Collapsed, ((FrameworkElement)control.FindName("SolutionButton")).Visibility);
+        Assert.Equal(Visibility.Visible, picker.Visibility);
+        Assert.False(solutionButton.IsEnabled);
         Assert.Equal(Visibility.Visible, ((FrameworkElement)control.FindName("CollectionHeader")).Visibility);
         var session = Assert.IsType<ExplorerCollectionSession>(vm.Collection);
         var execute = Assert.IsType<XrmTools.Shell.Controls.Button>(control.FindName("ExecuteCollectionButton"));
@@ -180,7 +185,8 @@ public sealed class CollectionSessionTests
         Assert.True(root.IsExpanded); Assert.Equal("API", vm.SearchText);
         control.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Equal(Visibility.Visible, ((FrameworkElement)control.FindName("BrowseTree")).Visibility);
-        Assert.Equal(Visibility.Visible, ((FrameworkElement)control.FindName("SolutionButton")).Visibility);
+        Assert.Same(picker, control.FindName("EnvironmentPicker"));
+        Assert.True(solutionButton.IsEnabled);
         Assert.Equal(Visibility.Collapsed, ((FrameworkElement)control.FindName("CollectionHeader")).Visibility);
         Assert.Null(control.FindName("BrowseSearch"));
     });

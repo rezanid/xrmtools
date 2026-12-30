@@ -69,8 +69,8 @@ public sealed class RegistrationNotificationTests
                     if (batchCount == 2 && failFollowup) throw new InvalidOperationException("Follow-up failed");
                     return BatchAsync(batchCount == 1 && failInitial, token);
                 });
-            var service = new PluginRegistrationService(api.Object, EnvironmentProvider(), metadata.Object, repositories.Object,
-                Mock.Of<ILogger<PluginRegistrationService>>(), validator.Object);
+            var service = new PluginRegistrationService(api.Object, EnvironmentProvider(), Connection(), OperationContext(),
+                metadata.Object, repositories.Object, Mock.Of<ILogger<PluginRegistrationService>>(), validator.Object);
             var changes = new List<PluginRegistrationChangedEventArgs>();
             // Listener failures must not turn a committed registration into a failed command.
             service.RegistrationChanged += (_, _) => throw new InvalidOperationException("Broken listener");
@@ -100,7 +100,8 @@ public sealed class RegistrationNotificationTests
             .ReturnsAsync(new ODataQueryResponse<PluginAssembly>());
         api.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<BatchResponse>>(), true, It.IsAny<CancellationToken>()))
             .Returns<WebApiRequest<BatchResponse>, bool, CancellationToken>((_, _, token) => BatchAsync(failed, token));
-        var service = new PluginRegistrationService(api.Object, EnvironmentProvider(), null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
+        var service = new PluginRegistrationService(api.Object, EnvironmentProvider(), Connection(), OperationContext(),
+            null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
         var changes = new List<PluginRegistrationChangedEventArgs>();
         service.RegistrationChanged += (_, change) => changes.Add(change);
         var id = Guid.NewGuid();
@@ -116,11 +117,112 @@ public sealed class RegistrationNotificationTests
         }
     }
 
+    [Fact]
+    public async Task UnregisterWithMissingBatchResponsesReportsAnUncertainOutcome()
+    {
+        var api = new Mock<IWebApiService>(MockBehavior.Strict);
+        api.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<PluginAssembly>>>(), false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ODataQueryResponse<PluginAssembly> { Value = [] });
+        api.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<BatchResponse>>(), true, It.IsAny<CancellationToken>()))
+            .Returns<WebApiRequest<BatchResponse>, bool, CancellationToken>(EmptyBatchAsync);
+        var service = new PluginRegistrationService(api.Object, EnvironmentProvider(), Connection(), OperationContext(),
+            null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
+        var changes = new List<PluginRegistrationChangedEventArgs>();
+        service.RegistrationChanged += (_, change) => changes.Add(change);
+
+        var result = await service.UnregisterAsync(
+            new EntityReference("pluginpackages", Guid.NewGuid()),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("may have applied", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(changes);
+        api.Verify(item => item.SendAsync(
+            It.IsAny<WebApiRequest<BatchResponse>>(),
+            true,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ProjectUnregistrationBindsBeforeLookupAndReusesBindingForTargetRemoval()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            var model = new PluginAssemblyConfig { Name = "Example.Plugins" };
+            var metadata = new Mock<IXrmMetaDataService>();
+            metadata.Setup(service => service.ParseProjectPluginsAsync(file, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(model);
+            var connection = new Mock<IDataverseConnection>();
+            var events = new List<string>();
+            connection.Setup(service => service.PrepareAsync(Environment, true, It.IsAny<CancellationToken>()))
+                .Callback(() => events.Add("prepare"))
+                .ReturnsAsync("binding");
+            var operationContext = new Mock<IWebApiOperationContext>();
+            operationContext.Setup(context => context.Bind(Environment, "binding"))
+                .Callback(() => events.Add("bind"))
+                .Returns(new EmptyScope());
+            var api = new Mock<IWebApiService>(MockBehavior.Strict);
+            var assembly = new PluginAssembly { Id = Guid.NewGuid(), Name = model.Name };
+            api.Setup(service => service.SendAsync(
+                    It.IsAny<WebApiRequest<ODataQueryResponse<PluginAssembly>>>(), false, It.IsAny<CancellationToken>()))
+                .Returns<WebApiRequest<ODataQueryResponse<PluginAssembly>>, bool, CancellationToken>((_, _, _) =>
+                {
+                    events.Add("lookup");
+                    return Task.FromResult(new ODataQueryResponse<PluginAssembly> { Value = [assembly] });
+                });
+            api.Setup(service => service.SendAsync(
+                    It.IsAny<WebApiRequest<BatchResponse>>(), true, It.IsAny<CancellationToken>()))
+                .Returns<WebApiRequest<BatchResponse>, bool, CancellationToken>((_, _, token) => BatchAsync(false, token));
+            var service = new PluginRegistrationService(
+                api.Object,
+                EnvironmentProvider(),
+                connection.Object,
+                operationContext.Object,
+                metadata.Object,
+                Mock.Of<IRepositoryFactory>(),
+                Mock.Of<ILogger<PluginRegistrationService>>(),
+                Mock.Of<IValidationService>());
+
+            var result = await service.UnregisterAsync(
+                new RegistrationInput(file, isProject: true, nugetPackagePath: null),
+                Mock.Of<IPluginRegistrationUI>(),
+                TestContext.Current.CancellationToken);
+
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal(new[] { "prepare", "bind", "lookup", "lookup" }, events);
+            connection.Verify(item => item.PrepareAsync(Environment, true, It.IsAny<CancellationToken>()), Times.Once);
+            operationContext.Verify(item => item.Bind(Environment, "binding"), Times.Once);
+        }
+        finally { File.Delete(file); }
+    }
+
     private static IEnvironmentProvider EnvironmentProvider()
     {
         var provider = new Mock<IEnvironmentProvider>();
-        provider.Setup(service => service.GetActiveEnvironmentAsync(true)).ReturnsAsync(Environment);
+        provider.Setup(service => service.GetActiveEnvironmentAsync(false)).ReturnsAsync(Environment);
         return provider.Object;
+    }
+
+    private static IDataverseConnection Connection()
+    {
+        var connection = new Mock<IDataverseConnection>();
+        connection.Setup(service => service.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("binding");
+        return connection.Object;
+    }
+
+    private static IWebApiOperationContext OperationContext()
+    {
+        var context = new Mock<IWebApiOperationContext>();
+        context.Setup(service => service.Bind(It.IsAny<DataverseEnvironment>(), "binding"))
+            .Returns(new EmptyScope());
+        return context.Object;
+    }
+
+    private sealed class EmptyScope : IDisposable
+    {
+        public void Dispose() { }
     }
 
     private static async Task<BatchResponse> BatchAsync(bool failed, CancellationToken token)
@@ -131,5 +233,17 @@ public sealed class RegistrationNotificationTests
         ((MultipartContent)response.Content).Add(new HttpMessageContent(part));
         using var request = new BatchRequest(Environment.BaseServiceUrl!);
         return await request.CreateResponseAsync(response, token);
+    }
+
+    private static async Task<BatchResponse> EmptyBatchAsync(
+        WebApiRequest<BatchResponse> request,
+        bool noThrow,
+        CancellationToken token)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new MultipartContent("mixed", "batchresponse_empty")
+        };
+        return await ((BatchRequest)request).CreateResponseAsync(response, token);
     }
 }

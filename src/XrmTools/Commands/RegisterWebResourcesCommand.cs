@@ -68,6 +68,12 @@ internal sealed class RegisterWebResourcesCommand : BaseCommand<RegisterWebResou
             Logger.LogInformation("Web-resource registration completed: {Message}", result.Message);
             await VS.StatusBar.ShowMessageAsync(result.Message);
         }
+        catch (OperationCanceledException)
+        {
+            var message = gesture.WritesStarted ? Strings.Auth_PartialOutcome : Strings.Auth_SignInCancelled;
+            Logger.LogInformation("Web-resource registration was cancelled.");
+            await VS.StatusBar.ShowMessageAsync(message);
+        }
         catch (Exception ex)
         {
             Logger.LogError(ex, "An unexpected error occurred during web-resource registration.");

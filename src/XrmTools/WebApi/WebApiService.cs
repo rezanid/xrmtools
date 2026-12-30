@@ -11,6 +11,11 @@ using System.Threading.Tasks;
 using XrmTools.Environments;
 using XrmTools.Logging.Compatibility;
 
+internal interface IWebApiOperationContext
+{
+    IDisposable Bind(DataverseEnvironment environment, string binding);
+}
+
 public interface IWebApiService
 {
     Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken);
@@ -21,13 +26,26 @@ public interface IWebApiService
 }
 
 [Export(typeof(IWebApiService))]
+[Export(typeof(IWebApiOperationContext))]
 [method: ImportingConstructor]
 internal class WebApiService(
-    CliDataverseConnection connection, IEnvironmentProvider environmentProvider, ILogger<WebApiService> logger) : IWebApiService
+    IDataverseConnection connection, IEnvironmentProvider environmentProvider, ILogger<WebApiService> logger)
+    : IWebApiService, IWebApiOperationContext
 {
     private readonly ConcurrentDictionary<string, string> sessionTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly AsyncLocal<BoundOperation?> boundOperation = new();
 
-    public async Task<Uri?> GetBaseUrlAsync() => (await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false))?.BaseServiceUrl;
+    public async Task<Uri?> GetBaseUrlAsync() =>
+        (boundOperation.Value?.Environment ?? await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false))?.BaseServiceUrl;
+
+    public IDisposable Bind(DataverseEnvironment environment, string binding)
+    {
+        if (boundOperation.Value is not null)
+            throw new InvalidOperationException("A Dataverse operation is already bound in this execution flow.");
+        var operation = new BoundOperation(environment, binding);
+        boundOperation.Value = operation;
+        return new OperationScope(this, operation);
+    }
 
     /// <summary>
     /// Processes requests and returns responses. Manages Service Protection Limit errors.
@@ -37,15 +55,27 @@ internal class WebApiService(
     /// <exception cref="Exception"></exception>
     public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken = default)
     {
-        var environment = await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false)
+        var operation = boundOperation.Value;
+        var environment = operation?.Environment
+            ?? await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false)
             ?? throw new InvalidOperationException("No environment selected.");
-        return await SendAsync(environment, request, false, cancellationToken).ConfigureAwait(false);
+        return await SendAsync(environment, request, false, cancellationToken, operation?.Binding).ConfigureAwait(false);
     }
 
     internal async Task<HttpResponseMessage> SendAsync(DataverseEnvironment environment, HttpRequestMessage request, bool allowInteraction,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? binding = null)
     {
         if (request == null) throw new ArgumentNullException(nameof(request));
+        var operation = boundOperation.Value;
+        if (operation is not null)
+        {
+            if (!SameEnvironment(operation.Environment, environment))
+                throw new CliBackendException("bindingChanged", "The active environment changed during this operation.")
+                {
+                    Outcome = "notDispatched"
+                };
+            binding = operation.Binding;
+        }
         var sessionKey = $"{environment.ProfileId:N}\n{environment.Url}";
 
         // Session token used by elastic tables to enable strong consistency
@@ -54,7 +84,7 @@ internal class WebApiService(
             request.Headers.Add("MSCRM.SessionToken", sessionToken);
         }
 
-        var response = await connection.SendAsync(environment, request, allowInteraction, cancellationToken).ConfigureAwait(false);
+        var response = await connection.SendAsync(environment, request, allowInteraction, cancellationToken, binding).ConfigureAwait(false);
 
         // Capture the current session token value
         // See https://learn.microsoft.com/power-apps/developer/data-platform/use-elastic-tables?tabs=webapi#getting-the-session-token
@@ -118,5 +148,22 @@ internal class WebApiService(
     /// The recommended degree of parallelism for the connection.
     /// </summary>
     public int RecommendedDegreeOfParallelism { get; private set; }
+
+    private static bool SameEnvironment(DataverseEnvironment left, DataverseEnvironment right) =>
+        left.ProfileId == right.ProfileId &&
+        string.Equals(left.Url?.TrimEnd('/'), right.Url?.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+
+    private sealed record BoundOperation(DataverseEnvironment Environment, string Binding);
+
+    private sealed class OperationScope(WebApiService service, BoundOperation operation) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0 && ReferenceEquals(service.boundOperation.Value, operation))
+                service.boundOperation.Value = null;
+        }
+    }
 }
 #nullable restore

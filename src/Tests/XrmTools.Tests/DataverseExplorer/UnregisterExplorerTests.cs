@@ -84,8 +84,9 @@ public sealed class UnregisterExplorerTests
         api.Setup(service => service.SendAsync(It.IsAny<WebApiRequest<ODataQueryResponse<PluginAssembly>>>(), false, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ODataQueryResponse<PluginAssembly> { Value = [new PluginAssembly { Package = new PluginPackage { Id = Guid.NewGuid() } }] });
         var environment = new Mock<IEnvironmentProvider>();
-        environment.Setup(provider => provider.GetActiveEnvironmentAsync(true)).ReturnsAsync(new DataverseEnvironment { ConnectionString = "https://example.crm.dynamics.com" });
-        var service = new PluginRegistrationService(api.Object, environment.Object, null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
+        environment.Setup(provider => provider.GetActiveEnvironmentAsync(false)).ReturnsAsync(new DataverseEnvironment { ConnectionString = "https://example.crm.dynamics.com" });
+        var service = new PluginRegistrationService(api.Object, environment.Object, Connection(), OperationContext(),
+            null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
         var result = await service.UnregisterAsync(new EntityReference("pluginassemblies", Guid.NewGuid()), TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Contains("belongs to a plugin package", result.Message);
@@ -97,11 +98,33 @@ public sealed class UnregisterExplorerTests
     {
         var api = new Mock<IWebApiService>(MockBehavior.Strict);
         var environment = new Mock<IEnvironmentProvider>(MockBehavior.Strict);
-        var service = new PluginRegistrationService(api.Object, environment.Object, null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
+        var service = new PluginRegistrationService(api.Object, environment.Object, Connection(), OperationContext(),
+            null!, null!, Mock.Of<ILogger<PluginRegistrationService>>(), null!);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.UnregisterAsync(new EntityReference("pluginpackages", Guid.NewGuid()), cancellation.Token));
         Assert.Empty(api.Invocations);
         Assert.Empty(environment.Invocations);
+    }
+
+    private static IDataverseConnection Connection()
+    {
+        var connection = new Mock<IDataverseConnection>();
+        connection.Setup(service => service.PrepareAsync(It.IsAny<DataverseEnvironment>(), true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("binding");
+        return connection.Object;
+    }
+
+    private static IWebApiOperationContext OperationContext()
+    {
+        var context = new Mock<IWebApiOperationContext>();
+        context.Setup(service => service.Bind(It.IsAny<DataverseEnvironment>(), "binding"))
+            .Returns(new EmptyScope());
+        return context.Object;
+    }
+
+    private sealed class EmptyScope : IDisposable
+    {
+        public void Dispose() { }
     }
 }

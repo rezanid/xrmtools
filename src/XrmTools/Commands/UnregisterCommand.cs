@@ -87,7 +87,9 @@ internal sealed class UnregisterCommand : BaseCommand<UnregisterCommand>
         }
         catch (OperationCanceledException)
         {
-            await VS.StatusBar.ShowMessageAsync("Unregistration cancelled. Refresh the explorer to verify the current registration state.");
+            await VS.StatusBar.ShowMessageAsync(gesture.WritesStarted
+                ? Strings.Auth_PartialOutcome
+                : Strings.Auth_SignInCancelled);
             return false;
         }
         catch (Exception ex)

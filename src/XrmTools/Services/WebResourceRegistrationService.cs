@@ -46,10 +46,14 @@ internal interface IWebResourceRegistrationService
 internal sealed class WebResourceRegistrationService(
     IWebApiService webApi,
     IEnvironmentProvider environmentProvider,
+    IDataverseConnection connection,
+    IWebApiOperationContext operationContext,
     IWebResourceProjectManifestReader manifestReader,
     ILogger<WebResourceRegistrationService> log) : IWebResourceRegistrationService
 {
     private const int MaxBatchOperations = 1000;
+    private readonly IDataverseConnection connection = connection;
+    private readonly IWebApiOperationContext operationContext = operationContext;
 
     public async Task<WebResourceRegistrationResult> RegisterAsync(
         string projectFilePath,
@@ -65,6 +69,7 @@ internal sealed class WebResourceRegistrationService(
                 configurationName,
                 cancellationToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             log.LogError(ex, "Web-resource registration stopped while reading the project manifest.");
@@ -72,21 +77,41 @@ internal sealed class WebResourceRegistrationService(
                 "Web-resource registration could not read the project output. " + ex.Message);
         }
 
-        DataverseEnvironment? environment;
+        DataverseEnvironment? selectedEnvironment;
         try
         {
-            environment = await environmentProvider.GetActiveEnvironmentAsync(true).ConfigureAwait(false);
+            selectedEnvironment = await environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             log.LogError(ex, "Web-resource registration could not resolve the active environment.");
             return WebResourceRegistrationResult.Failure("Could not resolve the active Dataverse environment. " + ex.Message);
         }
 
-        if (environment?.BaseServiceUrl is null)
+        if (selectedEnvironment is null || !selectedEnvironment.IsValid)
             return WebResourceRegistrationResult.Failure(
                 "No active Dataverse environment is selected, or the selected environment has no valid URL.");
 
+        string binding;
+        try
+        {
+            binding = await connection.PrepareAsync(selectedEnvironment, allowInteraction: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            log.LogWarning("Web-resource registration requires authentication: {Message}", ex.Message);
+            return WebResourceRegistrationResult.Failure(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            log.LogError(ex, "Web-resource registration could not authenticate and bind the active environment.");
+            return WebResourceRegistrationResult.Failure("Could not connect to the active Dataverse environment. " + ex.Message);
+        }
+
+        var environment = selectedEnvironment;
+        using var bindingScope = operationContext.Bind(environment, binding);
         IReadOnlyList<WebResource> existing;
         try
         {
@@ -108,6 +133,12 @@ internal sealed class WebResourceRegistrationService(
                 cancellationToken).ConfigureAwait(false);
             existing = response.Value?.ToArray() ?? [];
         }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            log.LogWarning("Web-resource registration lookup requires authentication: {Message}", ex.Message);
+            return WebResourceRegistrationResult.Failure(ex.Message);
+        }
         catch (Exception ex)
         {
             log.LogError(ex, "Web-resource registration could not query the current Dataverse state.");
@@ -128,6 +159,7 @@ internal sealed class WebResourceRegistrationService(
             var desired = manifest.Resources.Select(ToDesiredResource).ToArray();
             delta = CalculateDelta(desired, existing);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             log.LogError(ex, "Web-resource registration could not calculate the deployment delta.");
@@ -148,6 +180,8 @@ internal sealed class WebResourceRegistrationService(
                 $"All {manifest.Resources.Count} web resource(s) are already up to date.");
         }
 
+        var writeAttempted = false;
+        var changesConfirmed = false;
         try
         {
             foreach (var chunk in requests.ChunkBy(MaxBatchOperations))
@@ -156,18 +190,35 @@ internal sealed class WebResourceRegistrationService(
                 {
                     ChangeSets = [new ChangeSet(chunk)]
                 };
+                writeAttempted = true;
                 var batchResponse = await webApi.SendAsync(
                     batch,
                     noThrow: true,
                     cancellationToken: cancellationToken).ConfigureAwait(false);
                 var responses = await batchResponse.ParseResponseAsync(cancellationToken).ConfigureAwait(false);
-                foreach (var response in responses)
+                try
                 {
-                    if (response.IsSuccessStatusCode) continue;
-                    var error = await response.AsServiceExceptionAsync().ConfigureAwait(false);
-                    log.LogCritical(error.ToString());
-                    return WebResourceRegistrationResult.Failure(error.Message);
+                    if ((int)batchResponse.StatusCode is < 200 or >= 300 || responses.Count != chunk.Count)
+                    {
+                        return WriteFailure(
+                            "Dataverse did not confirm every web-resource request in the batch.",
+                            writeAttempted,
+                            changesConfirmed);
+                    }
+
+                    foreach (var response in responses)
+                    {
+                        if (response.IsSuccessStatusCode) continue;
+                        var error = await response.AsServiceExceptionAsync().ConfigureAwait(false);
+                        log.LogCritical(error.ToString());
+                        return WriteFailure(error.Message, writeAttempted, changesConfirmed);
+                    }
                 }
+                finally
+                {
+                    foreach (var response in responses) response.Dispose();
+                }
+                changesConfirmed = true;
             }
 
             var publishIds = delta.Creates.Select(resource => resource.Id)
@@ -176,12 +227,22 @@ internal sealed class WebResourceRegistrationService(
                 .Distinct()
                 .ToArray();
             if (publishIds.Length > 0)
+            {
+                writeAttempted = true;
                 await PublishAsync(publishIds, cancellationToken).ConfigureAwait(false);
+                changesConfirmed = true;
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            log.LogWarning("Web-resource registration stopped for an authentication requirement: {Message}", ex.Message);
+            return WriteFailure("Web-resource registration failed. " + ex.Message, writeAttempted, changesConfirmed, ex);
         }
         catch (Exception ex)
         {
             log.LogError(ex, "An error occurred while applying the web-resource deployment delta.");
-            return WebResourceRegistrationResult.Failure("Web-resource registration failed. " + ex.Message);
+            return WriteFailure("Web-resource registration failed. " + ex.Message, writeAttempted, changesConfirmed, ex);
         }
 
         return WebResourceRegistrationResult.Success(
@@ -294,6 +355,20 @@ internal sealed class WebResourceRegistrationService(
     }
 
     private static string EscapeODataString(string value) => value.Replace("'", "''");
+
+    private static WebResourceRegistrationResult WriteFailure(
+        string message,
+        bool writeAttempted,
+        bool changed,
+        Exception? error = null)
+    {
+        var mayHaveAppliedChanges = changed ||
+            AuthenticationGesture.Current?.WritesStarted == true ||
+            writeAttempted && AuthenticationCoordinator.FindBackendError(error)?.Outcome != "notDispatched";
+        return WebResourceRegistrationResult.Failure(mayHaveAppliedChanges
+            ? message + " " + XrmTools.Resources.Strings.Auth_PartialOutcome
+            : message);
+    }
 }
 
 internal sealed class DesiredWebResource(

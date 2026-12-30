@@ -266,6 +266,9 @@ Input file path: {0}</value>
   <data name="Auth.RequiredAfterWrites" xml:space="preserve">
     <value>Sign-in became necessary after this operation started sending changes to Dataverse. It stopped without retrying. Review what was applied, sign in, and run it again.</value>
   </data>
+  <data name="Auth.PartialOutcome" xml:space="preserve">
+    <value>Dataverse may have applied some or all changes before the operation stopped. Refresh the registrations, inspect the target state, and reconcile it before retrying.</value>
+  </data>
   <data name="Auth.EnvironmentChanged" xml:space="preserve">
     <value>The active environment changed while signing in. The sign-in was kept, but the operation stopped. Run it again for the environment you want.</value>
   </data>

@@ -483,8 +483,16 @@ internal sealed class AuthenticationCoordinator : IDisposable
             StateChanged?.Invoke(this, new(id, status, interactive));
     }
 
-    private static CliBackendException RequiredAfterWrites(CliBackendException error) =>
-        new(error.Code, Strings.Auth_RequiredAfterWrites) { Outcome = error.Outcome, Reason = error.Reason, Account = error.Account };
+    internal static CliBackendException RequiredAfterWrites(CliBackendException error) =>
+        new(error.Code, Strings.Auth_RequiredAfterWrites)
+        {
+            Outcome = error.Outcome,
+            HttpStatus = error.HttpStatus,
+            CorrelationId = error.CorrelationId,
+            Reason = error.Reason,
+            Account = error.Account,
+            InputConsumed = error.InputConsumed
+        };
 
     private static string Normalize(string? url) => (url ?? "").TrimEnd('/').ToLowerInvariant();
 

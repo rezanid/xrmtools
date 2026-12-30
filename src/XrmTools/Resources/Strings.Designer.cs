@@ -498,6 +498,15 @@ namespace XrmTools.Resources {
         }
 
         /// <summary>
+        ///   Looks up a localized string similar to Dataverse may have applied some or all changes before the operation stopped. Refresh the registrations, inspect the target state, and reconcile it before retrying..
+        /// </summary>
+        internal static string Auth_PartialOutcome {
+            get {
+                return ResourceManager.GetString("Auth.PartialOutcome", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to The active environment changed while signing in. The sign-in was kept, but the operation stopped. Run it again for the environment you want..
         /// </summary>
         internal static string Auth_EnvironmentChanged {

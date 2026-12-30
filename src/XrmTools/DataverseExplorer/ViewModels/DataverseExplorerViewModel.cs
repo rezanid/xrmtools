@@ -302,6 +302,7 @@ internal class DataverseExplorerViewModel : ViewModelBase, IDisposable
     internal Task OnAuthenticationChangedAsync(AuthenticationStateChangedEventArgs change)
     {
         if (_disposed || _preparing || _environment?.ProfileId is not { } id || id != change.ProfileId) return Task.CompletedTask;
+        if (_authentication?.GetStatus(_environment) != change.Status) return Task.CompletedTask;
         if (change.State == XrmTools.Environments.AuthenticationState.SignedIn)
         {
             if (change.Interactive && _loadedAccount != null &&

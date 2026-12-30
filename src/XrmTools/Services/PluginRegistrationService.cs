@@ -17,6 +17,7 @@ using XrmTools.Helpers;
 using XrmTools.Logging.Compatibility;
 using XrmTools.Meta.Attributes;
 using XrmTools.Meta.Model.Configuration;
+using XrmTools.Resources;
 using XrmTools.UI;
 using XrmTools.WebApi;
 using XrmTools.WebApi.Batch;
@@ -46,6 +47,8 @@ public sealed class PluginRegistrationChangedEventArgs(Uri environmentUrl, Guid?
 internal sealed class PluginRegistrationService(
     IWebApiService webApi,
     IEnvironmentProvider environmentProvider,
+    IDataverseConnection connection,
+    IWebApiOperationContext operationContext,
     IXrmMetaDataService meta,
     IRepositoryFactory repositoryFactory,
     ILogger<PluginRegistrationService> log,
@@ -53,6 +56,8 @@ internal sealed class PluginRegistrationService(
 {
     private readonly IWebApiService _webApi = webApi;
     private readonly IEnvironmentProvider _environmentProvider = environmentProvider;
+    private readonly IDataverseConnection _connection = connection;
+    private readonly IWebApiOperationContext _operationContext = operationContext;
     private readonly IXrmMetaDataService _meta = meta;
     private readonly IRepositoryFactory _repositoryFactory = repositoryFactory;
     private readonly ILogger<PluginRegistrationService> _log = log;
@@ -84,6 +89,7 @@ internal sealed class PluginRegistrationService(
         {
             model = await _meta.ParseProjectPluginsAsync(input.ItemFullPath, cancellationToken);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _log.LogError(ex, "An error occurred while parsing registration code.");
@@ -95,6 +101,24 @@ internal sealed class PluginRegistrationService(
             return PluginRegistrationResult.Failure("No plugin definition found.");
         }
 
+        BoundOperation operation;
+        try
+        {
+            operation = await BindActiveOperationAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            _log.LogWarning("Plugin unregistration requires authentication: {Message}", ex.Message);
+            return PluginRegistrationResult.Failure(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Plugin unregistration could not resolve and bind the active environment.");
+            return PluginRegistrationResult.Failure("Plugin unregistration could not connect to the active environment. " + ex.Message);
+        }
+
+        using var bindingScope = operation.Scope;
         try
         {
             var response = await _webApi.RetrieveMultipleAsync<PluginAssembly>(
@@ -102,9 +126,17 @@ internal sealed class PluginRegistrationService(
                 "&$expand=PackageId($select=pluginpackageid)", cancellationToken: cancellationToken);
             var assembly = response.Value.SingleOrDefault();
             if (assembly is null) return PluginRegistrationResult.Failure("No existing plugin assembly found to unregister.");
-            return await UnregisterAsync(assembly.Package?.Id is not null ? assembly.Package.ToReference() : assembly.ToReference(), cancellationToken);
+            return await UnregisterBoundAsync(
+                assembly.Package?.Id is not null ? assembly.Package.ToReference() : assembly.ToReference(),
+                operation.Environment,
+                cancellationToken);
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            _log.LogWarning("Plugin unregistration lookup requires authentication: {Message}", ex.Message);
+            return PluginRegistrationResult.Failure(ex.Message);
+        }
         catch (Exception ex)
         {
             _log.LogError(ex, "An error occurred while querying existing registrations.");
@@ -119,10 +151,38 @@ internal sealed class PluginRegistrationService(
         if ((!isPackage && target.SetName != PluginAssembly.Metadata.EntitySetName) || target.Id is null || target.Id == Guid.Empty)
             return PluginRegistrationResult.Failure("Select a plugin package or standalone assembly to unregister.");
 
+        BoundOperation operation;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var environment = await _environmentProvider.GetActiveEnvironmentAsync(true);
+            operation = await BindActiveOperationAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            _log.LogWarning("Plugin unregistration requires authentication: {Message}", ex.Message);
+            return PluginRegistrationResult.Failure(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Plugin unregistration could not resolve and bind the active environment.");
+            return PluginRegistrationResult.Failure("Plugin unregistration could not connect to the active environment. " + ex.Message);
+        }
+
+        using var bindingScope = operation.Scope;
+        return await UnregisterBoundAsync(target, operation.Environment, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<PluginRegistrationResult> UnregisterBoundAsync(
+        EntityReference target,
+        DataverseEnvironment environment,
+        CancellationToken cancellationToken)
+    {
+        var isPackage = target.SetName == PluginPackage.Metadata.EntitySetName;
+        var writeAttempted = false;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var baseUrl = environment?.BaseServiceUrl;
             if (baseUrl is null) return PluginRegistrationResult.Failure("No active environment with a valid URL found.");
             cancellationToken.ThrowIfCancellationRequested();
@@ -145,25 +205,27 @@ internal sealed class PluginRegistrationService(
             if (!isPackage && assemblies.Any(assembly => assembly.Package?.Id != null))
                 return PluginRegistrationResult.Failure("This assembly belongs to a plugin package. Unregister the package instead.");
 
+            var requests = CreateUnregisterRequests(target, assemblies);
             using var batch = new BatchRequest(baseUrl)
             {
                 RequestUri = new Uri(baseUrl, "$batch"),
-                ChangeSets = [new(CreateUnregisterRequests(target, assemblies))]
+                ChangeSets = [new(requests)]
             };
             cancellationToken.ThrowIfCancellationRequested();
+            writeAttempted = true;
             var response = await _webApi.SendAsync(batch, noThrow: true, cancellationToken: cancellationToken);
             var responses = await response.ParseResponseAsync(cancellationToken);
             try
             {
-                if ((int)response.StatusCode >= 400 || responses.Count == 0)
-                    return PluginRegistrationResult.Failure("Dataverse did not confirm unregistration.");
+                if ((int)response.StatusCode is < 200 or >= 300 || responses.Count != requests.Count)
+                    return WriteFailure("Dataverse did not confirm unregistration.", writeAttempted: true, changed: false);
                 foreach (var item in responses)
                 {
                     if (!item.IsSuccessStatusCode)
                     {
                         var error = await item.AsServiceExceptionAsync();
                         _log.LogError(error, "Plugin unregistration failed.");
-                        return PluginRegistrationResult.Failure(error.Message);
+                        return WriteFailure(error.Message, writeAttempted: true, changed: false);
                     }
                 }
             }
@@ -175,10 +237,15 @@ internal sealed class PluginRegistrationService(
             return PluginRegistrationResult.Success(isPackage ? "Plugin package unregistered successfully." : "Plugin assembly unregistered successfully.");
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            _log.LogWarning("Plugin unregistration stopped for an authentication requirement: {Message}", ex.Message);
+            return WriteFailure("Plugin unregistration failed. " + ex.Message, writeAttempted, changed: false, ex);
+        }
         catch (Exception ex)
         {
             _log.LogError(ex, "Plugin unregistration failed.");
-            return PluginRegistrationResult.Failure("Plugin unregistration failed. " + ex.Message);
+            return WriteFailure("Plugin unregistration failed. " + ex.Message, writeAttempted, changed: false, ex);
         }
     }
 
@@ -206,6 +273,7 @@ internal sealed class PluginRegistrationService(
                 ? await _meta.ParseProjectPluginsAsync(input.ItemFullPath, cancellationToken)
                 : await _meta.ParsePluginsAsync(input.ItemFullPath, cancellationToken);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _log.LogError(ex, "An error occurred while parsing registrations.");
@@ -231,7 +299,6 @@ internal sealed class PluginRegistrationService(
             {
                 _log.LogInformation("Loading the plugin package generated by the project build.");
                 model.Package = NugetParser.LoadFromNugetFile(input.NugetPackagePath!);
-                await TryApplySolutionPrefixToPackageAsync(model, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -239,6 +306,7 @@ internal sealed class PluginRegistrationService(
                 model.Content = Convert.ToBase64String(File.ReadAllBytes(model.FilePath));
             }
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _log.LogError(ex, "An error occurred while parsing plugin package/assembly content.");
@@ -253,6 +321,40 @@ internal sealed class PluginRegistrationService(
             return PluginRegistrationResult.Failure(validation?.ErrorMessage ?? "Validation failed.");
         }
         _log.LogInformation("Plugin registration validation succeeded.");
+
+        BoundOperation operation;
+        try
+        {
+            operation = await BindActiveOperationAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            _log.LogWarning("Plugin registration requires authentication: {Message}", ex.Message);
+            return PluginRegistrationResult.Failure(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Plugin registration could not resolve and bind the active environment.");
+            return PluginRegistrationResult.Failure("Plugin registration could not connect to the active environment. " + ex.Message);
+        }
+
+        using var bindingScope = operation.Scope;
+        var environment = operation.Environment;
+
+        if (model.Package is not null)
+        {
+            try
+            {
+                await TryApplySolutionPrefixToPackageAsync(model, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+            {
+                _log.LogWarning("Plugin package registration requires authentication: {Message}", ex.Message);
+                return PluginRegistrationResult.Failure(ex.Message);
+            }
+        }
 
         var requests = new List<HttpRequestMessage>();
         PluginAssembly? existingAssembly = null;
@@ -314,32 +416,24 @@ internal sealed class PluginRegistrationService(
 
             AssignIds(model, existingAssembly);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
+            if (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+            {
+                _log.LogWarning("Plugin registration lookup requires authentication: {Message}", ex.Message);
+                return PluginRegistrationResult.Failure(ex.Message);
+            }
             _log.LogError(ex, "An error occurred while querying existing registrations.");
             return PluginRegistrationResult.Failure("Plugin registration failed due to an error while querying existing registrations. " + ex.Message);
         }
 
         var hasDependentSteps = HasCustomApiSteps(model);
-        DataverseEnvironment? environment;
         Dictionary<string, SdkMessage>? sdkMessages;
         BatchRequest? batch;
 
         try
         {
-            environment = await _environmentProvider.GetActiveEnvironmentAsync(true);
-            var errMessage = environment is null
-                ? "No active environment found. Please connect to an environment and try again."
-                : environment.BaseServiceUrl is null
-                    ? "Active environment has no valid URL. Please check the environment and try again."
-                    : null;
-
-            if (errMessage is not null)
-            {
-                _log.LogWarning("Plugin registration stopped: {Reason}", errMessage);
-                return PluginRegistrationResult.Failure(errMessage);
-            }
-
             _log.LogInformation("Connected to the active Dataverse environment.");
             ValidateCustomApiSteps(model);
             sdkMessages = await FetchSdkMessagesAsync(model, cancellationToken);
@@ -381,44 +475,64 @@ internal sealed class PluginRegistrationService(
                 "Prepared {RequestCount} Dataverse request(s) for the initial registration batch.",
                 requests.Count);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
+            if (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+            {
+                _log.LogWarning("Plugin registration planning requires authentication: {Message}", ex.Message);
+                return PluginRegistrationResult.Failure(ex.Message);
+            }
             _log.LogError(ex, "An error occurred while generating plugin registration requests.");
             return PluginRegistrationResult.Failure("Plugin registration failed due to an error while generating registration requests. " + ex.Message);
         }
 
         var registrationChanged = false;
+        var writeAttempted = false;
         try
         {
             try
             {
                 _log.LogInformation("Sending the initial plugin registration batch.");
+                writeAttempted = true;
                 var batchResponse = await _webApi.SendAsync(batch!, noThrow: true, cancellationToken: cancellationToken).ConfigureAwait(false);
                 var responses = await batchResponse.ParseResponseAsync(cancellationToken).ConfigureAwait(false);
-                _log.LogInformation("Initial registration batch completed with {ResponseCount} response(s).", responses.Count);
-
-                foreach (var response in responses)
+                try
                 {
-                    if (!response.IsSuccessStatusCode)
+                    _log.LogInformation("Initial registration batch completed with {ResponseCount} response(s).", responses.Count);
+
+                    foreach (var response in responses)
                     {
-                        var error = await response.AsServiceExceptionAsync().ConfigureAwait(false);
-                        _log.LogCritical(error.ToString());
-                        return PluginRegistrationResult.Failure("Plugin registration failed during the assembly/package phase: " + error.Message);
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            var error = await response.AsServiceExceptionAsync().ConfigureAwait(false);
+                            _log.LogCritical(error.ToString());
+                            return WriteFailure("Plugin registration failed during the assembly/package phase: " + error.Message, writeAttempted, registrationChanged);
+                        }
+                        else if (response.GetEntityReference() is EntityReference entityReference)
+                        {
+                            _log.LogTrace($"Registered ({entityReference.Path}).");
+                        }
                     }
-                    else if (response.GetEntityReference() is EntityReference entityReference)
-                    {
-                        _log.LogTrace($"Registered ({entityReference.Path}).");
-                    }
+                    if ((int)batchResponse.StatusCode is < 200 or >= 300 || responses.Count != requests.Count)
+                        return WriteFailure("Plugin registration failed during the assembly/package phase: Dataverse did not confirm every request.", writeAttempted, registrationChanged);
+                    registrationChanged = responses.Count > 0 && (int)batchResponse.StatusCode is >= 200 and < 300;
                 }
-                if ((int)batchResponse.StatusCode is < 200 or >= 300 || responses.Count != requests.Count)
-                    return PluginRegistrationResult.Failure("Plugin registration failed during the assembly/package phase: Dataverse did not confirm every request.");
-                registrationChanged = responses.Count > 0 && (int)batchResponse.StatusCode is >= 200 and < 300;
+                finally
+                {
+                    foreach (var response in responses) response.Dispose();
+                }
             }
             catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+            {
+                _log.LogWarning("Plugin registration stopped for an authentication requirement: {Message}", ex.Message);
+                return WriteFailure("Plugin registration failed during the assembly/package phase: " + ex.Message, writeAttempted, registrationChanged, ex);
+            }
             catch (Exception ex)
             {
                 _log.LogError(ex, "An error occurred while sending the batch request.");
-                return PluginRegistrationResult.Failure("Plugin registration failed during the assembly/package phase: " + ex.Message);
+                return WriteFailure("Plugin registration failed during the assembly/package phase: " + ex.Message, writeAttempted, registrationChanged, ex);
             }
 
             if (model.Package is not null)
@@ -441,14 +555,20 @@ internal sealed class PluginRegistrationService(
                     if (!hasDependentSteps)
                     {
                         var upserts = new UpsertRequestBuilder(model, sdkMessages!, existingAssembly).WithStepsAndCustomApis().Build();
-                        await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, upserts, "steps/custom APIs", cancellationToken);
+                        await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, upserts, "steps/custom APIs", cancellationToken,
+                            () => writeAttempted = true);
                     }
                 }
                 catch (OperationCanceledException) { throw; }
+                catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+                {
+                    _log.LogWarning("Plugin registration after package upload requires authentication: {Message}", ex.Message);
+                    return WriteFailure("Plugin registration failed after package upload: " + ex.Message, writeAttempted, registrationChanged, ex);
+                }
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "An error occurred while registering steps/custom APIs after package upload.");
-                    return PluginRegistrationResult.Failure("Plugin registration failed after package upload: " + ex.Message);
+                    return WriteFailure("Plugin registration failed after package upload: " + ex.Message, writeAttempted, registrationChanged, ex);
                 }
             }
 
@@ -458,18 +578,25 @@ internal sealed class PluginRegistrationService(
                 try
                 {
                     var apiRequests = new UpsertRequestBuilder(model, sdkMessages!, existingAssembly).WithCustomApis().Build();
-                    await SendRegistrationPhaseAsync(environment!.BaseServiceUrl!, apiRequests, phase, cancellationToken);
+                    await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, apiRequests, phase, cancellationToken,
+                        () => writeAttempted = true);
                     phase = "SDK message lookup";
                     await RefreshCustomApiMessagesAsync(model, sdkMessages!, environment.BaseServiceUrl!, cancellationToken);
                     phase = "step and image registration";
                     var stepRequests = new UpsertRequestBuilder(model, sdkMessages!, existingAssembly).WithSteps().Build();
-                    await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, stepRequests, phase, cancellationToken);
+                    await SendRegistrationPhaseAsync(environment.BaseServiceUrl!, stepRequests, phase, cancellationToken,
+                        () => writeAttempted = true);
                 }
                 catch (OperationCanceledException) { throw; }
+                catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+                {
+                    _log.LogWarning("Plugin registration stopped during {Phase} for an authentication requirement: {Message}", phase, ex.Message);
+                    return WriteFailure($"Plugin registration failed during {phase}: {ex.Message}", writeAttempted, registrationChanged, ex);
+                }
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "Plugin registration failed during {Phase}.", phase);
-                    return PluginRegistrationResult.Failure($"Plugin registration failed during {phase}: {ex.Message}");
+                    return WriteFailure($"Plugin registration failed during {phase}: {ex.Message}", writeAttempted, registrationChanged, ex);
                 }
             }
 
@@ -608,7 +735,8 @@ internal sealed class PluginRegistrationService(
         public SdkMessage? Message { get; set; }
     }
 
-    private async Task SendRegistrationPhaseAsync(Uri baseUrl, List<HttpRequestMessage> requests, string phase, CancellationToken cancellationToken)
+    private async Task SendRegistrationPhaseAsync(Uri baseUrl, List<HttpRequestMessage> requests, string phase,
+        CancellationToken cancellationToken, Action onSend)
     {
         if (requests.Count == 0) return;
         using var batch = new BatchRequest(baseUrl)
@@ -616,6 +744,7 @@ internal sealed class PluginRegistrationService(
             RequestUri = new Uri(baseUrl, "$batch"),
             ChangeSets = [new(requests)]
         };
+        onSend();
         var result = await _webApi.SendAsync(batch, noThrow: true, cancellationToken: cancellationToken).ConfigureAwait(false);
         var parts = await result.ParseResponseAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -652,6 +781,15 @@ internal sealed class PluginRegistrationService(
         return messages.ToDictionary(m => m.Name, m => m, StringComparer.OrdinalIgnoreCase);
     }
 
+    private async Task<BoundOperation> BindActiveOperationAsync(CancellationToken cancellationToken)
+    {
+        var environment = await _environmentProvider.GetActiveEnvironmentAsync(false).ConfigureAwait(false);
+        if (environment is null || !environment.IsValid)
+            throw new InvalidOperationException("No active Dataverse environment is selected, or it has no valid URL.");
+        var binding = await _connection.PrepareAsync(environment, allowInteraction: true, cancellationToken).ConfigureAwait(false);
+        return new(environment, _operationContext.Bind(environment, binding));
+    }
+
     private async Task TryApplySolutionPrefixToPackageAsync(PluginAssemblyConfig config, CancellationToken cancellationToken)
     {
         var package = config.Package;
@@ -684,9 +822,15 @@ internal sealed class PluginRegistrationService(
                     package.Name);
             }
         }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (AuthenticationCoordinator.IsAuthenticationFailure(ex))
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _log.LogWarning(ex, "Could not auto-detect the plugin package prefix for solution '{SolutionUniqueName}'.", solutionUniqueName);
+            _log.LogWarning("Could not auto-detect the plugin package prefix for solution '{SolutionUniqueName}': {Message}",
+                solutionUniqueName, ex.Message);
         }
     }
 
@@ -702,6 +846,22 @@ internal sealed class PluginRegistrationService(
     }
 
     private static string EscapeODataString(string value) => value.Replace("'", "''");
+
+    private static PluginRegistrationResult WriteFailure(
+        string message,
+        bool writeAttempted,
+        bool changed,
+        Exception? error = null)
+    {
+        var mayHaveAppliedChanges = changed ||
+            AuthenticationGesture.Current?.WritesStarted == true ||
+            writeAttempted && AuthenticationCoordinator.FindBackendError(error)?.Outcome != "notDispatched";
+        return PluginRegistrationResult.Failure(mayHaveAppliedChanges
+            ? message + " " + Strings.Auth_PartialOutcome
+            : message);
+    }
+
+    private sealed record BoundOperation(DataverseEnvironment Environment, IDisposable Scope);
 
     private void AssignIds(PluginAssemblyConfig pluginAssembly, PluginAssembly? existingPluginAssembly)
     {

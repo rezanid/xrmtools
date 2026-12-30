@@ -137,6 +137,12 @@ internal sealed class RegisterPluginCommand : BaseCommand<RegisterPluginCommand>
                 await VS.MessageBox.ShowAsync(Vsix.Name, result.Message,buttons: Microsoft.VisualStudio.Shell.Interop.OLEMSGBUTTON.OLEMSGBUTTON_OK);
             }
         }
+        catch (OperationCanceledException)
+        {
+            var message = gesture.WritesStarted ? Strings.Auth_PartialOutcome : Strings.Auth_SignInCancelled;
+            Logger.LogInformation("Plugin registration was cancelled.");
+            await VS.StatusBar.ShowMessageAsync(message);
+        }
         catch (Exception ex)
         {
             Logger.LogError(ex, "An unexpected error occurred during plugin registration.");
