@@ -7,6 +7,12 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.CodeAnalysis.Text;
 
+if (args.Length == 5 && args[0] == "--g1c")
+{
+    MSBuildLocator.RegisterMSBuildPath(Path.GetFullPath(args[1]));
+    return await G1CWorkspace.RunAsync(Path.GetFullPath(args[2]), args[3], int.Parse(args[4]));
+}
+
 if (args.Length == 4 && args[0] == "--snapshot")
 {
     MSBuildLocator.RegisterMSBuildPath(Path.GetFullPath(args[1]));

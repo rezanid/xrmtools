@@ -75,6 +75,10 @@ internal static class BootstrapProbe
 
             var parser = new CSharpXrmMetaParser(new CSharpDependencyAnalyzer(), new DependencyPreparation());
             var service = new CSharpXrmMetaDataService(parser);
+            if (args.Length == 4 && args[3] == "--g1c-once")
+                return RunProjectOnceBench(project, service, args[1], args[2]);
+            if (args.Length == 4 && args[3] == "--g1c")
+                return RunBench(project, service, args[1], args[2]);
             if (args.Length == 4)
             {
                 Console.Error.WriteLine("trace: compilation start");
@@ -254,6 +258,224 @@ internal static class BootstrapProbe
     {
         return dependency.FullTypeName + (dependency.Dependencies.Count == 0 ? "" :
             "(" + string.Join(",", dependency.Dependencies.Select(DependencyNames)) + ")");
+    }
+
+    private static int RunBench(Project project, CSharpXrmMetaDataService service, string templates, string output)
+    {
+        var allocMethod = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
+        var allocated = allocMethod == null ? null : (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), allocMethod);
+        var singleName = project.Name == "ClassicPluginsCS13" ? "ContactGreetingPlugin.cs" : "Plugin1.cs";
+        var inputs = InputDocuments(project);
+        var plugin = inputs.Single(d => d.Name == singleName);
+        var api = inputs.Single(d => d.Name == "G1Api.cs");
+        var entity = inputs.Single(d => d.Name == "Entities.cs");
+        var ns = Namespace(project);
+        Sender.Requests.Clear();
+        MetadataCache.Clear();
+        var firstTimer = Stopwatch.StartNew();
+        var firstProjectHash = GeneratePlugins(project, service, templates, null);
+        firstTimer.Stop();
+        var firstRequests = Sender.Requests.ToArray();
+        var beforeReuse = Sender.Requests.Count;
+        var secondProjectHash = GeneratePlugins(project, service, templates, null);
+        var repeatRequests = Sender.Requests.Count - beforeReuse;
+        if (firstProjectHash != secondProjectHash || repeatRequests != 0)
+            throw new InvalidOperationException("Warm metadata reuse or project output was not stable.");
+
+        var pluginModel = service.ParsePluginsAsync(plugin, CancellationToken.None).GetAwaiter().GetResult();
+        AddPluginMetadata(pluginModel);
+        var apiModel = service.ParsePluginsAsync(api, CancellationToken.None).GetAwaiter().GetResult();
+        var entityModel = service.ParseEntitiesAsync(entity, CancellationToken.None).GetAwaiter().GetResult();
+        entityModel.EntityDefinitions = entityModel.Entities.Select(e => Metadata(e.LogicalName)).ToArray();
+        var choiceModel = new PluginAssemblyConfig { GlobalOptionSetDefinitions = new[] { GlobalChoice("shared_status", "Shared Status") } };
+        var fetchModel = FetchXmlCodeGenerator.CreateTemplateModelAsync(Microsoft.Language.Xml.Parser.ParseText(
+            "<!-- fx.return_mode: single --><fetch><entity name='account'><filter><condition attribute='name' operator='eq' value='{{company:Contoso}}'/></filter></entity></fetch>")).GetAwaiter().GetResult();
+        var fetchGenerator = new TemplatedCodeGenerator(null)
+        {
+            Config = new XrmCodeGenConfig { DefaultNamespace = ns, InputFileName = "Accounts", TemplateFilePath = Path.Combine(templates, "FetchXml.sbncs") }
+        };
+        var sqlModel = DataverseSqlCompiler.Compile("SELECT TOP (1) name FROM account");
+        var families = new Dictionary<string, object>
+        {
+            ["plugin"] = Bench(() => Render(pluginModel, templates, "Plugin.sbncs", ns, plugin.Name), 100, allocated),
+            ["customApiPlugin"] = Bench(() => Render(apiModel, templates, "Plugin.sbncs", ns, api.Name), 100, allocated),
+            ["entity"] = Bench(() => Render(entityModel, templates, "Entity.sbncs", ns, entity.Name), 100, allocated),
+            ["globalChoices"] = Bench(() => Render(choiceModel, templates, "GlobalOptionSets.sbncs", ns + ".OptionSets", "Shared"), 100, allocated),
+            ["fetchXml"] = Bench(() => fetchGenerator.GenerateCode(fetchModel), 100, allocated),
+            ["sql"] = Bench(() => SqlCodeGenerator.Render(sqlModel, "Accounts", ns), 100, allocated)
+        };
+        var trustedOutput = GeneratePlugins(project, service, templates, singleName);
+        var beforeStageRequests = Sender.Requests.Count;
+        var stageTimer = Stopwatch.StartNew();
+        var stagedOutput = StageAndGeneratePlugin(project, service, templates, singleName);
+        stageTimer.Stop();
+        if (stagedOutput != trustedOutput) throw new InvalidOperationException("Staged plugin output differs from trusted output.");
+        var firstStageRequests = Sender.Requests.Skip(beforeStageRequests).ToArray();
+        var beforeOperations = Sender.Requests.Count;
+        var operations = new Dictionary<string, object>
+        {
+            ["singlePlugin"] = Bench(() => GeneratePlugins(project, service, templates, singleName), 30, allocated),
+            ["projectPlugins"] = Bench(() => GeneratePlugins(project, service, templates, null), 30, allocated),
+            ["projectEntitiesAndPlugins"] = Bench(() => GenerateEntitiesAndPlugins(project, service, templates), 30, allocated),
+            ["trustedPlugin"] = Bench(() => GeneratePlugins(project, service, templates, singleName), 30, allocated),
+            ["stagedPlugin"] = Bench(() => StageAndGeneratePlugin(project, service, templates, singleName), 30, allocated),
+            ["unchangedScan"] = Bench(() => ScanUnchanged(project, service), 30, allocated)
+        };
+        var result = new
+        {
+            project = project.Name, firstProjectMs = firstTimer.Elapsed.TotalMilliseconds, firstRequests,
+            firstStageMs = stageTimer.Elapsed.TotalMilliseconds, firstStageRequests,
+            repeatedProjectRequests = repeatRequests,
+            measuredOperationRequests = Sender.Requests.Count - beforeOperations,
+            allocationSource = allocated == null ? "unavailable" : "current-thread",
+            families, operations
+        };
+        File.WriteAllText(output, JsonConvert.SerializeObject(result, Formatting.Indented));
+        return 0;
+    }
+
+    private static object Bench(Func<string> action, int count, Func<long> allocated)
+    {
+        var samples = new List<object>();
+        string expected = null;
+        for (var i = 0; i < count + 5; i++)
+        {
+            var before = allocated == null ? 0 : allocated();
+            var timer = Stopwatch.StartNew();
+            var actual = action();
+            timer.Stop();
+            var bytes = allocated == null ? -1 : allocated() - before;
+            if (expected == null) expected = actual;
+            else if (!string.Equals(expected, actual, StringComparison.Ordinal))
+                throw new InvalidOperationException("Benchmark output changed between iterations.");
+            if (i >= 5) samples.Add(new { ms = timer.Elapsed.TotalMilliseconds, allocatedBytes = bytes });
+        }
+        return new { samples, resultHash = Hash(expected) };
+    }
+
+    private static string GeneratePlugins(Project project, CSharpXrmMetaDataService service, string templates, string only)
+    {
+        var outputs = new List<string>();
+        foreach (var input in InputDocuments(project))
+        {
+            if (only != null && input.Name != only) continue;
+            ValidateRelevantProperties(input);
+            var model = service.ParsePluginsAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+            if (model == null || !model.PluginTypes.Any()) continue;
+            AddPluginMetadata(model);
+            outputs.Add(input.Name + "\n" + Render(model, templates, "Plugin.sbncs", Namespace(project), input.Name));
+        }
+        if (outputs.Count == 0) throw new InvalidOperationException("No plugin outputs.");
+        return string.Join("\n", outputs);
+    }
+
+    private static int RunProjectOnceBench(Project project, CSharpXrmMetaDataService service, string templates, string output)
+    {
+        var allocMethod = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
+        var allocated = allocMethod == null ? null : (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), allocMethod);
+        var baseline = GeneratePlugins(project, service, templates, null);
+        var once = GeneratePluginsOnce(project, service, templates);
+        if (baseline != once) throw new InvalidOperationException("Parse-once outputs differ from per-document parsing.");
+        var before = Sender.Requests.Count;
+        var result = new
+        {
+            project = project.Name,
+            repeatedParse = Bench(() => GeneratePlugins(project, service, templates, null), 30, allocated),
+            projectParseOnce = Bench(() => GeneratePluginsOnce(project, service, templates), 30, allocated),
+            requests = Sender.Requests.Count - before
+        };
+        File.WriteAllText(output, JsonConvert.SerializeObject(result, Formatting.Indented));
+        return 0;
+    }
+
+    private static string GeneratePluginsOnce(Project project, CSharpXrmMetaDataService service, string templates)
+    {
+        var model = service.ParseProjectPluginsAsync(project, CancellationToken.None).GetAwaiter().GetResult();
+        if (model == null) throw new InvalidOperationException("No project plugin model.");
+        var all = model.PluginTypes.ToArray();
+        var compilation = project.GetCompilationAsync().GetAwaiter().GetResult();
+        var inputs = InputDocuments(project);
+        var ownership = new Dictionary<DocumentId, List<PluginTypeConfig>>();
+        foreach (var plugin in all)
+        {
+            var symbol = compilation.GetTypeByMetadataName(plugin.TypeName) ??
+                throw new InvalidOperationException("Cannot resolve project plugin " + plugin.TypeName);
+            var owner = inputs.FirstOrDefault(d => symbol.DeclaringSyntaxReferences.Any(r =>
+                r.SyntaxTree == d.GetSyntaxTreeAsync().GetAwaiter().GetResult()));
+            if (owner == null) throw new InvalidOperationException("Cannot identify plugin input " + plugin.TypeName);
+            if (!ownership.TryGetValue(owner.Id, out var types)) ownership.Add(owner.Id, types = new List<PluginTypeConfig>());
+            types.Add(plugin);
+        }
+        var clone = typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var outputs = new List<string>();
+        foreach (var input in inputs)
+        {
+            ValidateRelevantProperties(input);
+            if (!ownership.TryGetValue(input.Id, out var selected)) continue;
+            var current = (PluginAssemblyConfig)clone.Invoke(model, null);
+            current.PluginTypes = selected;
+            current.OtherPluginTypes = all.Where(p => !selected.Any(s => s.TypeName == p.TypeName))
+                .Select(p => new PluginTypeConfig { TypeName = p.TypeName }).ToList();
+            AddPluginMetadata(current);
+            outputs.Add(input.Name + "\n" + Render(current, templates, "Plugin.sbncs", Namespace(project), input.Name));
+        }
+        return string.Join("\n", outputs);
+    }
+
+    private static string StageAndGeneratePlugin(Project project, CSharpXrmMetaDataService service, string templates, string only)
+    {
+        var updates = new List<Tuple<string, string>>();
+        foreach (var input in InputDocuments(project))
+        {
+            var model = service.ParseEntitiesAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+            if (model == null || !model.Entities.Any()) continue;
+            model.EntityDefinitions = model.Entities.Select(e => Metadata(e.LogicalName)).ToArray();
+            updates.Add(Tuple.Create(input.Name, Render(model, templates, "Entity.sbncs", Namespace(project), input.Name)));
+        }
+        foreach (var document in project.Documents.Where(IsOwned).ToArray()) project = project.RemoveDocument(document.Id);
+        var ids = new Dictionary<string, DocumentId>();
+        foreach (var update in updates)
+        {
+            var added = project.AddDocument(update.Item1 + ".G1.generated.cs", SourceText.From(update.Item2));
+            ids.Add(update.Item1, added.Id);
+            project = added.Project;
+        }
+        var compilation = project.GetCompilationAsync().GetAwaiter().GetResult();
+        ValidateEntityAttributes(compilation);
+        foreach (var update in updates)
+        {
+            var model = service.ParseEntitiesAsync(project.Documents.Single(d => d.Name == update.Item1), CancellationToken.None).GetAwaiter().GetResult();
+            model.EntityDefinitions = model.Entities.Select(e => Metadata(e.LogicalName)).ToArray();
+            var corrected = Render(model, templates, "Entity.sbncs", Namespace(project), update.Item1);
+            if (corrected != update.Item2)
+                project = project.GetDocument(ids[update.Item1]).WithText(SourceText.From(corrected)).Project;
+        }
+        return GeneratePlugins(project, service, templates, only);
+    }
+
+    private static string GenerateEntitiesAndPlugins(Project project, CSharpXrmMetaDataService service, string templates)
+    {
+        var outputs = new List<string>();
+        foreach (var input in InputDocuments(project))
+        {
+            var model = service.ParseEntitiesAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+            if (model == null || !model.Entities.Any()) continue;
+            model.EntityDefinitions = model.Entities.Select(e => Metadata(e.LogicalName)).ToArray();
+            outputs.Add(input.Name + "\n" + Render(model, templates, "Entity.sbncs", Namespace(project), input.Name));
+        }
+        outputs.Add(GeneratePlugins(project, service, templates, null));
+        return string.Join("\n", outputs);
+    }
+
+    private static string ScanUnchanged(Project project, CSharpXrmMetaDataService service)
+    {
+        foreach (var input in InputDocuments(project))
+        {
+            ValidateRelevantProperties(input);
+            service.ParseEntitiesAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+            service.ParsePluginsAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        return project.Name;
     }
 
     private static void WriteAdditionalGoldens(string outputDirectory, string templates, string ns)

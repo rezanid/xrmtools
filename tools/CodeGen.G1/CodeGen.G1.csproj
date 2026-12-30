@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Remove="RenderProbe.cs" />
     <Compile Remove="BootstrapProbe.cs" />
+    <Compile Remove="StartupHook.cs" />
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.dll" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.CSharp.dll" />
     <Reference Include="Microsoft.CodeAnalysis.Workspaces" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.Workspaces.dll" />
