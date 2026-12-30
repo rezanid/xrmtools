@@ -13,10 +13,11 @@ Keep one executable and a small set of cohesive libraries. Introduce projects as
 | XrmTools.Cli | Composition, CLI binding, formatting, persistent backend, LSP and local MCP transports |
 | XrmTools.Connections | Existing profiles, credentials, authentication and Dataverse connectivity |
 | XrmTools.Runtime | Metadata, query and language semantics, tracing and reusable Dataverse operations |
-| XrmTools.Development | Project interpretation, Scriban generation, registration and deployment |
-| VSIX | Editor buffers, custom tools, dialogs, commands, navigation, project system and visual feedback |
+| XrmTools.CodeGeneration (proposed) | Project-aware analysis, generation models, Scriban/native rendering and physical artifact coordination |
+| XrmTools.Development (future) | Registration and deployment as those features move |
+| VSIX | Editor/project events, dialogs, commands, navigation, project system and visual feedback |
 
-Development depends on Runtime, which uses Connections. The host composes all three lazily. Keep Roslyn, MSBuild and Scriban off the query startup path. Organize features by folder until performance, compatibility or deployment warrants another assembly.
+CodeGeneration and Development depend on Runtime, which uses Connections. Compose generation lazily and verify that Roslyn, MSBuild and Scriban stay off the ordinary query startup path. Introduce assemblies as real code moves; the proposed generation boundary and dependency alternatives are in the [G0 design](code-generation-design.md).
 
 CLI, backend, LSP and MCP adapters invoke typed services directly. Services accept explicit inputs and cancellation and return data, diagnostics or streams. Keep prompts, console output and VS objects in adapters. Preserve the warm VS backend and standard LSP framing.
 
@@ -61,7 +62,7 @@ The CLI project currently links SQL and OData sources from Core and execution an
 | 2B | Implement command infrastructure and environment management. | Verify machine discovery, error contracts, profile portability, repository binding and write safeguards. |
 | 2 (remaining) | Expose tables, columns, keys, relationships, choices, messages and solutions. Add search, projection, snapshots and refresh. Complete query execution. | From a terminal, discover a schema, validate and stream queries, then run a chained OData document with a failing assertion and observe a failing exit code. |
 | 3 | Move trace filtering, correlation, detail, watch and temporary logging policies. | Find failed executions and demonstrate lease recovery after process interruption. Document what restores logging if no client restarts. |
-| 4 | Migrate generation and introduce offline build verification. | Equivalent outputs compile in classic and SDK projects. Stale artifacts fail verification. |
+| 4 | Migrate project-aware physical generation and introduce offline verification. | Equivalent outputs compile in classic and SDK projects without CLI or Dataverse. Explicit/opt-in verification detects stale artifacts; see [G0 design](code-generation-design.md). |
 | 5 | Migrate plugin assemblies, packages and Custom APIs together. | A second plan after successful application is empty. Detect remote drift, removals and partial failure. |
 | 6 | Move web resource manifest comparison and deployment. Share scaffolding and orchestrate PAC where useful. | A project can be created and deployed without VS. |
 | 7 | Publish agent guidance and curated local MCP tools using the same operations. | Run a development scenario through CLI and MCP. Test denied actions as well as successful calls. |
@@ -77,11 +78,11 @@ Share cache logic across consumers. Scope cached data to organization, environme
 
 ### Generation
 
-Keep generated source in Git. VS custom tools pass current buffer text and project context to the backend and retain nesting and project integration. CLI file, project and optional watch modes use the same generator. Preserve template precedence, custom extensions, line endings, nullable modes and all existing generator families.
+Keep generated source in Git by default; clean checkouts compile without connectivity or an installed CLI. VS uses supported document/project events and its warm backend. Retire Single-File Generators through migration; SDK projects do not require per-file Custom Tools. CLI project and individual-input generation use the same shared backend, with verification and later optional watch mode. New projects enable generation by default; existing projects explicitly opt in.
 
-Track source dependencies, project attributes, included templates, generator version, configuration, pinned metadata and output hashes in a deterministic manifest. Track shared global option sets across inputs. Reject conflicting writes and preserve files with uncertain ownership. Test clean checkouts and interrupted writes.
+Coordinate shared global option sets and multiple outputs project-wide. Preserve template behavior and support nullable modes and all existing generator families; use Roslyn for semantic source analysis while retaining existing compiler-hosted attribute generators and analyzers. Separate models from Scriban rendering. Template and remote metadata changes require explicit regeneration; do not build elaborate include tracking. Metadata snapshots are optional and must not be required alongside committed source.
 
-Use an offline pre-compilation check with a precise regeneration command for missing, edited or stale outputs. Keep network refresh explicit. Local verification cannot detect live schema changes. Decide adoption defaults for existing projects and new templates separately.
+An offline CLI verification can report missing, edited or semantically stale artifacts, but a tool-free build cannot guarantee semantic freshness. Automatic generation never starts interactive authentication. Ownership, optional build verification, migration safeguards and remaining decisions are detailed in the [G0 design](code-generation-design.md).
 
 ### Registration
 
