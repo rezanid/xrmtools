@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <FormatToolDir>$(MSBuildSDKsPath)\..\DotnetTools\dotnet-format</FormatToolDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="RenderProbe.cs" />
+    <Compile Remove="BootstrapProbe.cs" />
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.CSharp.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.Workspaces" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.Workspaces.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.CSharp.Workspaces.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" HintPath="$(FormatToolDir)\Microsoft.CodeAnalysis.Workspaces.MSBuild.dll" />
+    <Reference Include="Microsoft.Build.Locator" HintPath="$(FormatToolDir)\BuildHost-netcore\Microsoft.Build.Locator.dll" />
+    <Reference Include="$(FormatToolDir)\System.Composition.*.dll" />
+    <Reference Include="$(FormatToolDir)\Microsoft.Extensions.*.dll" />
+    <Content Include="$(FormatToolDir)\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(FormatToolDir)\BuildHost-netcore\**\*" Link="BuildHost-netcore\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(FormatToolDir)\BuildHost-net472\**\*" Link="BuildHost-net472\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

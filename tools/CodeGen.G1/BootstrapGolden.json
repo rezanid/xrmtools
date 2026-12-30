@@ -1,0 +1,19 @@
+{
+  "classic/AccountGreetingPlugin.cs.generated.txt": "427eac35d2e737b51324fea0ce1eeefd432a4548f9a4bac75530497f6bedaaff",
+  "classic/AnnotationCreatePlugin.cs.generated.txt": "97488c6dfd3755640e627b8f12ffcda664f76a03bf9bb16442c435cb86e23909",
+  "classic/ContactGreetingPlugin.cs.generated.txt": "204c24da784dd93f9d24d6fce9288ec4712b1a4b067797d93ceafe125b895c88",
+  "classic/EchoApi.cs.generated.txt": "32079063066c66bcd1b614df63b8db2d5af7a2dbf8196389c34a6c327bc25aca",
+  "classic/Entities.cs.generated.txt": "42b35d8aaa6a47d980f424e74f302b108200e8dde2a9aadfa46af37942ede6dd",
+  "classic/Entities2.cs.generated.txt": "cc029c50bf46540d59a582e508e50922858447b1e9731e11061fda011c3d01fb",
+  "classic/GlobalChoices.generated.txt": "08285626cbbbf77641105730fbe0cfa758312554788aeb87b87d9c048ba7fdd3",
+  "classic/FetchXml.generated.txt": "6fa6ad9e8759391c5b9581658d1e999b73af8214fb8b6c2b9de5e39c639dda3d",
+  "classic/Sql.generated.txt": "6d9d48657279438ef5811069c8bd3d227c46a8a147373fb634cb62436da5978b",
+  "classic/G1Api.cs.generated.txt": "e1ae62560d2629352a2347ceaf6a1b98fe6d11097e43305d0c55946250bcf61e",
+  "sdk/Entities.cs.generated.txt": "077dc5ec5543a12e8bb7bd02584617bd2d0b5ee97b7d3512e4a15247087f9e92",
+  "sdk/Entities2.cs.generated.txt": "b4af3d78c7adb354e0a13f8dcf4b763999bdb0c0efaa4c55101f8c925f925548",
+  "sdk/GlobalChoices.generated.txt": "7f2137a9c873eec2085a2698867a88f890bee926ef690677eea5f98cbe8e817f",
+  "sdk/FetchXml.generated.txt": "4efecc3a6d0261778a7a4ebecdd0cd50589079d13af0ccaa31997c4469419290",
+  "sdk/Sql.generated.txt": "9035e3f910398ac4ad3f238fa9b5dd1601c948c067951f89b978c8d26e4664cc",
+  "sdk/G1Api.cs.generated.txt": "eb870f54efa10f4a87e64e47e3a65d39bdb1392e9c659cf549800dcef6208d74",
+  "sdk/Plugin1.cs.generated.txt": "02acb1746aa83c001ef8346c80b82f947281c4c15f360460fe04028a88a1da0e"
+}
