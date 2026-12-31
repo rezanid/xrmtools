@@ -243,7 +243,11 @@ foreach ($rid in 'win-x64', 'win-arm64') {
     Invoke-Step "Inspect CLI payload $rid" {
         $payload = Join-Path $extractRoot "cli\$rid"
         foreach ($file in 'xrmtools.dll', 'xrmtools.deps.json', 'xrmtools.runtimeconfig.json', 'XrmTools.Runtime.dll',
-            'XrmTools.Connections.dll', 'dotnet\dotnet.exe') {
+            'XrmTools.Connections.dll', 'XrmTools.CodeGeneration.dll', 'Microsoft.CodeAnalysis.Workspaces.MSBuild.dll',
+            'BuildHost-netcore\Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.dll',
+            'BuildHost-netcore\Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.runtimeconfig.json',
+            'BuildHost-net472\Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.exe',
+            'dotnet\dotnet.exe') {
             Assert (Test-Path -LiteralPath (Join-Path $payload $file)) "$rid payload is missing $file."
         }
         Assert (!(Test-Path (Join-Path $payload 'xrmtools.exe'))) "$rid payload must be DLL-only (no apphost)."

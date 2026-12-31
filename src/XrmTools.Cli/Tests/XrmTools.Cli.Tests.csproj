@@ -7,7 +7,9 @@
     <Compile Include="../../XrmTools/FetchXml/FetchXmlClosingTag.cs" Link="FetchXml/FetchXmlClosingTag.cs" />
     <Compile Include="../../XrmTools/FetchXml/FetchXmlAttributeQuotes.cs" Link="FetchXml/FetchXmlAttributeQuotes.cs" />
     <PackageReference Include="xunit.v3" Version="3.2.2" />
+    <PackageReference Include="Microsoft.CrmSdk.CoreAssemblies" Version="9.0.2.60" />
     <ProjectReference Include="../Cli/XrmTools.Cli.csproj" />
+    <ProjectReference Include="../../XrmTools.Meta.Attributes.SourceGenerator/XrmTools.Meta.Attributes.SourceGenerator.csproj" />
     <Using Include="Xunit" />
     <Using Include="XrmTools.Runtime.Metadata" />
   </ItemGroup>

@@ -15,7 +15,10 @@
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Connections/XrmTools.Connections.csproj" />
     <ProjectReference Include="../Runtime/XrmTools.Runtime.csproj" />
+    <ProjectReference Include="../CodeGeneration/XrmTools.CodeGeneration.csproj" />
     <PackageReference Include="GuiLabs.Language.Xml" Version="1.2.119" />
+    <PackageReference Include="Microsoft.Build.Framework" Version="18.7.1" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NET.StringTools" Version="18.7.1" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="Microsoft.AspNet.WebApi.Client" Version="6.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="StreamJsonRpc" Version="2.22.11" />
