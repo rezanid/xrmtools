@@ -5,7 +5,12 @@ using System.Collections.Generic;
 /// <summary>
 /// Represents <condition attribute="..." operator="..."> with optional one or more <value> children.
 /// </summary>
-public sealed class FetchCondition
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchCondition
 {
     /// <summary>
     /// attribute being tested (can be aliased / link-entity alias qualified in XML)

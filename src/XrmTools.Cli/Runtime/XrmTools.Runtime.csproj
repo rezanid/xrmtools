@@ -7,6 +7,7 @@
     <Compile Include="../../XrmTools.Core/Environments/ExplorerTableMetadata.cs" Link="Environments/ExplorerTableMetadata.cs" />
     <Compile Include="../../XrmTools.Core/Sql/DataverseSqlCompiler.cs" Link="Sql/DataverseSqlCompiler.cs" />
     <InternalsVisibleTo Include="xrmtools" />
+    <InternalsVisibleTo Include="XrmTools.CodeGeneration" />
     <InternalsVisibleTo Include="XrmTools.Cli.Tests" />
     <InternalsVisibleTo Include="XrmTools.Cli.Benchmarks" />
     <InternalsVisibleTo Include="XrmTools.Cli.LiveTests" />

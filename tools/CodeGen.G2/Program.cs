@@ -5,6 +5,9 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using XrmTools.CodeGeneration;
 
+if (args.Length == 2 && args[0] == "render" && int.TryParse(args[1], out var renderIterations))
+    return await RenderBench.RunAsync(renderIterations);
+
 if (args.Length == 3 && args[2] == "profile")
     return await Profile.RunAsync(args[0]);
 

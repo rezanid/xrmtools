@@ -5,7 +5,12 @@ using System.Collections.Generic;
 /// <summary>
 /// Represents <attribute .../> and aggregate/group-by scenarios.
 /// </summary>
-public sealed class FetchAttribute
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchAttribute
 {
     /// <summary>
     /// attribute logical name

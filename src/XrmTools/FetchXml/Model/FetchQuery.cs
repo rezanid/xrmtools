@@ -2,7 +2,12 @@
 /// <summary>
 /// Root of the FetchXML model (represents <fetch ...>).
 /// </summary>
-public sealed class FetchQuery
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchQuery
 {
     /// <summary>
     /// e.g. "1.0"

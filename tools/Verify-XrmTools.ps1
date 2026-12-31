@@ -199,6 +199,33 @@ Invoke-Step 'Inspect VSIX archive' {
     Assert (!$missing) "VSIX is missing: $($missing -join ', ')"
     Assert ([bool]($files | Where-Object { $_ -like 'CodeGenTemplates/*' })) 'VSIX contains no CodeGenTemplates.'
 
+    # The vulnerable in-process renderer is temporary and must be removed before public release.
+    $hostScriban = Join-Path $extractRoot 'Scriban.dll'
+    Assert (Test-Path -LiteralPath $hostScriban) 'The legacy VSIX Scriban assembly is missing.'
+    $hostScribanVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($hostScriban).FileVersion
+    Assert ($hostScribanVersion -eq '7.1.0.0') "Unexpected VSIX host Scriban version '$hostScribanVersion'."
+    $hostGeneration = $files | Where-Object { $_ -notlike 'cli/*' -and $_ -match '(?i)(^|/)XrmTools\.CodeGeneration\.dll$' }
+    Assert (!$hostGeneration) "The CodeGeneration assembly escaped the separate CLI payloads: $($hostGeneration -join ', ')"
+    $hostJson = $files | Where-Object { $_ -notlike 'cli/*' -and $_ -match '(?i)(^|/)System\.Text\.Json\.dll$' }
+    foreach ($file in $hostJson) {
+        $version = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $extractRoot $file)).Version
+        Assert ($version.Major -lt 10) "VSIX host asset '$file' unexpectedly contains System.Text.Json $version."
+    }
+    foreach ($file in 'XrmTools.dll', 'XrmTools.Core.dll', 'XrmTools.WebApi.dll', 'XrmTools.Meta.dll', 'XrmTools.UI.Controls.dll', 'Scriban.dll') {
+        $stream = [IO.File]::OpenRead((Join-Path $extractRoot $file))
+        try {
+            $pe = [Reflection.PortableExecutable.PEReader]::new($stream)
+            $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+            foreach ($handle in $metadata.AssemblyReferences) {
+                $reference = $metadata.GetAssemblyReference($handle)
+                $name = $metadata.GetString($reference.Name)
+                Assert ($name -ne 'XrmTools.CodeGeneration') "VSIX host assembly '$file' references CodeGeneration."
+                Assert ($name -ne 'System.Text.Json' -or $reference.Version.Major -lt 10) "VSIX host assembly '$file' references System.Text.Json $($reference.Version)."
+            }
+        }
+        finally { $stream.Dispose() }
+    }
+
     # Visual Studio owns these contracts; shipping private copies would shadow the IDE's versions.
     $ideOwned = $files | Where-Object { $_ -match '(?i)(^|/)(envdte\d*|Microsoft\.VisualStudio\.(Interop|TemplateWizardInterface|Shell\.15\.0))\.dll$' }
     Assert (!$ideOwned) "VSIX ships Visual Studio-owned assemblies: $($ideOwned -join ', ')"
@@ -211,6 +238,7 @@ Invoke-Step 'Inspect VSIX archive' {
     Assert ('amd64' -in $architectures -and 'arm64' -in $architectures) "Manifest architectures are '$($architectures -join ',')'; expected amd64 and arm64."
     foreach ($asset in Select-Xml -Xml $manifest -XPath '//v:Asset' -Namespace $ns | ForEach-Object Node) {
         $path = $asset.Path.Replace('\', '/').TrimEnd('/')
+        Assert (!$path.StartsWith('cli/', [StringComparison]::OrdinalIgnoreCase)) "CLI payload '$path' must not be a Visual Studio host asset."
         Assert ($set.Contains($path) -or [bool]($files | Where-Object { $_.StartsWith("$path/", [StringComparison]::OrdinalIgnoreCase) })) "Manifest asset '$($asset.Type)' points to missing '$path'."
     }
 
@@ -251,6 +279,12 @@ foreach ($rid in 'win-x64', 'win-arm64') {
             Assert (Test-Path -LiteralPath (Join-Path $payload $file)) "$rid payload is missing $file."
         }
         Assert (!(Test-Path (Join-Path $payload 'xrmtools.exe'))) "$rid payload must be DLL-only (no apphost)."
+        $scriban = Join-Path $payload 'Scriban.dll'
+        Assert (Test-Path -LiteralPath $scriban) "$rid payload is missing Scriban.dll."
+        $scribanVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($scriban).FileVersion
+        Assert ($scribanVersion -eq '7.7.0.0') "$rid payload contains unexpected Scriban version '$scribanVersion'."
+        $deps = Get-Content -Raw (Join-Path $payload 'xrmtools.deps.json') | ConvertFrom-Json -AsHashtable
+        Assert ($deps.libraries.ContainsKey('Scriban/7.7.0')) "$rid dependency manifest does not select Scriban 7.7.0."
         $runtimeConfig = Get-Content -Raw (Join-Path $payload 'xrmtools.runtimeconfig.json') | ConvertFrom-Json
         $framework = @($runtimeConfig.runtimeOptions.framework ?? $runtimeConfig.runtimeOptions.frameworks)[0]
         $bundled = Join-Path $payload "dotnet\shared\Microsoft.NETCore.App"

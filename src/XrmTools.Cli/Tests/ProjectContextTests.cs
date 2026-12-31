@@ -65,6 +65,26 @@ public sealed class ProjectContextTests
         Assert.NotNull(compilation.GetTypeByMetadataName("Fixture.ConditionalType"));
         Assert.NotEmpty(await context.Project.GetSourceGeneratedDocumentsAsync());
 
+        var fetch = await FetchGeneration.AnalyzeAsync(
+            "<fetch><entity name='account'><filter><condition attribute='name' operator='eq' value='{{company:Contoso}}'/></filter></entity></fetch>");
+        Assert.NotNull(fetch.Value);
+        var template = FetchTemplateResolver.Resolve(new FileTemplateContentSource(),
+            Path.Combine(Path.GetDirectoryName(fixture.ProjectPath)!, "Accounts.fetch"), null, null, null, null);
+        Assert.NotNull(template.Value);
+        var fetchOutput = FetchGeneration.Render(fetch.Value, template.Value, new("Fixture", "Accounts", ""));
+        Assert.NotNull(fetchOutput.Value);
+        var sqlInput = SqlGeneration.Analyze("SELECT TOP (1) name FROM account", SqlGenerationMode.Local);
+        Assert.NotNull(sqlInput.Value);
+        var sqlModel = await SqlGeneration.PrepareAsync(sqlInput.Value);
+        Assert.NotNull(sqlModel.Value);
+        var sqlOutput = SqlGeneration.Render(sqlModel.Value, "Accounts", "Fixture");
+        Assert.NotNull(sqlOutput.Value);
+        var withGenerated = compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(fetchOutput.Value, options),
+            CSharpSyntaxTree.ParseText(sqlOutput.Value, options));
+        var generationErrors = withGenerated.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        Assert.True(generationErrors.Length == 0, string.Join(Environment.NewLine, generationErrors.Select(d => d.ToString())));
+
         var document = Assert.Single(context.Project.Documents.Where(d => d.Name == "Plugin.cs"));
         var diskText = await File.ReadAllTextAsync(document.FilePath!);
         context.UpdateDocument(document.FilePath!, diskText.Replace("\"Create\"", "\"Update\""));
@@ -207,7 +227,9 @@ public sealed class ProjectContextTests
                       <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" />
                       <PropertyGroup><TargetFrameworkVersion>v4.6.2</TargetFrameworkVersion><OutputType>Library</OutputType>
                         <LangVersion>13</LangVersion><OutputPath>bin\$(Configuration)\</OutputPath></PropertyGroup>
-                      <ItemGroup><Compile Include="Plugin.cs" /><Compile Include="Service.cs" /></ItemGroup>
+                      <ItemGroup><Compile Include="Plugin.cs" /><Compile Include="Service.cs" />
+                        <Reference Include="System.Xml" /><Reference Include="System.Xml.Linq" />
+                      </ItemGroup>
                       {items}
                       <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
                     </Project>

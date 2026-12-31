@@ -3,7 +3,12 @@
 /// <summary>
 /// Represents <entity ...> content.
 /// </summary>
-public sealed class FetchEntity : FetchNode
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchEntity : FetchNode
 {
 
     /// <summary>

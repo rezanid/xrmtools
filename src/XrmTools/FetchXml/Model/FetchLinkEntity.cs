@@ -1,6 +1,11 @@
 ﻿namespace XrmTools.FetchXml.Model;
 
-public enum JoinType
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+enum JoinType
 {
     Inner,
     Outer
@@ -9,7 +14,12 @@ public enum JoinType
 /// <summary>
 /// Represents <link-entity ...>.
 /// </summary>
-public sealed class FetchLinkEntity : FetchNode
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchLinkEntity : FetchNode
 {
     /// <summary>
     /// from="accountid"

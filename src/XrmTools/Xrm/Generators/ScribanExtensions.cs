@@ -1,17 +1,23 @@
 ﻿#nullable enable
 namespace XrmTools.Xrm.Generators;
 
-using Nito.Disposables.Internals;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+#if !XRMTOOLS_FETCHXML_ONLY
 using XrmTools.Meta.Model.Configuration;
 using XrmTools.WebApi.Entities;
 using XrmTools.WebApi.Types;
+#endif
 
-public static class ScribanExtensions
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+static class ScribanExtensions
 {
     /// <summary>
     /// Removes all diacritics and spaces from a string.
@@ -35,7 +41,9 @@ public static class ScribanExtensions
         return stringBuilder.ToString().Normalize(NormalizationForm.FormC);
     }
 
+#if !XRMTOOLS_FETCHXML_ONLY
     public static AttributeMetadata? GetAttributeByName(IEnumerable<AttributeMetadata>? attributes, string name) => attributes?.FirstOrDefault(a => a.LogicalName == name);
+#endif
 
     public static string? Tokenize(string? input)
     {
@@ -71,6 +79,7 @@ public static class ScribanExtensions
         return index == -1 ? input : input[(index + 1)..];
     }
 
+#if !XRMTOOLS_FETCHXML_ONLY
     public static string? LocalizedDisplayName(AttributeMetadata attribute, AttributeMetadata[]? attributes)
     {
         var label = attribute.DisplayName?.LocalizedLabels?.FirstOrDefault()?.Label;
@@ -122,10 +131,11 @@ public static class ScribanExtensions
         return attribute.SchemaName;
     }
 
+#endif
     public static string? RemovePrefixes(string text, string[] prefixes)
     {
         if (string.IsNullOrEmpty(text)) return null;
-        foreach (var prefix in prefixes.WhereNotNull())
+        foreach (var prefix in prefixes.Where(prefix => prefix is not null))
         {
             if (text.StartsWith(prefix, StringComparison.Ordinal))
             {
@@ -137,6 +147,7 @@ public static class ScribanExtensions
 
     public static string ToString(object? value) => value?.ToString() ?? string.Empty;
 
+#if !XRMTOOLS_FETCHXML_ONLY
     //TODO: Maybe it's faster to rely on IsEnmuAttribute instead of casting?
     public static IEnumerable<EnumAttributeMetadata> FilterEnumAttributes(this IEnumerable<AttributeMetadata>? attributes)
         => attributes?.OfType<EnumAttributeMetadata>().Where(
@@ -174,9 +185,11 @@ public static class ScribanExtensions
         return label.LocalizedLabels?.FirstOrDefault(l => !string.IsNullOrEmpty(l.Label))?.Label;
     }
 
+#endif
     public static string EscapeVerbatim(string input)
         => string.IsNullOrEmpty(input) ? string.Empty : input.Replace("\"", "\"\"");
 
+#if !XRMTOOLS_FETCHXML_ONLY
     /// <summary>
     /// Computes a discriminator used to make generated type names unique when several steps of the
     /// same plugin type share the same message (e.g. an Update PreOperation step and an Update
@@ -206,6 +219,7 @@ public static class ScribanExtensions
         var ordinal = sameMessageStage.IndexOf(step) + 1;
         return stage + ordinal.ToString(CultureInfo.InvariantCulture);
     }
+#endif
 
 }
 #nullable restore

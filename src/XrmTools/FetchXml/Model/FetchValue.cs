@@ -5,7 +5,12 @@ using System.Collections.Generic;
 /// <summary>
 /// Represents a <value ...> element under <condition>.
 /// </summary>
-public sealed class FetchValue
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchValue
 {
     /// <summary>
     /// inner text of <value>

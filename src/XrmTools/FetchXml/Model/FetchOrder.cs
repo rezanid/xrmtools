@@ -5,7 +5,12 @@ using System.Collections.Generic;
 /// <summary>
 /// Represents <order .../>.
 /// </summary>
-public sealed class FetchOrder
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchOrder
 {
     /// <summary>
     /// attribute="name"

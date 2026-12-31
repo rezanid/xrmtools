@@ -8,7 +8,12 @@ using System;
 /// Parameters can be either element-based (&lt;param name='...'&gt;...&lt;/param&gt;)
 /// or value-based ({{paramName}} or {{paramName:defaultValue}}).
 /// </summary>
-public class FetchParameter : IComparable<FetchParameter>
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+class FetchParameter : IComparable<FetchParameter>
 {
     /// <summary>
     /// Name of the parameter (e.g., "filterXml" or "entityName")

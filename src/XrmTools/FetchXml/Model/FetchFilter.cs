@@ -2,7 +2,12 @@
 using System;
 using System.Collections.Generic;
 
-public enum LogicalOperator
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+enum LogicalOperator
 {
     And,
     Or
@@ -11,7 +16,12 @@ public enum LogicalOperator
 /// <summary>
 /// Represents <filter type="and|or"> containing conditions and nested filters.
 /// </summary>
-public sealed class FetchFilter
+#if XRMTOOLS_FETCHXML_ONLY
+internal
+#else
+public
+#endif
+sealed class FetchFilter
 {
     public LogicalOperator Type { get; set; } = LogicalOperator.And;
     public List<FetchCondition> Conditions { get; } = [];

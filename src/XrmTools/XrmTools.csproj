@@ -475,6 +475,7 @@
     </Compile>
     <Compile Include="FetchXml\CodeGen\FetchXmlCodeGenerator.cs" />
     <Compile Include="Sql\SqlCodeGenerator.cs" />
+    <Compile Include="Sql\SqlCodeRenderer.cs" />
     <Compile Include="Sql\SqlEditor.cs" />
     <Compile Include="Sql\SqlCodeGenerationToggle.cs" />
     <Compile Include="Sql\SqlExplorerDropHandler.cs" />
@@ -482,6 +483,7 @@
     <Compile Include="Sql\SqlLanguageClient.cs" />
     <Compile Include="Sql\SqlClassifier.cs" />
     <Compile Include="FetchXml\CodeGen\FetchXmlParser.cs" />
+    <Compile Include="FetchXml\CodeGen\FetchXmlModelBuilder.cs" />
     <Compile Include="FetchXml\FetchXmlDocument.cs" />
     <Compile Include="FetchXml\FetchQueryResultModel.cs" />
     <Compile Include="FetchXml\FetchXmlResultSet.cs" />
