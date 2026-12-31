@@ -4,8 +4,10 @@ namespace XrmTools.Runtime.Metadata;
 public enum DataverseTableFields
 {
     None = 0, LogicalName = 1, DisplayName = 2, TableType = 4, Description = 8,
-    PrimaryIdAttribute = 16, EntitySetName = 32,
-    All = LogicalName | DisplayName | TableType | Description | PrimaryIdAttribute | EntitySetName
+    PrimaryIdAttribute = 16, EntitySetName = 32, SchemaName = 64, PrimaryNameAttribute = 128,
+    LogicalCollectionName = 256,
+    All = LogicalName | DisplayName | TableType | Description | PrimaryIdAttribute | EntitySetName |
+        SchemaName | PrimaryNameAttribute | LogicalCollectionName
 }
 
 [Flags]
@@ -14,8 +16,13 @@ public enum DataverseAttributeFields
     None = 0, LogicalName = 1, SchemaName = 2, AttributeType = 4, AttributeTypeName = 8,
     AttributeOf = 16, DisplayName = 32, Description = 64, IsPrimaryId = 128,
     IsPrimaryName = 256, IsCustomAttribute = 512, ModifiedOn = 1024, IsValidForRead = 2048,
+    IsValidForCreate = 4096, IsValidForUpdate = 8192, IsLogical = 16384, RequiredLevel = 32768,
+    MaxLength = 65536, Targets = 131072, AutoNumberFormat = 262144,
+    IsEntityReferenceStored = 524288, OptionSet = 1048576,
     All = LogicalName | SchemaName | AttributeType | AttributeTypeName | AttributeOf | DisplayName |
-        Description | IsPrimaryId | IsPrimaryName | IsCustomAttribute | ModifiedOn | IsValidForRead
+        Description | IsPrimaryId | IsPrimaryName | IsCustomAttribute | ModifiedOn | IsValidForRead |
+        IsValidForCreate | IsValidForUpdate | IsLogical | RequiredLevel | MaxLength | Targets |
+        AutoNumberFormat | OptionSet
 }
 
 [Flags]
@@ -62,6 +69,9 @@ public sealed class DataverseTableProjection : IEquatable<DataverseTableProjecti
         DataverseManyToManyFields manyToManyFields = DataverseManyToManyFields.None,
         DataverseKeyFields keyFields = DataverseKeyFields.None)
     {
+        if ((attributeFields & DataverseAttributeFields.IsEntityReferenceStored) != 0)
+            throw new NotSupportedException(
+                "The Dataverse Web API does not expose IsEntityReferenceStored in lookup attribute metadata.");
         ValidateFlags((int)tableFields, (int)DataverseTableFields.All, nameof(tableFields));
         ValidateFlags((int)attributeFields, (int)DataverseAttributeFields.All, nameof(attributeFields));
         ValidateFlags((int)manyToOneFields, (int)DataverseRelationshipFields.All, nameof(manyToOneFields));
@@ -145,9 +155,14 @@ public sealed class DataverseTableProjection : IEquatable<DataverseTableProjecti
                 DataverseManyToManyFields.None);
 
     private static DataverseTableProjection CreateFull(bool extendedType) =>
-        new(DataverseTableFields.All,
-            DataverseAttributeFields.All & (extendedType ? DataverseAttributeFields.All :
-                ~(DataverseAttributeFields.AttributeTypeName | DataverseAttributeFields.IsValidForRead)),
+        new(DataverseTableFields.LogicalName | DataverseTableFields.DisplayName | DataverseTableFields.TableType |
+            DataverseTableFields.Description | DataverseTableFields.PrimaryIdAttribute | DataverseTableFields.EntitySetName,
+            DataverseAttributeFields.LogicalName | DataverseAttributeFields.SchemaName | DataverseAttributeFields.AttributeType |
+            (extendedType ? DataverseAttributeFields.AttributeTypeName : DataverseAttributeFields.None) |
+            DataverseAttributeFields.AttributeOf | DataverseAttributeFields.DisplayName | DataverseAttributeFields.Description |
+            DataverseAttributeFields.IsPrimaryId | DataverseAttributeFields.IsPrimaryName |
+            DataverseAttributeFields.IsCustomAttribute | DataverseAttributeFields.ModifiedOn |
+            (extendedType ? DataverseAttributeFields.IsValidForRead : DataverseAttributeFields.None),
             manyToOneFields: DataverseRelationshipFields.All, oneToManyFields: DataverseRelationshipFields.All,
             manyToManyFields: DataverseManyToManyFields.All, keyFields: DataverseKeyFields.All & ~DataverseKeyFields.DisplayName);
 

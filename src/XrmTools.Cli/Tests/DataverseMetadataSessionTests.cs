@@ -19,12 +19,15 @@ public sealed class DataverseMetadataSessionTests
          {"LogicalName":"name","AttributeType":"String","AttributeTypeName":{"Value":"StringType"},"IsValidForRead":true}]}
         """;
     private const string FieldContractTable = """
-        {"LogicalName":"account","DisplayName":{"UserLocalizedLabel":{"Label":"Account"}},"TableType":"Standard",
+        {"LogicalName":"account","SchemaName":"Account","LogicalCollectionName":"accounts","PrimaryNameAttribute":"name",
+         "DisplayName":{"UserLocalizedLabel":{"Label":"Account"}},"TableType":"Standard",
          "Description":{"UserLocalizedLabel":{"Label":""}},"PrimaryIdAttribute":"accountid","EntitySetName":"accounts",
          "Attributes":[{"LogicalName":"name","SchemaName":"Name","AttributeType":"String",
            "AttributeTypeName":{"Value":"StringType"},"AttributeOf":"parent","DisplayName":{"UserLocalizedLabel":{"Label":"Column"}},
            "Description":{"UserLocalizedLabel":{"Label":""}},"IsPrimaryId":false,"IsPrimaryName":true,
-           "IsCustomAttribute":false,"ModifiedOn":"2026-01-01T00:00:00Z","IsValidForRead":false}],
+           "IsCustomAttribute":false,"ModifiedOn":"2026-01-01T00:00:00Z","IsValidForRead":false,
+           "IsValidForCreate":true,"IsValidForUpdate":false,"IsLogical":false,
+           "RequiredLevel":{"Value":"ApplicationRequired"}}],
          "ManyToOneRelationships":[{"SchemaName":"parent","ReferencedEntity":"account","ReferencedAttribute":"accountid",
            "ReferencingEntity":"contact","ReferencingAttribute":"parentid","ReferencedEntityNavigationPropertyName":"children",
            "ReferencingEntityNavigationPropertyName":"parent"}],
@@ -44,8 +47,8 @@ public sealed class DataverseMetadataSessionTests
         Assert.True(typeof(IDataverseMetadataSession).IsPublic);
         Assert.True(typeof(DataverseTableMetadata).IsPublic);
         Assert.Equal(
-            ["GetChoiceOptionsAsync", "GetChoiceOptionsForColumnAsync", "GetColumnDetailsAsync", "GetDateTimeBehaviorsAsync",
-                "GetStringMaxLengthsAsync", "GetTableAsync", "GetTableCatalogAsync"],
+            ["GetChoiceOptionsAsync", "GetChoiceOptionsForColumnAsync", "GetColumnDetailsAsync", "GetCustomApiAsync",
+                "GetDateTimeBehaviorsAsync", "GetSdkMessageAsync", "GetStringMaxLengthsAsync", "GetTableAsync", "GetTableCatalogAsync"],
             typeof(IDataverseMetadataSession).GetMethods().Select(method => method.Name).Order().ToArray());
         Assert.Equal(["Descriptive", "Full", "SelectedColumns"],
             typeof(DataverseTableProjection).GetMethods(System.Reflection.BindingFlags.Public |
@@ -175,6 +178,269 @@ public sealed class DataverseMetadataSessionTests
         Assert.Equal(2, sender.RequestCount);
         Assert.DoesNotContain("DisplayName", paths.First());
         Assert.Contains("$skiptoken=next", paths.Last());
+    }
+
+    [Fact]
+    public async Task SdkMessageProjectionReadsOnlyRequestedDescendantsAndCachesTheResult()
+    {
+        string? path = null;
+        var sender = new RequestSender((_, request, _) =>
+        {
+            path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            return Task.FromResult(JsonResponse("""
+                {"value":[{"sdkmessageid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","name":"Update","isprivate":false,
+                 "message_sdkmessagepair":[{"namespace":"http://schemas.microsoft.com/xrm/2011/Contracts",
+                   "endpoint":"2011/Organization.svc","messagepair_sdkmessagerequest":[{"name":"Update",
+                     "messagerequest_sdkmessagerequestfield":[{"name":"Target","optional":false,"position":0,
+                       "publicname":"Target","clrparser":"Microsoft.Xrm.Sdk.Entity"}],
+                     "messagerequest_sdkmessageresponse":[{"customizationlevel":0,
+                       "messageresponse_sdkmessageresponsefield":[{"name":"EntityMetadata","publicname":"EntityMetadata",
+                         "value":"Microsoft.Xrm.Sdk.EntityMetadata","clrformatter":"EntityMetadataFormatter",
+                         "formatter":"responseFormatter","position":0,"parameterbindinginformation":"entity",
+                         "customizationlevel":0}]}]}]}]}]}
+                """));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        var projection = new DataverseSdkMessageProjection(DataverseSdkMessageFields.Name,
+            DataverseSdkMessagePairFields.Namespace | DataverseSdkMessagePairFields.Endpoint,
+            DataverseSdkMessageRequestFields.Name,
+            DataverseSdkMessageRequestParameterFields.Name | DataverseSdkMessageRequestParameterFields.Optional |
+                DataverseSdkMessageRequestParameterFields.Position | DataverseSdkMessageRequestParameterFields.PublicName |
+                DataverseSdkMessageRequestParameterFields.ClrParser,
+            DataverseSdkMessageResponseFields.All, DataverseSdkMessageResponseParameterFields.All);
+
+        var result = await session.GetSdkMessageAsync("Update", projection);
+        var cached = await session.GetSdkMessageAsync("Update", projection);
+
+        Assert.Same(result, cached);
+        Assert.Equal("Update", result!.Name);
+        var pair = Assert.Single(result.Pairs!);
+        Assert.Equal("2011/Organization.svc", pair.Endpoint);
+        var requestMetadata = Assert.Single(pair.Requests!);
+        var parameter = Assert.Single(requestMetadata.Parameters!);
+        Assert.Equal("Target", parameter.Name);
+        Assert.Equal("Microsoft.Xrm.Sdk.Entity", parameter.ClrParser);
+        Assert.Equal(DataverseMetadataCollectionState.Present, requestMetadata.ParametersState);
+        Assert.Equal(DataverseMetadataCollectionState.Present, requestMetadata.ResponsesState);
+        var response = Assert.Single(requestMetadata.Responses!);
+        Assert.Equal(DataverseMetadataCollectionState.Present, response.ParametersState);
+        var responseParameter = Assert.Single(response.Parameters!);
+        Assert.Equal("EntityMetadata", responseParameter.Name);
+        Assert.Equal("Microsoft.Xrm.Sdk.EntityMetadata", responseParameter.Value);
+        Assert.Null(responseParameter.FieldMask);
+        Assert.Equal(1, sender.RequestCount);
+        Assert.Contains("$select=name", path);
+        Assert.Contains("message_sdkmessagepair($select=namespace,endpoint", path);
+        Assert.Contains("messagerequest_sdkmessagerequestfield($select=name,optional,position,publicname,clrparser)", path);
+        Assert.Contains("messagerequest_sdkmessageresponse", path);
+        Assert.DoesNotContain("fieldmask", path);
+    }
+
+    [Fact]
+    public async Task CustomApiReadsParameterCollectionsWithPagingAndCachesEquivalentIdentity()
+    {
+        var paths = new ConcurrentQueue<string>();
+        var sender = new RequestSender((_, request, _) =>
+        {
+            string path = Uri.UnescapeDataString(request.RequestUri!.OriginalString);
+            paths.Enqueue(path);
+            string json = path.StartsWith("/api/data/v9.2/customapis?", StringComparison.Ordinal)
+                ? """{"value":[{"customapiid":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","uniquename":"new_DoThing","isfunction":false,"bindingtype":0,"isprivate":false}]}"""
+                : """{"value":[]}""";
+            return Task.FromResult(JsonResponse(json));
+        });
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        var id = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+
+        var result = await session.GetCustomApiAsync(id);
+        var cached = await session.GetCustomApiAsync(id);
+
+        Assert.Same(result, cached);
+        Assert.Equal("new_DoThing", result!.UniqueName);
+        Assert.Empty(result.RequestParameters!);
+        Assert.Empty(result.ResponseProperties!);
+        Assert.Equal(DataverseMetadataCollectionState.Present, result.RequestParametersState);
+        Assert.Equal(DataverseMetadataCollectionState.Present, result.ResponsePropertiesState);
+        Assert.Equal(3, sender.RequestCount);
+        Assert.Contains(paths, path => path.Contains("customapirequestparameters?$filter=_customapiid_value eq " + id, StringComparison.Ordinal));
+        Assert.Contains(paths, path => path.Contains("customapiresponseproperties?$filter=_customapiid_value eq " + id, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SpecializedAttributeMetadataUsesTypeCastsAndPreservesOptionSetLabels()
+    {
+        var paths = new ConcurrentQueue<string>();
+        long requestTargetBytes = 0;
+        long responsePayloadBytes = 0;
+        var sender = new RequestSender((_, request, _) =>
+        {
+            string requestTarget = request.RequestUri!.OriginalString;
+            Interlocked.Add(ref requestTargetBytes, System.Text.Encoding.UTF8.GetByteCount(requestTarget));
+            string path = Uri.UnescapeDataString(requestTarget);
+            paths.Enqueue(path);
+            string response = path.Contains("StringAttributeMetadata", StringComparison.Ordinal)
+                ? """{"value":[{"LogicalName":"name","MaxLength":160,"AutoNumberFormat":"ACC-{SEQNUM:4}"}]}"""
+                : path.Contains("LookupAttributeMetadata", StringComparison.Ordinal)
+                    ? """
+                      {"value":[{"LogicalName":"parentcustomerid","Targets":["contact"]},
+                      {"LogicalName":"lookupid","Targets":["account"]},
+                      {"LogicalName":"ownerid","Targets":["systemuser","team"]}]}
+                      """
+                : path.Contains("PicklistAttributeMetadata", StringComparison.Ordinal)
+                    ? """
+                      {"value":[{"LogicalName":"category","GlobalOptionSet":{"Name":"account_category","IsGlobal":true,"OptionSetType":"Picklist",
+                      "DisplayName":{"UserLocalizedLabel":{"Label":"Category"}},"Description":{"UserLocalizedLabel":{"Label":"Account category"}},
+                      "Options":[{"Value":1,"Label":{"UserLocalizedLabel":{"Label":"Customer"}},"Description":{"UserLocalizedLabel":{"Label":"A customer"}}}]}}]}
+                      """
+                    : """
+                      {"Attributes":[{"LogicalName":"name","AttributeType":"String","AttributeTypeName":{"Value":"StringType"}},
+                      {"LogicalName":"category","AttributeType":"Picklist","AttributeTypeName":{"Value":"PicklistType"}},
+                      {"LogicalName":"parentcustomerid","AttributeType":"Customer","AttributeTypeName":{"Value":"CustomerType"}},
+                      {"LogicalName":"lookupid","AttributeType":"Lookup","AttributeTypeName":{"Value":"LookupType"}},
+                      {"LogicalName":"ownerid","AttributeType":"Owner","AttributeTypeName":{"Value":"OwnerType"}}]}
+                      """;
+            Interlocked.Add(ref responsePayloadBytes, System.Text.Encoding.UTF8.GetByteCount(response));
+            return Task.FromResult(JsonResponse(response));
+        });
+        var projection = new DataverseTableProjection(DataverseTableFields.None,
+            DataverseAttributeFields.LogicalName | DataverseAttributeFields.AttributeType |
+            DataverseAttributeFields.AttributeTypeName | DataverseAttributeFields.MaxLength |
+            DataverseAttributeFields.AutoNumberFormat | DataverseAttributeFields.Targets |
+            DataverseAttributeFields.OptionSet);
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        long allocatedBeforeCold = GC.GetAllocatedBytesForCurrentThread();
+        var coldWatch = System.Diagnostics.Stopwatch.StartNew();
+        var result = await session.GetTableAsync("account", projection);
+        coldWatch.Stop();
+        long coldAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBeforeCold;
+        long coldRequestTargetBytes = requestTargetBytes;
+        long coldResponsePayloadBytes = responsePayloadBytes;
+        long allocatedBeforeWarm = GC.GetAllocatedBytesForCurrentThread();
+        var warmWatch = System.Diagnostics.Stopwatch.StartNew();
+        var reused = await session.GetTableAsync("account", projection);
+        warmWatch.Stop();
+        long warmAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBeforeWarm;
+
+        Assert.Same(result, reused);
+        var name = Assert.Single(result.Columns, column => column.LogicalName == "name");
+        Assert.Equal(160, name.MaxLength);
+        Assert.Equal("ACC-{SEQNUM:4}", name.AutoNumberFormat);
+        var lookup = Assert.Single(result.Columns, column => column.LogicalName == "parentcustomerid");
+        Assert.Equal(["contact"], lookup.Targets);
+        Assert.Null(lookup.IsEntityReferenceStored);
+        Assert.Equal(DataverseMetadataCollectionState.Present, lookup.TargetsState);
+        Assert.Equal(["account"], Assert.Single(result.Columns, column => column.LogicalName == "lookupid").Targets);
+        Assert.Equal(["systemuser", "team"],
+            Assert.Single(result.Columns, column => column.LogicalName == "ownerid").Targets);
+        var category = Assert.Single(result.Columns, column => column.LogicalName == "category");
+        Assert.Equal("account_category", category.OptionSet!.Name);
+        Assert.True(category.OptionSet.IsGlobal);
+        Assert.Equal("Category", category.OptionSet.DisplayName!.UserLocalizedText);
+        var option = Assert.Single(category.OptionSet.Options!);
+        Assert.Equal(1, option.Value);
+        Assert.Equal("Customer", option.Label!.UserLocalizedText);
+        Assert.Equal("A customer", option.Description!.UserLocalizedText);
+        Assert.Equal(4, sender.RequestCount);
+        Assert.Contains(paths, path => path.Contains("StringAttributeMetadata?$select=LogicalName,MaxLength,AutoNumberFormat", StringComparison.Ordinal));
+        Assert.Contains(paths, path => path.Contains("LookupAttributeMetadata?$select=LogicalName,Targets", StringComparison.Ordinal));
+        Assert.DoesNotContain(paths, path => path.Contains("IsEntityReferenceStored", StringComparison.Ordinal));
+        Assert.Contains(paths, path => path.Contains("PicklistAttributeMetadata?$select=LogicalName&$expand=OptionSet", StringComparison.Ordinal));
+        Assert.Equal(DataverseMetadataCollectionState.Present, category.OptionSetState);
+        Assert.Equal(DataverseMetadataCollectionState.Present, category.OptionSet!.OptionsState);
+        var coldMilliseconds = new List<double> { coldWatch.Elapsed.TotalMilliseconds };
+        var warmMilliseconds = new List<double> { warmWatch.Elapsed.TotalMilliseconds };
+        var coldAllocations = new List<long> { coldAllocated };
+        var warmAllocations = new List<long> { warmAllocated };
+        for (int sample = 1; sample < 30; sample++)
+        {
+            long beforeColdRequests = requestTargetBytes;
+            long beforeColdResponses = responsePayloadBytes;
+            var sampleSession = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+            long beforeColdAllocation = GC.GetAllocatedBytesForCurrentThread();
+            var sampleColdWatch = System.Diagnostics.Stopwatch.StartNew();
+            var sampleResult = await sampleSession.GetTableAsync("account", projection);
+            sampleColdWatch.Stop();
+            coldMilliseconds.Add(sampleColdWatch.Elapsed.TotalMilliseconds);
+            coldAllocations.Add(GC.GetAllocatedBytesForCurrentThread() - beforeColdAllocation);
+            Assert.Equal(coldRequestTargetBytes, requestTargetBytes - beforeColdRequests);
+            Assert.Equal(coldResponsePayloadBytes, responsePayloadBytes - beforeColdResponses);
+            int requestsAfterCold = sender.RequestCount;
+            long beforeWarmAllocation = GC.GetAllocatedBytesForCurrentThread();
+            var sampleWarmWatch = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Same(sampleResult, await sampleSession.GetTableAsync("account", projection));
+            sampleWarmWatch.Stop();
+            warmMilliseconds.Add(sampleWarmWatch.Elapsed.TotalMilliseconds);
+            warmAllocations.Add(GC.GetAllocatedBytesForCurrentThread() - beforeWarmAllocation);
+            Assert.Equal(requestsAfterCold, sender.RequestCount);
+        }
+        Assert.Equal(30 * 4, sender.RequestCount);
+        TestContext.Current.TestOutputHelper!.WriteLine(
+            $"G3A synthetic entity metadata (n={coldMilliseconds.Count}): " +
+            $"cold={Percentile(coldMilliseconds, 0.50):F3}/{Percentile(coldMilliseconds, 0.95):F3} ms p50/p95, " +
+            $"{PercentileLong(coldAllocations, 0.50):N0} current-thread B/op p50; " +
+            $"warm={Percentile(warmMilliseconds, 0.50):F3}/{Percentile(warmMilliseconds, 0.95):F3} ms p50/p95, " +
+            $"{PercentileLong(warmAllocations, 0.50):N0} current-thread B/op p50; " +
+            $"GET targets={coldRequestTargetBytes} UTF-8 B/op; JSON payloads={coldResponsePayloadBytes} UTF-8 B/op; " +
+            "requests=4 cold/0 warm.");
+
+        static double Percentile(List<double> values, double percentile)
+        {
+            var ordered = values.Order().ToArray();
+            return ordered[(int)Math.Ceiling(percentile * ordered.Length) - 1];
+        }
+
+        static long PercentileLong(List<long> values, double percentile)
+        {
+            var ordered = values.Order().ToArray();
+            return ordered[(int)Math.Ceiling(percentile * ordered.Length) - 1];
+        }
+    }
+
+    [Fact]
+    public async Task AttributeCollectionStateDistinguishesUnrequestedMissingAndPresentEmpty()
+    {
+        var responses = new Queue<string>(
+        [
+            """{"PrimaryIdAttribute":"accountid"}""",
+            """{"PrimaryIdAttribute":"accountid"}""",
+            """{"PrimaryIdAttribute":"accountid","Attributes":[]}"""
+        ]);
+        var sender = new RequestSender((_, _, _) => Task.FromResult(JsonResponse(responses.Dequeue())));
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+
+        var unrequested = await session.GetTableAsync("account", new(DataverseTableFields.PrimaryIdAttribute));
+        var missing = await session.GetTableAsync("account", new(DataverseTableFields.PrimaryIdAttribute,
+            DataverseAttributeFields.LogicalName));
+        var presentEmpty = await session.GetTableAsync("account", new(DataverseTableFields.PrimaryIdAttribute,
+            DataverseAttributeFields.LogicalName | DataverseAttributeFields.SchemaName));
+
+        Assert.Equal(DataverseMetadataCollectionState.Unrequested, unrequested.ColumnsState);
+        Assert.Equal(DataverseMetadataCollectionState.Missing, missing.ColumnsState);
+        Assert.Equal(DataverseMetadataCollectionState.Present, presentEmpty.ColumnsState);
+        Assert.Empty(presentEmpty.Columns);
+    }
+
+    [Fact]
+    public async Task SdkMessageFailureIsNotCachedAndCancellationAvoidsRequests()
+    {
+        int attempts = 0;
+        var sender = new RequestSender((_, _, _) => Task.FromResult(
+            attempts++ == 0 ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) :
+                JsonResponse("""{"value":[]}""")));
+        var session = new DataverseMetadataSession(Profile, sender, CancellationToken.None);
+        var projection = new DataverseSdkMessageProjection(DataverseSdkMessageFields.Name);
+
+        await Assert.ThrowsAsync<DataverseResponseException>(() => session.GetSdkMessageAsync("Update", projection));
+        Assert.Null(await session.GetSdkMessageAsync("Update", projection));
+        Assert.Equal(2, sender.RequestCount);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var cancelled = new DataverseMetadataSession(Profile, sender, cancellation.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            cancelled.GetSdkMessageAsync("Update", projection));
+        Assert.Equal(2, sender.RequestCount);
     }
 
     [Fact]
@@ -312,9 +578,14 @@ public sealed class DataverseMetadataSessionTests
     [Fact]
     public void ProjectionRejectsUnknownFlagsAndInvalidSelectedNames()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new DataverseTableProjection((DataverseTableFields)64));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DataverseTableProjection((DataverseTableFields)512));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new DataverseTableProjection(DataverseTableFields.None, (DataverseAttributeFields)4096));
+            new DataverseTableProjection(DataverseTableFields.None, (DataverseAttributeFields)2097152));
+        Assert.Throws<NotSupportedException>(() =>
+            new DataverseTableProjection(DataverseTableFields.None, DataverseAttributeFields.IsEntityReferenceStored));
+        Assert.Throws<NotSupportedException>(() =>
+            new DataverseSdkMessageProjection(DataverseSdkMessageFields.Name,
+                responseParameterFields: DataverseSdkMessageResponseParameterFields.FieldMask));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new DataverseTableProjection(DataverseTableFields.None, manyToOneFields: (DataverseRelationshipFields)128));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -337,7 +608,10 @@ public sealed class DataverseMetadataSessionTests
             foreach (var field in Enum.GetValues(type))
             {
                 int value = Convert.ToInt32(field);
-                if (value > 0 && (value & (value - 1)) == 0)
+                bool requiresTypedMetadata = group == "attribute" &&
+                    field.ToString() is "MaxLength" or "Targets" or "AutoNumberFormat" or
+                        "IsEntityReferenceStored" or "OptionSet";
+                if (!requiresTypedMetadata && value > 0 && (value & (value - 1)) == 0)
                     yield return [group, value, field.ToString()!];
             }
     }
@@ -378,6 +652,7 @@ public sealed class DataverseMetadataSessionTests
         var expected = wire.GetProperty(field);
         if (field is "DisplayName" or "Description") expected = expected.GetProperty("UserLocalizedLabel").GetProperty("Label");
         else if (field == "AttributeTypeName") expected = expected.GetProperty("Value");
+        else if (field == "RequiredLevel") expected = expected.GetProperty("Value");
         var actual = application.GetType().GetProperty(ApplicationProperty(field))!.GetValue(application);
         if (expected.ValueKind == System.Text.Json.JsonValueKind.Array)
             Assert.Equal(expected.EnumerateArray().Select(item => item.GetString()), Assert.IsType<string[]>(actual));
@@ -475,7 +750,9 @@ public sealed class DataverseMetadataSessionTests
     {
         var sender = new RequestSender((_, _, _) => Task.FromResult(JsonResponse(FieldContractTable)));
         var original = await new DataverseMetadataSession(Profile, sender, CancellationToken.None).GetTableAsync("account",
-            new DataverseTableProjection(DataverseTableFields.All, DataverseAttributeFields.All,
+            new DataverseTableProjection(DataverseTableFields.All, DataverseAttributeFields.All &
+                ~(DataverseAttributeFields.MaxLength | DataverseAttributeFields.Targets | DataverseAttributeFields.AutoNumberFormat |
+                  DataverseAttributeFields.IsEntityReferenceStored | DataverseAttributeFields.OptionSet),
                 keyFields: DataverseKeyFields.All));
         string json = System.Text.Json.JsonSerializer.Serialize(original, ExplorerMetadataJson.Default.DataverseTableMetadata);
         var result = System.Text.Json.JsonSerializer.Deserialize(json, ExplorerMetadataJson.Default.DataverseTableMetadata)!;

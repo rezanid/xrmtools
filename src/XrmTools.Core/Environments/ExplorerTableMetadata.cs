@@ -10,6 +10,43 @@ internal sealed record ExplorerTable(Guid? MetadataId, string LogicalName, strin
 
 internal sealed record ExplorerSolution(Guid SolutionId, string FriendlyName, string UniqueName);
 
+#if NETFRAMEWORK
+internal
+#else
+public
+#endif
+enum DataverseMetadataCollectionState { Unrequested, Missing, Present, NotApplicable }
+
+#if NETFRAMEWORK
+internal
+#else
+public
+#endif
+sealed record DataverseLocalizedLabel(int? LanguageCode, string? Text);
+
+#if NETFRAMEWORK
+internal
+#else
+public
+#endif
+sealed record DataverseLabelMetadata(string? UserLocalizedText, DataverseLocalizedLabel[]? LocalizedLabels);
+
+#if NETFRAMEWORK
+internal
+#else
+public
+#endif
+sealed record DataverseOptionMetadata(int? Value, DataverseLabelMetadata? Label, DataverseLabelMetadata? Description);
+
+#if NETFRAMEWORK
+internal
+#else
+public
+#endif
+sealed record DataverseOptionSetMetadata(string? Name, bool? IsGlobal, string? OptionSetType,
+    DataverseLabelMetadata? DisplayName, DataverseLabelMetadata? Description, DataverseOptionMetadata[]? Options,
+    DataverseMetadataCollectionState OptionsState = DataverseMetadataCollectionState.Unrequested);
+
 // Runtime exports the linked metadata types; the .NET Framework copy remains internal.
 /// <summary>Projected table data. DisplayLabel and DescriptionText contain nullable metadata;
 /// DisplayName and Description retain presentation fallbacks.</summary>
@@ -20,7 +57,9 @@ public
 #endif
 sealed record DataverseTableMetadata(DataverseColumnMetadata[] Columns, DataverseRelationshipMetadata[] Relations, DataverseKeyMetadata[] Keys,
     string? DisplayName = null, string? TableType = null, string? Description = null, string? PrimaryIdAttribute = null,
-    string? EntitySetName = null, string? LogicalName = null, string? DisplayLabel = null, string? DescriptionText = null);
+    string? EntitySetName = null, string? LogicalName = null, string? DisplayLabel = null, string? DescriptionText = null,
+    string? SchemaName = null, string? PrimaryNameAttribute = null, string? LogicalCollectionName = null,
+    DataverseMetadataCollectionState ColumnsState = DataverseMetadataCollectionState.Unrequested);
 
 internal sealed record ExplorerTableChildren(DataverseTableMetadata Metadata, ExplorerForm[] Forms, ExplorerView[] Views);
 
@@ -40,7 +79,13 @@ public
 sealed record DataverseColumnMetadata(string? LogicalName, string? SchemaName, string DisplayName, string Description,
     string ColumnType, bool? IsPrimaryId, bool? IsPrimaryName, bool? IsCustom, DateTime? ModifiedOn,
     string? AttributeOf = null, bool? IsValidForRead = null, string? AttributeType = null, string? AttributeTypeName = null,
-    string? DisplayLabel = null, string? DescriptionText = null);
+    string? DisplayLabel = null, string? DescriptionText = null, bool? IsValidForCreate = null,
+    bool? IsValidForUpdate = null, bool? IsLogical = null, string? RequiredLevel = null, int? MaxLength = null,
+    string[]? Targets = null, string? AutoNumberFormat = null, bool? IsEntityReferenceStored = null,
+    DataverseOptionSetMetadata? OptionSet = null, DataverseLabelMetadata? DisplayNameMetadata = null,
+    DataverseLabelMetadata? DescriptionMetadata = null,
+    DataverseMetadataCollectionState TargetsState = DataverseMetadataCollectionState.Unrequested,
+    DataverseMetadataCollectionState OptionSetState = DataverseMetadataCollectionState.Unrequested);
 
 #if NETFRAMEWORK
 internal

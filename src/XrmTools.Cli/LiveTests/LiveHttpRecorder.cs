@@ -1,22 +1,32 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using XrmTools.Runtime.Metadata;
 
 namespace XrmTools.Cli.LiveTests;
 
 public enum LiveRequestKind { Authentication, Dataverse }
 
 /// <summary>One recorded request. Paths omit query strings, and GUID segments are masked.</summary>
-public sealed class LiveRequest(LiveRequestKind kind, string method, string path)
+public sealed class LiveRequest(LiveRequestKind kind, string method, string path, int requestTargetBytes)
 {
     public LiveRequestKind Kind { get; } = kind;
     public string Method { get; } = method;
     public string Path { get; } = path;
+    public int RequestTargetBytes { get; } = requestTargetBytes;
     public int Status { get; internal set; }
     public TimeSpan HeadersTime { get; internal set; }
     public TimeSpan BodyTime { get; internal set; }
     public long BodyBytes { get; internal set; }
+    public int? DopHint { get; internal set; }
+    internal long StartedAtTimestamp { get; } = Stopwatch.GetTimestamp();
+    private long completedAtTimestamp;
+    internal long CompletedAtTimestamp => Volatile.Read(ref completedAtTimestamp);
+
+    internal void Complete() =>
+        Interlocked.CompareExchange(ref completedAtTimestamp, Stopwatch.GetTimestamp(), 0);
 }
 
 /// <summary>
@@ -39,16 +49,28 @@ public sealed partial class LiveHttpRecorder(HttpMessageHandler inner, Uri organ
     {
         var target = request.RequestUri ?? throw new InvalidOperationException("The request has no target.");
         var kind = Classify(request.Method, target);
-        var entry = new LiveRequest(kind, request.Method.Method, Sanitize(target));
+        var entry = new LiveRequest(kind, request.Method.Method, Sanitize(target),
+            Encoding.UTF8.GetByteCount(target.PathAndQuery));
         lock (gate) requests.Add(entry);
 
         var started = Stopwatch.GetTimestamp();
-        var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        entry.HeadersTime = Stopwatch.GetElapsedTime(started);
-        entry.Status = (int)response.StatusCode;
-        if (response.Content is { } content)
-            response.Content = new TimedContent(content, entry);
-        return response;
+        try
+        {
+            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            entry.HeadersTime = Stopwatch.GetElapsedTime(started);
+            entry.Status = (int)response.StatusCode;
+            entry.DopHint = DataverseRequestConcurrencyScope.ReadDopHint(response.Headers);
+            if (response.Content is { } content)
+                response.Content = new TimedContent(content, entry);
+            else
+                entry.Complete();
+            return response;
+        }
+        catch
+        {
+            entry.Complete();
+            throw;
+        }
     }
 
     private LiveRequestKind Classify(HttpMethod method, Uri target)
@@ -160,18 +182,28 @@ public sealed partial class LiveHttpRecorder(HttpMessageHandler inner, Uri organ
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) inner.Dispose();
+            if (disposing)
+            {
+                try { inner.Dispose(); }
+                finally { entry.Complete(); }
+            }
             base.Dispose(disposing);
         }
 
-        public override ValueTask DisposeAsync() => inner.DisposeAsync();
+        public override async ValueTask DisposeAsync()
+        {
+            try { await inner.DisposeAsync().ConfigureAwait(false); }
+            finally { entry.Complete(); }
+        }
     }
 }
 
 /// <summary>Timing for one representative operation, written to test output and optionally to a JSON-lines file.</summary>
 public sealed record LiveMetric(string Operation, string Path, double ElapsedMs, int? DataverseRequests = null,
     int? AuthenticationRequests = null, double? NetworkMs = null, double? HeadersMs = null, double? LocalMs = null,
-    long? ResponseBytes = null, int? ExitCode = null, double? CommandMs = null);
+    long? ResponseBytes = null, int? ExitCode = null, double? CommandMs = null,
+    int? PeakConcurrentDataverseRequests = null, int[]? DopHints = null, string[]? FailedDataverseRequests = null,
+    long? RequestTargetBytes = null);
 
 public static class LiveMetrics
 {
@@ -183,6 +215,10 @@ public static class LiveMetrics
             $"[live] {metric.Path} {metric.Operation}: {metric.ElapsedMs:F1} ms" +
             (metric.DataverseRequests is { } dataverse ? $", {dataverse} Dataverse + {metric.AuthenticationRequests} auth requests" : "") +
             (metric.NetworkMs is { } network ? $", network {network:F1} ms (headers {metric.HeadersMs:F1} ms), local {metric.LocalMs:F1} ms, {metric.ResponseBytes} bytes" : "") +
+            (metric.RequestTargetBytes is { } targetBytes ? $", request targets {targetBytes:N0} UTF-8 bytes" : "") +
+            (metric.PeakConcurrentDataverseRequests is { } peak ? $", peak {peak} concurrent Dataverse requests" : "") +
+            (metric.DopHints is { Length: > 0 } hints ? $", x-ms-dop-hint [{string.Join(',', hints)}]" : "") +
+            (metric.FailedDataverseRequests is { Length: > 0 } failed ? $", failed: {string.Join("; ", failed.Take(3))}" : "") +
             (metric.CommandMs is { } command ? $", in-command {command:F0} ms" : "") +
             (metric.ExitCode is { } exit ? $", exit {exit}" : ""));
         var path = Environment.GetEnvironmentVariable(LiveSettings.MetricsVariable);
@@ -204,17 +240,46 @@ public sealed class LiveOperation(LiveHttpRecorder recorder, string name) : IDis
 
     public int DataverseRequests => Requests.Count(request => request.Kind == LiveRequestKind.Dataverse);
 
+    public int PeakConcurrentDataverseRequests
+    {
+        get
+        {
+            int active = 0, peak = 0;
+            foreach (var (timestamp, delta) in Requests.Where(request => request.Kind == LiveRequestKind.Dataverse)
+                .SelectMany(request => new[]
+                {
+                    (request.StartedAtTimestamp, 1),
+                    (request.CompletedAtTimestamp == 0 ? Stopwatch.GetTimestamp() : request.CompletedAtTimestamp, -1)
+                })
+                .OrderBy(item => item.Item1).ThenBy(item => item.Item2))
+            {
+                active += delta;
+                peak = Math.Max(peak, active);
+            }
+            return peak;
+        }
+    }
+
     public void Dispose()
     {
         if (completed is not null) return;
         var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         completed = recorder.Since(start);
         var network = completed.Sum(request => (request.HeadersTime + request.BodyTime).TotalMilliseconds);
+        var hints = completed.Where(request => request.Kind == LiveRequestKind.Dataverse && request.DopHint is not null)
+            .Select(request => request.DopHint!.Value).Distinct().Order().ToArray();
+        var failures = completed.Where(request => request.Kind == LiveRequestKind.Dataverse && request.Status >= 400)
+            .Select(request => $"{request.Method} {request.Path} (HTTP {request.Status})").ToArray();
         LiveMetrics.Write(new(name, "runtime", elapsed,
             completed.Count(request => request.Kind == LiveRequestKind.Dataverse),
             completed.Count(request => request.Kind == LiveRequestKind.Authentication),
             network, completed.Sum(request => request.HeadersTime.TotalMilliseconds), Math.Max(0, elapsed - network),
-            completed.Sum(request => request.BodyBytes)));
+            completed.Sum(request => request.BodyBytes),
+            PeakConcurrentDataverseRequests: PeakConcurrentDataverseRequests,
+            DopHints: hints.Length == 0 ? null : hints,
+            FailedDataverseRequests: failures.Length == 0 ? null : failures,
+            RequestTargetBytes: completed.Where(request => request.Kind == LiveRequestKind.Dataverse)
+                .Sum(request => (long)request.RequestTargetBytes)));
     }
 }
 

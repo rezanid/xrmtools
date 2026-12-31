@@ -239,6 +239,8 @@ public sealed class OfflineCodeGenerationTests
         public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsAsync(string table, string column, DataverseChoiceKind kind) => throw new NotSupportedException();
         public Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsForColumnAsync(string table, string column) => throw new NotSupportedException();
         public Task<DataverseColumnDetails> GetColumnDetailsAsync(string table, string column) => throw new NotSupportedException();
+        public Task<DataverseSdkMessageMetadata?> GetSdkMessageAsync(string name, DataverseSdkMessageProjection projection) => throw new NotSupportedException();
+        public Task<DataverseCustomApiMetadata?> GetCustomApiAsync(Guid id) => throw new NotSupportedException();
     }
 
     private sealed class CountingSender : IDataverseRequestSender

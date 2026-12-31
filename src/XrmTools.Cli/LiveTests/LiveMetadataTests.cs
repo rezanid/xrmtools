@@ -1,3 +1,5 @@
+using System.Text.Json;
+using XrmTools.CodeGeneration;
 using XrmTools.Connections;
 using XrmTools.Environments;
 
@@ -180,4 +182,242 @@ public sealed class LiveMetadataTests(LiveSandbox sandbox)
         Assert.Equal(solutions.OrderBy(item => item.FriendlyName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(item => item.UniqueName, StringComparer.OrdinalIgnoreCase), solutions);
     }
+
+    [LiveFact]
+    public async Task GenerationProjectionCoversStandardAndEquipmentRentalTables()
+    {
+        var tableNames = new[]
+        {
+            "account", "contact", "xrmt_equipmentcategory", "xrmt_location",
+            "xrmt_equipment", "xrmt_tag", "xrmt_rental", "xrmt_rentalline"
+        };
+        var session = new DataverseMetadataSession(sandbox.Profile, sandbox.Connections, Token);
+        var requirements = new GenerationMetadataRequirements(tableNames.Select(name =>
+            new GenerationEntityMetadataRequirement(name, DataverseTableFields.None, DataverseAttributeFields.LogicalName)));
+        GenerationMetadataSnapshot snapshot;
+
+        using (session.BeginRequestConcurrencyScope(4, Token))
+        {
+            using var operation = sandbox.Measure("generation metadata (8 complete tables)");
+            snapshot = await GenerationMetadataLoader.LoadAsync(session, requirements, Token);
+            Assert.InRange(operation.PeakConcurrentDataverseRequests, 1, 4);
+            var sharedChoiceReads = operation.Requests.Where(request =>
+                request.Kind == LiveRequestKind.Dataverse &&
+                request.Path.Contains("PicklistAttributeMetadata", StringComparison.OrdinalIgnoreCase) &&
+                (request.Path.Contains("xrmt_equipment", StringComparison.OrdinalIgnoreCase) ||
+                 request.Path.Contains("xrmt_rentalline", StringComparison.OrdinalIgnoreCase))).ToArray();
+            Assert.Equal(3, sharedChoiceReads.Length);
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[live] xrmt_conditiongrade was expanded in {sharedChoiceReads.Length} table requests " +
+                $"({sharedChoiceReads.Sum(request => request.BodyBytes):N0} response bytes combined).");
+        }
+
+        Assert.Equal(tableNames.Order(StringComparer.Ordinal), snapshot.Entities.Keys.Order(StringComparer.Ordinal));
+        var expectedTables = new Dictionary<string, (string EntitySet, string PrimaryId)>(StringComparer.Ordinal)
+        {
+            ["account"] = ("accounts", "accountid"),
+            ["contact"] = ("contacts", "contactid"),
+            ["xrmt_equipmentcategory"] = ("xrmt_equipmentcategories", "xrmt_equipmentcategoryid"),
+            ["xrmt_location"] = ("xrmt_locations", "xrmt_locationid"),
+            ["xrmt_equipment"] = ("xrmt_equipments", "xrmt_equipmentid"),
+            ["xrmt_tag"] = ("xrmt_tags", "xrmt_tagid"),
+            ["xrmt_rental"] = ("xrmt_rentals", "xrmt_rentalid"),
+            ["xrmt_rentalline"] = ("xrmt_rentallines", "xrmt_rentallineid")
+        };
+        foreach (var (logicalName, expected) in expectedTables)
+        {
+            var table = snapshot.Entities[logicalName];
+            Assert.Equal(logicalName, table.LogicalName);
+            Assert.Equal(expected.EntitySet, table.EntitySetName);
+            Assert.Equal(expected.PrimaryId, table.PrimaryIdAttribute);
+            Assert.False(string.IsNullOrWhiteSpace(table.SchemaName));
+            Assert.Equal(DataverseMetadataCollectionState.Present, table.ColumnsState);
+            Assert.NotEmpty(table.Columns);
+            Assert.All(table.Columns, column =>
+            {
+                Assert.False(string.IsNullOrWhiteSpace(column.LogicalName));
+                Assert.False(string.IsNullOrWhiteSpace(column.SchemaName));
+                Assert.True(column.AttributeType is not null || column.AttributeTypeName is not null);
+            });
+        }
+
+        var equipment = snapshot.Entities["xrmt_equipment"];
+        var condition = Column(equipment, "xrmt_condition");
+        Assert.Equal("Picklist", condition.AttributeType);
+        Assert.Equal(DataverseMetadataCollectionState.Present, condition.OptionSetState);
+        Assert.Equal("xrmt_conditiongrade", condition.OptionSet?.Name);
+        Assert.True(condition.OptionSet?.IsGlobal);
+        Assert.Equal(
+            [128810000, 128810001, 128810002, 128810003, 128810009],
+            condition.OptionSet?.Options?.Select(option => option.Value).Order().ToArray());
+        Assert.Equal(
+            ["New", "Excellent", "Good", "Fair", "Damaged"],
+            condition.OptionSet?.Options?.OrderBy(option => option.Value)
+                .Select(option => option.Label?.UserLocalizedText).ToArray());
+        Assert.False(string.IsNullOrWhiteSpace(condition.OptionSet?.DisplayName?.UserLocalizedText));
+        Assert.False(string.IsNullOrWhiteSpace(condition.OptionSet?.Description?.UserLocalizedText));
+        int optionDescriptions = condition.OptionSet?.Options?.Count(option =>
+            !string.IsNullOrWhiteSpace(option.Description?.UserLocalizedText)) ?? 0;
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"[live] Global choice xrmt_conditiongrade: {condition.OptionSet?.Options?.Length} values, " +
+            $"description present={condition.OptionSet?.Description?.UserLocalizedText is not null}, " +
+            $"option descriptions={optionDescriptions}.");
+
+        var localChoiceMetadata = Column(snapshot.Entities["xrmt_location"], "xrmt_locationtype").OptionSet;
+        Assert.NotNull(localChoiceMetadata);
+        Assert.False(localChoiceMetadata.IsGlobal);
+        Assert.NotNull(localChoiceMetadata.Description);
+        Assert.False(string.IsNullOrWhiteSpace(localChoiceMetadata.Description.UserLocalizedText));
+        Assert.Equal(
+            [128810000, 128810001, 128810005],
+            localChoiceMetadata.Options?.Select(option => option.Value).Order().ToArray());
+        Assert.Equal(["Depot", "Warehouse", "Partner yard"],
+            localChoiceMetadata.Options?.OrderBy(option => option.Value)
+                .Select(option => option.Label?.UserLocalizedText).ToArray());
+        int localOptionDescriptions = localChoiceMetadata.Options?.Count(option =>
+            !string.IsNullOrWhiteSpace(option.Description?.UserLocalizedText)) ?? 0;
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"[live] Local choice xrmt_locationtype: set description present=" +
+            $"{!string.IsNullOrWhiteSpace(localChoiceMetadata.Description?.UserLocalizedText)}, " +
+            $"option descriptions={localOptionDescriptions}.");
+        var requirementsChoice = Column(equipment, "xrmt_requirements");
+        Assert.Equal(DataverseMetadataCollectionState.Present, requirementsChoice.OptionSetState);
+        Assert.False(requirementsChoice.OptionSet?.IsGlobal);
+        Assert.Equal(4, requirementsChoice.OptionSet?.Options?.Length);
+        Assert.Equal(["Operator licence", "Outdoor only", "Requires power", "Heavy transport"],
+            requirementsChoice.OptionSet?.Options?.OrderBy(option => option.Value)
+                .Select(option => option.Label?.UserLocalizedText).ToArray());
+        Assert.Equal(["Web", "Phone", "Walk-in", "Partner"],
+            Column(snapshot.Entities["xrmt_rental"], "xrmt_channel").OptionSet?.Options?
+                .OrderBy(option => option.Value).Select(option => option.Label?.UserLocalizedText).ToArray());
+        Assert.Equal(["Bronze", "Silver", "Gold"],
+            Column(snapshot.Entities["account"], "xrmt_customertier").OptionSet?.Options?
+                .OrderBy(option => option.Value).Select(option => option.Label?.UserLocalizedText).ToArray());
+        var customer = Column(snapshot.Entities["xrmt_rental"], "xrmt_customerid");
+        Assert.Equal(["account", "contact"], customer.Targets?.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(DataverseMetadataCollectionState.Present, customer.TargetsState);
+        Assert.Equal(["xrmt_equipmentcategory"], Column(equipment, "xrmt_categoryid")
+            .Targets?.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["systemuser", "team"], Column(equipment, "ownerid")
+            .Targets?.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal("xrmt_conditiongrade", Column(snapshot.Entities["xrmt_rentalline"], "xrmt_returncondition")
+            .OptionSet?.Name);
+        Assert.Contains("xrmt_conditiongrade", snapshot.SharedGlobalChoices.Keys, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(200, (await session.GetStringMaxLengthsAsync("xrmt_equipment", ["xrmt_name"]))["xrmt_name"]);
+        Assert.Equal(10000, Column(snapshot.Entities["xrmt_rental"], "xrmt_notes").MaxLength);
+
+        using (var operation = sandbox.Measure("table xrmt_equipment (relationships)"))
+        {
+            var table = await session.GetTableAsync("xrmt_equipment",
+                DataverseTableProjection.Full(includeAttributeTypeName: true));
+            Assert.Contains(table.Relations, relation => relation is
+                { Kind: DataverseRelationshipKind.ManyToOne, ReferencingAttribute: "xrmt_categoryid",
+                    ReferencedEntity: "xrmt_equipmentcategory" });
+            Assert.Equal(1, operation.DataverseRequests);
+        }
+    }
+
+    [LiveFact]
+    public async Task NamedProjectionAndPluginMessageDescendantsReturnCompleteValues()
+    {
+        var session = new DataverseMetadataSession(sandbox.Profile, sandbox.Connections, Token);
+        var selectedRequirements = new GenerationMetadataRequirements(
+        [
+            new("xrmt_rental", DataverseTableFields.None, DataverseAttributeFields.LogicalName,
+                ["xrmt_customerid", "xrmt_notes", "xrmt_channel"])
+        ]);
+        GenerationMetadataSnapshot selected;
+        using (var operation = sandbox.Measure("generation metadata (named rental columns)"))
+        {
+            selected = await GenerationMetadataLoader.LoadAsync(session, selectedRequirements, Token);
+            Assert.Equal(4, operation.DataverseRequests);
+        }
+        Assert.Equal(["xrmt_channel", "xrmt_customerid", "xrmt_notes"],
+            selected.Entities["xrmt_rental"].Columns.Select(column => column.LogicalName).Order(StringComparer.Ordinal));
+        Assert.Equal(DataverseMetadataCollectionState.Present,
+            Column(selected.Entities["xrmt_rental"], "xrmt_channel").OptionSetState);
+        Assert.Equal(DataverseMetadataCollectionState.Present,
+            Column(selected.Entities["xrmt_rental"], "xrmt_customerid").TargetsState);
+
+        GenerationMetadataSnapshot completeRental;
+        using (var operation = sandbox.Measure("generation metadata (complete rental table)"))
+        {
+            completeRental = await GenerationMetadataLoader.LoadAsync(session,
+                new([new("xrmt_rental", DataverseTableFields.None, DataverseAttributeFields.LogicalName)]), Token);
+            Assert.True(operation.DataverseRequests > 4);
+        }
+        Assert.NotEmpty(completeRental.Entities["xrmt_rental"].Columns);
+
+        var messageProjection = new DataverseSdkMessageProjection(
+            DataverseSdkMessageFields.Name | DataverseSdkMessageFields.IsPrivate,
+            DataverseSdkMessagePairFields.Namespace | DataverseSdkMessagePairFields.Endpoint,
+            DataverseSdkMessageRequestFields.Name | DataverseSdkMessageRequestFields.PrimaryObjectTypeCode,
+            DataverseSdkMessageRequestParameterFields.All,
+            DataverseSdkMessageResponseFields.All,
+            DataverseSdkMessageResponseParameterFields.All);
+        DataverseSdkMessageMetadata? create;
+        using (sandbox.Measure("SDK message Create (requests and responses)"))
+            create = await session.GetSdkMessageAsync("Create", messageProjection);
+        Assert.NotNull(create);
+        Assert.Equal("Create", create.Name);
+        Assert.Equal(DataverseMetadataCollectionState.Present, create.PairsState);
+        Assert.NotEmpty(create.Pairs);
+        var requests = create.Pairs.SelectMany(pair => pair.Requests ?? []).ToArray();
+        Assert.NotEmpty(requests);
+        Assert.All(requests, request =>
+        {
+            Assert.Equal(DataverseMetadataCollectionState.Present, request.ParametersState);
+            Assert.Equal(DataverseMetadataCollectionState.Present, request.ResponsesState);
+            Assert.NotEmpty(request.Responses);
+            Assert.All(request.Responses!, response =>
+            {
+                Assert.Equal(DataverseMetadataCollectionState.Present, response.ParametersState);
+                Assert.All(response.Parameters ?? [], parameter =>
+                    Assert.False(string.IsNullOrWhiteSpace(parameter.Name)));
+            });
+        });
+
+        using var apiListOperation = sandbox.Measure("Custom API sample discovery");
+        using var apiList = await sandbox.GetJsonAsync("customapis?$select=customapiid&$top=1", Token);
+        var apiRows = apiList.RootElement.GetProperty("value");
+        if (apiRows.GetArrayLength() == 0)
+        {
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                "[live] No Custom API definitions are deployed; there is no suitable existing API example to verify.");
+            return;
+        }
+        Guid apiId = apiRows[0].GetProperty("customapiid").GetGuid();
+        var api = await session.GetCustomApiAsync(apiId);
+        Assert.NotNull(api);
+        Assert.Equal(apiId, api.Id);
+        Assert.Equal(DataverseMetadataCollectionState.Present, api.RequestParametersState);
+        Assert.Equal(DataverseMetadataCollectionState.Present, api.ResponsePropertiesState);
+        Assert.All(api.RequestParameters ?? [], parameter => Assert.NotNull(parameter.Type));
+        Assert.All(api.ResponseProperties ?? [], property => Assert.NotNull(property.Type));
+    }
+
+    [LiveFact]
+    public async Task DateBehaviorAndChoiceLabelsCoverSpecializedRuntimeRetrieval()
+    {
+        var session = OpenSession();
+        var equipmentDates = await session.GetDateTimeBehaviorsAsync("xrmt_equipment",
+            ["xrmt_purchasedate", "xrmt_nextserviceon"]);
+        Assert.Equal("DateOnly", equipmentDates["xrmt_purchasedate"]);
+        Assert.Equal("TimeZoneIndependent", equipmentDates["xrmt_nextserviceon"]);
+        var rentalDates = await session.GetDateTimeBehaviorsAsync("xrmt_rental",
+            ["xrmt_pickupon", "xrmt_dueon", "xrmt_returnedon"]);
+        Assert.All(rentalDates.Values, behavior => Assert.Equal("UserLocal", behavior));
+
+        var localChoice = await session.GetChoiceOptionsAsync("xrmt_location", "xrmt_locationtype",
+            DataverseChoiceKind.Picklist);
+        Assert.Equal(["Depot", "Warehouse", "Partner yard"], localChoice.OrderBy(option => option.Value)
+            .Select(option => option.Label));
+        var globalChoice = await session.GetChoiceOptionsForColumnAsync("xrmt_equipment", "xrmt_condition");
+        Assert.Equal(["New", "Excellent", "Good", "Fair", "Damaged"], globalChoice.OrderBy(option => option.Value)
+            .Select(option => option.Label));
+    }
+
+    private static DataverseColumnMetadata Column(DataverseTableMetadata table, string logicalName) =>
+        Assert.Single(table.Columns, column =>
+            string.Equals(column.LogicalName, logicalName, StringComparison.OrdinalIgnoreCase));
 }

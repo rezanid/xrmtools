@@ -15,6 +15,8 @@ public interface IDataverseMetadataSession
         string table, string column, DataverseChoiceKind kind);
     Task<IReadOnlyList<DataverseChoiceOption>> GetChoiceOptionsForColumnAsync(string table, string column);
     Task<DataverseColumnDetails> GetColumnDetailsAsync(string table, string column);
+    Task<DataverseSdkMessageMetadata?> GetSdkMessageAsync(string name, DataverseSdkMessageProjection projection);
+    Task<DataverseCustomApiMetadata?> GetCustomApiAsync(Guid id);
 }
 
 public sealed record DataverseTableCatalogItem(string LogicalName, string? DisplayName, string? TableType,

@@ -910,5 +910,11 @@ internal static class SqlPlanningService
 
         public Task<DataverseColumnDetails> GetColumnDetailsAsync(string table, string column) =>
             throw new NotSupportedException("Column details are unavailable for delegate-backed SQL metadata.");
+
+        public Task<DataverseSdkMessageMetadata?> GetSdkMessageAsync(string name, DataverseSdkMessageProjection projection) =>
+            throw new NotSupportedException("SDK message metadata is unavailable for delegate-backed SQL metadata.");
+
+        public Task<DataverseCustomApiMetadata?> GetCustomApiAsync(Guid id) =>
+            throw new NotSupportedException("Custom API metadata is unavailable for delegate-backed SQL metadata.");
     }
 }
