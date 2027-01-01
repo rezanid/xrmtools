@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
+using Scriban;
 using XrmTools.CodeGeneration;
 using XrmTools.Connections;
 using XrmTools.Environments;
@@ -318,6 +321,183 @@ public sealed class LiveMetadataTests(LiveSandbox sandbox)
     }
 
     [LiveFact]
+    public async Task EntityGenerationCompilesAllEquipmentRentalTablesWithReaderIdentity()
+    {
+        string[] tableNames =
+        [
+            "account", "contact", "xrmt_equipmentcategory", "xrmt_location",
+            "xrmt_equipment", "xrmt_rental", "xrmt_rentalline", "xrmt_tag"
+        ];
+        string root = FindRepositoryRoot();
+        string directory = Path.Combine(root, "src", "Testbed", "SdkStyle", "SdkPluginsCS10");
+        var opened = await ProjectContextLoader.OpenAsync(
+            new(Path.Combine(directory, "SdkPluginsCS10.csproj"), "Release", "AnyCPU"), Token);
+        Assert.True(opened.Context is not null, string.Join(Environment.NewLine, opened.Diagnostics));
+        using var project = opened.Context!;
+        string existingOutput = Path.Combine(directory, "Entities.g.cs");
+        string diskOutput = await File.ReadAllTextAsync(existingOutput);
+        project.RemoveDocument(existingOutput);
+
+        var sources = new List<EntityGenerationSource>(tableNames.Length);
+        EntityTemplate? customTemplate = null;
+        CountingTemplateContentSource? countingIncludes = null;
+        var globalTemplateResult = EntityTemplateResolver.ResolveGlobalChoices(new FileTemplateContentSource());
+        Assert.NotNull(globalTemplateResult.Value);
+        for (int index = 0; index < tableNames.Length; index++)
+        {
+            string path = Path.Combine(directory, $"LiveEntity{index}.cs");
+            string configuration = index == 0
+                ? "[assembly: CodeGenGlobalOptionSet(GlobalOptionSetGenerationMode.GlobalOptionSetFile)]\n" +
+                  "[assembly: CodeGenReplacePrefixes(\"xrmt_\", \"\")]\n"
+                : "";
+            project.AddDocument(path,
+                "using XrmTools.Meta.Attributes;\n" +
+                $"[assembly: Entity(\"{tableNames[index]}\")]\n{configuration}");
+            var resolved = EntityTemplateResolver.Resolve(new FileTemplateContentSource(), path,
+                projectDirectory: directory);
+            Assert.NotNull(resolved.Value);
+            if (customTemplate is null)
+            {
+                countingIncludes = new(resolved.Value.Includes);
+                customTemplate = resolved.Value with
+                {
+                    Path = Path.ChangeExtension(path, ".custom.sbncs"),
+                    Content = "// Live template customization probe\n" + resolved.Value.Content,
+                    Includes = countingIncludes
+                };
+            }
+            sources.Add(new(path, null, customTemplate,
+                new("SdkPluginsCS10", Path.GetFileName(path),
+                    "[GeneratedCode(\"TemplatedCodeGenerator\", \"2.10.0.0\")]")));
+        }
+
+        const int parseSamples = 8;
+        var parseAllocatedBefore = GC.GetTotalAllocatedBytes(true);
+        var parseTimer = Stopwatch.StartNew();
+        for (int sample = 0; sample < parseSamples; sample++)
+        {
+            var parsed = Template.Parse(customTemplate!.Content, customTemplate.Path);
+            Assert.False(parsed.HasErrors, string.Join(Environment.NewLine, parsed.Messages));
+        }
+        parseTimer.Stop();
+        long parseAllocated = GC.GetTotalAllocatedBytes(true) - parseAllocatedBefore;
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"[live-generation] Main entity template parse: {parseTimer.Elapsed.TotalMilliseconds / parseSamples:F2} ms " +
+            $"and {parseAllocated / parseSamples:N0} allocated bytes per parse over {parseSamples} samples.");
+
+        var baselineCompilation = Assert.IsAssignableFrom<Microsoft.CodeAnalysis.CSharp.CSharpCompilation>(
+            await project.GetCompilationAsync(Token));
+        var baselineWarnings = WarningKeys(baselineCompilation.GetDiagnostics());
+        var session = new DataverseMetadataSession(sandbox.Profile, sandbox.Connections, Token);
+        using (session.BeginRequestConcurrencyScope(4, Token))
+        {
+            var allocatedBefore = GC.GetTotalAllocatedBytes(true);
+            var timer = Stopwatch.StartNew();
+            EntityGenerationBootstrapResult cold;
+            using (var operation = sandbox.Measure("entity generation (cold, 8 Equipment Rental tables)"))
+            {
+                var result = await EntityGeneration.GenerateAndStageProjectAsync(project, sources, session,
+                    globalTemplateResult.Value, Token);
+                Assert.NotNull(result.Value);
+                cold = result.Value;
+                Assert.InRange(operation.PeakConcurrentDataverseRequests, 1, 4);
+                foreach (var (tableName, index) in tableNames.Select((name, index) => (name, index)))
+                    Assert.Equal(tableName, Assert.Single(cold.Declarations.ForInput($"LiveEntity{index}.cs").Entities).LogicalName);
+                Assert.Equal(tableNames.Length, cold.Generated.Entities.Length);
+                Assert.Equal(tableNames.Length, cold.Generated.Entities.Sum(output =>
+                    Count(output.Content, Environment.NewLine + "\tpublic partial class ")));
+                Assert.NotNull(cold.Generated.GlobalOptionSets);
+                Assert.Equal(1, Count(cold.Generated.GlobalOptionSets!.Content, "public enum ConditionGrade"));
+                Assert.All(cold.Generated.Entities, artifact =>
+                    Assert.Contains("// Live template customization probe", artifact.Content, StringComparison.Ordinal));
+            }
+            timer.Stop();
+            long coldAllocated = GC.GetTotalAllocatedBytes(true) - allocatedBefore;
+
+            var compilation = Assert.IsAssignableFrom<Microsoft.CodeAnalysis.CSharp.CSharpCompilation>(
+                await project.GetCompilationAsync(Token));
+            var errors = compilation.GetDiagnostics()
+                .Where(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToArray();
+            Assert.Empty(errors);
+            using var image = new MemoryStream();
+            var emitted = compilation.Emit(image, cancellationToken: Token);
+            Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+            Assert.Contains("public EntityReference CategoryId", cold.Generated.Entities.Single(output =>
+                Path.GetFileName(output.Path) == "LiveEntity4.g.cs").Content, StringComparison.Ordinal);
+            Assert.Equal(1, Count(cold.Generated.GlobalOptionSets!.Content, "public enum ConditionGrade"));
+
+            var generatedPaths = cold.Generated.Entities.Select(output => output.Path)
+                .Append(cold.Generated.GlobalOptionSets!.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var warnings = compilation.GetDiagnostics()
+                .Where(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Warning).ToArray();
+            var generatedWarnings = warnings.Where(diagnostic =>
+                diagnostic.Location.SourceTree?.FilePath is { } path && generatedPaths.Contains(path)).ToArray();
+            var existingWarnings = WarningKeys(warnings.Where(diagnostic =>
+                diagnostic.Location.SourceTree?.FilePath is not { } path || !generatedPaths.Contains(path)));
+            long generatedSourceBytes = cold.Generated.Entities.Sum(output =>
+                (long)Encoding.UTF8.GetByteCount(output.Content)) +
+                Encoding.UTF8.GetByteCount(cold.Generated.GlobalOptionSets!.Content);
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[live-generation] Cold wall {timer.Elapsed.TotalMilliseconds:F0} ms, " +
+                $"{coldAllocated:N0} allocated bytes, {generatedSourceBytes:N0} generated-source bytes, " +
+                $"{image.Length:N0} emitted PE bytes, {countingIncludes!.ReadCount} include reads, " +
+                $"{generatedWarnings.Length} generated-source warnings; " +
+                $"existing-source warning set unchanged={baselineWarnings.SetEquals(existingWarnings)}. " +
+                $"Entity template parses per operation: 1 reused for {tableNames.Length} artifacts; global template: 1.");
+            foreach (var warning in generatedWarnings)
+                TestContext.Current.TestOutputHelper?.WriteLine($"[live-generation] generated warning: {warning}");
+
+            var renderAllocatedBefore = GC.GetTotalAllocatedBytes(true);
+            var renderTimer = Stopwatch.StartNew();
+            using (var operation = sandbox.Measure("entity generation (cached metadata, render-only)"))
+            {
+                var renderOnly = await EntityGeneration.GenerateProjectAsync(project, sources, session,
+                    globalTemplateResult.Value, Token);
+                Assert.NotNull(renderOnly.Value);
+                Assert.Equal(cold.Generated.Entities, renderOnly.Value.Entities);
+                Assert.Equal(cold.Generated.GlobalOptionSets, renderOnly.Value.GlobalOptionSets);
+                Assert.Equal(0, operation.DataverseRequests);
+            }
+            renderTimer.Stop();
+            long renderAllocated = GC.GetTotalAllocatedBytes(true) - renderAllocatedBefore;
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[live-generation] Cached-metadata render-only: {renderTimer.Elapsed.TotalMilliseconds:F0} ms, " +
+                $"{renderAllocated:N0} allocated bytes.");
+
+            int includeReadsBeforeWarm = countingIncludes!.ReadCount;
+            var warmAllocatedBefore = GC.GetTotalAllocatedBytes(true);
+            var warmTimer = Stopwatch.StartNew();
+            using (var operation = sandbox.Measure("entity generation (warm, 8 Equipment Rental tables)"))
+            {
+                var warm = await EntityGeneration.GenerateAndStageProjectAsync(project, sources, session,
+                    globalTemplateResult.Value, Token);
+                Assert.NotNull(warm.Value);
+                Assert.Equal(cold.Generated.Entities, warm.Value.Generated.Entities);
+                Assert.Equal(cold.Generated.GlobalOptionSets, warm.Value.Generated.GlobalOptionSets);
+                Assert.Same(cold.Declarations, warm.Value.Declarations);
+                Assert.Equal(0, operation.DataverseRequests);
+            }
+            warmTimer.Stop();
+            long warmAllocated = GC.GetTotalAllocatedBytes(true) - warmAllocatedBefore;
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"[live-generation] Warm wall {warmTimer.Elapsed.TotalMilliseconds:F0} ms, " +
+                $"{warmAllocated:N0} allocated bytes, {countingIncludes.ReadCount - includeReadsBeforeWarm} " +
+                $"template include reads; Runtime metadata cache made zero Dataverse requests.");
+        }
+
+        Assert.Empty(sandbox.Recorder.Violations);
+        Assert.Equal(diskOutput, await File.ReadAllTextAsync(existingOutput));
+
+        static HashSet<string> WarningKeys(IEnumerable<Microsoft.CodeAnalysis.Diagnostic> diagnostics) =>
+            diagnostics.Where(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Warning)
+                .Select(diagnostic => $"{diagnostic.Id}:{diagnostic.GetMessage()}:{diagnostic.Location.SourceTree?.FilePath}")
+                .ToHashSet(StringComparer.Ordinal);
+
+        static int Count(string text, string value) =>
+            (text.Length - text.Replace(value, "", StringComparison.Ordinal).Length) / value.Length;
+    }
+
+    [LiveFact]
     public async Task NamedProjectionAndPluginMessageDescendantsReturnCompleteValues()
     {
         var session = new DataverseMetadataSession(sandbox.Profile, sandbox.Connections, Token);
@@ -415,6 +595,26 @@ public sealed class LiveMetadataTests(LiveSandbox sandbox)
         var globalChoice = await session.GetChoiceOptionsForColumnAsync("xrmt_equipment", "xrmt_condition");
         Assert.Equal(["New", "Excellent", "Good", "Fair", "Damaged"], globalChoice.OrderBy(option => option.Value)
             .Select(option => option.Label));
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+            if (File.Exists(Path.Combine(current.FullName, "tools", "CodeGen.G1", "BootstrapProbe.cs")))
+                return current.FullName;
+        throw new DirectoryNotFoundException("Cannot find the SDK-style generation fixture.");
+    }
+
+    private sealed class CountingTemplateContentSource(ITemplateContentSource inner) : ITemplateContentSource
+    {
+        private int readCount;
+        public int ReadCount => Volatile.Read(ref readCount);
+
+        public bool TryRead(string path, out string content)
+        {
+            Interlocked.Increment(ref readCount);
+            return inner.TryRead(path, out content);
+        }
     }
 
     private static DataverseColumnMetadata Column(DataverseTableMetadata table, string logicalName) =>

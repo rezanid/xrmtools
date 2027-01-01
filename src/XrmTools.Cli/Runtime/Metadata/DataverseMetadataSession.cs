@@ -306,7 +306,8 @@ internal sealed partial class DataverseMetadataSession(
             HasTable(DataverseTableFields.PrimaryNameAttribute) ? metadata.PrimaryNameAttribute : null,
             HasTable(DataverseTableFields.LogicalCollectionName) ? metadata.LogicalCollectionName : null,
             projection.AttributeFields == DataverseAttributeFields.None ? DataverseMetadataCollectionState.Unrequested :
-                metadata.Attributes is null ? DataverseMetadataCollectionState.Missing : DataverseMetadataCollectionState.Present);
+                metadata.Attributes is null ? DataverseMetadataCollectionState.Missing : DataverseMetadataCollectionState.Present,
+            ToLabel(tableLabel), ToLabel(tableDescription));
     }
 
     private static DataverseLabelMetadata? ToLabel(Label? label) => label is null ? null :

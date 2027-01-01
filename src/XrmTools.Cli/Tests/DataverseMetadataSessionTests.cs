@@ -721,7 +721,9 @@ public sealed class DataverseMetadataSessionTests
     public async Task AttributeTypesRemainIndependentAndLabelsUseLocalizedFallbacks()
     {
         var sender = new RequestSender((_, _, _) => Task.FromResult(JsonResponse("""
-            {"DisplayName":{"LocalizedLabels":[{"Label":"Account"}]},
+            {"DisplayName":{"UserLocalizedLabel":{"Label":"Compte","LanguageCode":1036},
+                            "LocalizedLabels":[{"Label":"Account","LanguageCode":1033},{"Label":"Compte","LanguageCode":1036}]},
+             "Description":{"LocalizedLabels":[{"Label":"Account description","LanguageCode":1033}]},
              "Attributes":[{"LogicalName":"name","AttributeType":"String","AttributeTypeName":{"Value":"StringType"},
                "DisplayName":{"LocalizedLabels":[{"Label":"Name"}]}}],
              "Keys":[{"DisplayName":{"LocalizedLabels":[{"Label":"Localized key"}]}}]}
@@ -739,7 +741,13 @@ public sealed class DataverseMetadataSessionTests
         Assert.Equal("StringType", typeNameOnly.Columns[0].ColumnType);
         var labeled = await session.GetTableAsync("account", new DataverseTableProjection(
             DataverseTableFields.DisplayName, DataverseAttributeFields.DisplayName, keyFields: DataverseKeyFields.DisplayName));
-        Assert.Equal("Account", labeled.DisplayLabel);
+        Assert.Equal("Compte", labeled.DisplayLabel);
+        Assert.Equal("Compte", labeled.DisplayNameMetadata!.UserLocalizedText);
+        Assert.Equal("Account", labeled.DisplayNameMetadata.LocalizedLabels![0].Text);
+        Assert.Null(labeled.DescriptionMetadata);
+        var described = await session.GetTableAsync("account", new DataverseTableProjection(DataverseTableFields.Description));
+        Assert.Equal("Account description", Assert.Single(described.DescriptionMetadata!.LocalizedLabels!).Text);
+        Assert.Null(described.DisplayNameMetadata);
         Assert.Equal("Name", Assert.Single(labeled.Columns).DisplayLabel);
         Assert.Equal("Localized key", Assert.Single(labeled.Keys).DisplayLabel);
         Assert.Equal("Localized key", labeled.Keys[0].DisplayName);

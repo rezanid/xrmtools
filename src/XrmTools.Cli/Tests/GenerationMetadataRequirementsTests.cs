@@ -77,6 +77,8 @@ public sealed class GenerationMetadataRequirementsTests
         Assert.Equal(1, session.ApiReads);
         Assert.Equal(1, session.MessageReads);
         Assert.Equal(3, session.TableReads);
+        Assert.True(session.Projections["account"].TableFields.HasFlag(DataverseTableFields.DisplayName));
+        Assert.True(session.Projections["account"].TableFields.HasFlag(DataverseTableFields.Description));
         Assert.Null(session.Projections["account"].AttributeNames);
         Assert.Equal(DataverseAttributeFields.DisplayName | DataverseAttributeFields.Description |
             DataverseAttributeFields.LogicalName | DataverseAttributeFields.SchemaName | DataverseAttributeFields.AttributeType |
@@ -116,6 +118,63 @@ public sealed class GenerationMetadataRequirementsTests
             new([new("account", DataverseTableFields.None, DataverseAttributeFields.LogicalName)])));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoaderRejectsConflictingLocalizedOrMissingGlobalChoiceData(bool missingOptions)
+    {
+        var session = new FakeSession
+        {
+            ChoiceForTable = table =>
+            {
+                var label = new DataverseLabelMetadata("Shared", [new(1033, "Shared"), new(1036,
+                    missingOptions || table == "account" ? "Premier" : "Deuxième")]);
+                return new("shared_choice", true, "Picklist", label, null,
+                    missingOptions && table == "account" ? null : [],
+                    missingOptions && table == "account"
+                        ? DataverseMetadataCollectionState.Missing : DataverseMetadataCollectionState.Present);
+            }
+        };
+        var requirements = new GenerationMetadataRequirements([
+            new("account", DataverseTableFields.None, DataverseAttributeFields.LogicalName),
+            new("contact", DataverseTableFields.None, DataverseAttributeFields.LogicalName)
+        ]);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            GenerationMetadataLoader.LoadAsync(session, requirements));
+        Assert.Contains(missingOptions ? "omitted options for global choice 'shared_choice'" :
+            "conflicting metadata for global choice 'shared_choice'", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlobalChoiceComparisonIncludesOptionDescriptions(bool conflict)
+    {
+        var session = new FakeSession
+        {
+            ChoiceForTable = table => new("shared_choice", true, "Picklist",
+                new("Shared", [new(1033, "Shared")]), null,
+                [new(1, new("One", [new(1033, "One")]),
+                    new("First", [new(1036, conflict && table == "contact" ? "Différent" : "Premier")]))],
+                DataverseMetadataCollectionState.Present)
+        };
+        var requirements = new GenerationMetadataRequirements([
+            new("account", DataverseTableFields.None, DataverseAttributeFields.LogicalName),
+            new("contact", DataverseTableFields.None, DataverseAttributeFields.LogicalName)
+        ]);
+        if (conflict)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                GenerationMetadataLoader.LoadAsync(session, requirements));
+            Assert.Contains("conflicting metadata for global choice 'shared_choice'", error.Message);
+        }
+        else
+        {
+            var result = await GenerationMetadataLoader.LoadAsync(session, requirements);
+            Assert.Single(result.SharedGlobalChoices);
+        }
+    }
+
     private sealed class FakeSession : IDataverseMetadataSession
     {
         private static readonly DataverseOptionSetMetadata GlobalChoice = new("shared_choice", true, "Picklist",
@@ -129,6 +188,7 @@ public sealed class GenerationMetadataRequirementsTests
         public bool MissingMessage { get; set; }
         public bool MissingApiMetadata { get; set; }
         public bool MissingColumns { get; set; }
+        public Func<string, DataverseOptionSetMetadata>? ChoiceForTable { get; set; }
         public ConcurrentDictionary<string, DataverseTableProjection> Projections { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public Task<DataverseTableMetadata> GetTableAsync(string logicalName, DataverseTableProjection projection)
@@ -138,7 +198,8 @@ public sealed class GenerationMetadataRequirementsTests
             DataverseColumnMetadata[] columns = projection.AttributeFields == DataverseAttributeFields.None
                 ? []
                 : [new DataverseColumnMetadata("statuscode", "StatusCode", "Status", "", "Picklist",
-                    false, false, true, null, AttributeType: "Picklist", OptionSet: GlobalChoice,
+                    false, false, true, null, AttributeType: "Picklist",
+                    OptionSet: ChoiceForTable?.Invoke(logicalName) ?? GlobalChoice,
                     TargetsState: DataverseMetadataCollectionState.NotApplicable,
                     OptionSetState: DataverseMetadataCollectionState.Present)];
             return Task.FromResult(new DataverseTableMetadata(columns, [], [],

@@ -34,7 +34,7 @@ public sealed class ProjectContext : IDisposable
     public string? TargetFramework { get; }
     public bool GenerationEnabled { get; }
 
-    internal Task<Compilation?> GetCompilationAsync(CancellationToken cancellationToken = default)
+    public Task<Compilation?> GetCompilationAsync(CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
@@ -80,6 +80,106 @@ public sealed class ProjectContext : IDisposable
                 throw new ArgumentException("The path must identify exactly one document in this project.", nameof(documentPath));
             Project = documents[0].WithText(SourceText.From(text)).Project;
             _projectVersion++;
+        }
+    }
+
+    public void AddDocument(string documentPath, string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(documentPath);
+        ArgumentNullException.ThrowIfNull(text);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var fullPath = Path.GetFullPath(documentPath, Path.GetDirectoryName(ProjectPath)!);
+            if (Project.Documents.Any(document => document.FilePath is not null &&
+                string.Equals(Path.GetFullPath(document.FilePath), fullPath,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+                throw new ArgumentException("The path already identifies a project document.", nameof(documentPath));
+            Project = Project.AddDocument(Path.GetFileName(fullPath), SourceText.From(text), filePath: fullPath).Project;
+            _projectVersion++;
+        }
+    }
+
+    public void RemoveDocument(string documentPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(documentPath);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var fullPath = Path.GetFullPath(documentPath);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var documents = Project.Documents.Where(document => document.FilePath is not null &&
+                string.Equals(Path.GetFullPath(document.FilePath), fullPath, comparison)).ToArray();
+            if (documents.Length != 1)
+                throw new ArgumentException("The path must identify exactly one document in this project.", nameof(documentPath));
+            Project = Project.RemoveDocument(documents[0].Id);
+            _projectVersion++;
+        }
+    }
+
+    public async Task StageDocumentsAsync(
+        IReadOnlyCollection<(string Path, string Text)> documents, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        Project current;
+        long version;
+        var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var normalized = documents.Select(document =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(document.Path);
+            ArgumentNullException.ThrowIfNull(document.Text);
+            return (Path: Path.GetFullPath(document.Path, Path.GetDirectoryName(ProjectPath)!), document.Text);
+        }).ToArray();
+        if (normalized.Select(document => document.Path).Distinct(comparison).Count() != normalized.Length)
+            throw new ArgumentException("Staged document paths must be unique.", nameof(documents));
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                current = Project;
+                version = _projectVersion;
+            }
+
+            var candidate = current;
+            bool changed = false;
+            foreach (var document in normalized)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var matches = candidate.Documents.Where(existing => existing.FilePath is not null &&
+                    string.Equals(Path.GetFullPath(existing.FilePath), document.Path,
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).ToArray();
+                if (matches.Length > 1)
+                    throw new InvalidOperationException($"Multiple project documents match '{document.Path}'.");
+                if (matches.Length == 1)
+                {
+                    if ((await matches[0].GetTextAsync(cancellationToken).ConfigureAwait(false))
+                        .ContentEquals(SourceText.From(document.Text)))
+                        continue;
+                    candidate = matches[0].WithText(SourceText.From(document.Text)).Project;
+                }
+                else
+                {
+                    candidate = candidate.AddDocument(Path.GetFileName(document.Path), SourceText.From(document.Text),
+                        filePath: document.Path).Project;
+                }
+                changed = true;
+            }
+
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_projectVersion != version || !ReferenceEquals(Project, current))
+                    continue;
+                if (changed)
+                {
+                    Project = candidate;
+                    _projectVersion++;
+                }
+                return;
+            }
         }
     }
 

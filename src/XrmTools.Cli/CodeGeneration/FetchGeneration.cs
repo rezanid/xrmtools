@@ -22,7 +22,7 @@ public sealed record FetchRenderOptions(
 
 public static class FetchGeneration
 {
-    private static readonly Lazy<ScriptObject> HumanizerFunctions = new(CreateHumanizerFunctions);
+    internal static readonly Lazy<ScriptObject> HumanizerFunctions = new(CreateHumanizerFunctions);
 
     public static async Task<GenerationResult<FetchGenerationModel>> AnalyzeAsync(
         string input, CancellationToken cancellationToken = default)
@@ -66,7 +66,7 @@ public static class FetchGeneration
         globals.Add("model", model.Query);
         globals.Add("settings", model.Query.Settings);
         globals.Add("codegen_attribute", options.CodegenAttribute);
-        var context = new TemplateContext { LoopLimit = 5000, TemplateLoader = new IncludeLoader(template) };
+        var context = new TemplateContext { LoopLimit = 5000, TemplateLoader = new IncludeLoader(template.Path, template.Includes) };
         context.PushGlobal(globals);
         try
         {
@@ -111,11 +111,11 @@ public static class FetchGeneration
         public string[] RemovePrefixes => [];
     }
 
-    private sealed class IncludeLoader(FetchTemplate template) : ITemplateLoader
+    internal sealed class IncludeLoader(string templatePath, ITemplateContentSource includes) : ITemplateLoader
     {
         public string GetPath(TemplateContext context, SourceSpan callerSpan, string templateName)
         {
-            var directory = Path.GetFullPath(Path.GetDirectoryName(template.Path) is { Length: > 0 } path ? path : ".");
+            var directory = Path.GetFullPath(Path.GetDirectoryName(templatePath) is { Length: > 0 } path ? path : ".");
             var result = Path.GetFullPath(templateName, directory);
             var relative = Path.GetRelativePath(directory, result);
             if (Path.IsPathRooted(relative) || relative == ".." ||
@@ -125,10 +125,10 @@ public static class FetchGeneration
         }
 
         public string Load(TemplateContext context, SourceSpan callerSpan, string templatePath) =>
-            template.Includes.TryRead(templatePath, out var content)
+            includes.TryRead(templatePath, out var content)
                 ? content : throw new FileNotFoundException("Template include was not found.", templatePath);
 
-        public ValueTask<string> LoadAsync(TemplateContext context, SourceSpan callerSpan, string templatePath) =>
-            ValueTask.FromResult(Load(context, callerSpan, templatePath));
+        public ValueTask<string?> LoadAsync(TemplateContext context, SourceSpan callerSpan, string templatePath) =>
+            ValueTask.FromResult<string?>(Load(context, callerSpan, templatePath));
     }
 }

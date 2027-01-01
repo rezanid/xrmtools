@@ -147,7 +147,8 @@ public static class GenerationMetadataLoader
     internal const int MaxConcurrentMetadataRequests = 16;
 
     private const DataverseTableFields EntityTableFields = DataverseTableFields.LogicalName |
-        DataverseTableFields.SchemaName | DataverseTableFields.PrimaryIdAttribute |
+        DataverseTableFields.SchemaName | DataverseTableFields.DisplayName | DataverseTableFields.Description |
+        DataverseTableFields.PrimaryIdAttribute |
         DataverseTableFields.PrimaryNameAttribute | DataverseTableFields.EntitySetName |
         DataverseTableFields.LogicalCollectionName;
     private const DataverseAttributeFields EntityAttributeFields = DataverseAttributeFields.LogicalName |
@@ -286,7 +287,11 @@ public static class GenerationMetadataLoader
         foreach (var column in entities.Values.SelectMany(entity => entity.Columns))
         {
             var optionSet = column.OptionSet;
-            if (optionSet is not { IsGlobal: true, Name: not null }) continue;
+            if (optionSet is not { IsGlobal: true }) continue;
+            if (string.IsNullOrWhiteSpace(optionSet.Name))
+                throw new InvalidOperationException($"Dataverse omitted the name for a global choice on '{column.LogicalName}'.");
+            if (optionSet.OptionsState != DataverseMetadataCollectionState.Present || optionSet.Options is null)
+                throw new InvalidOperationException($"Dataverse omitted options for global choice '{optionSet.Name}'.");
             if (globalChoices.TryGetValue(optionSet.Name, out var existing) && !Equivalent(existing, optionSet))
                 throw new InvalidOperationException($"Dataverse returned conflicting metadata for global choice '{optionSet.Name}'.");
             globalChoices[optionSet.Name] = optionSet;
@@ -298,15 +303,27 @@ public static class GenerationMetadataLoader
         static bool Equivalent(DataverseOptionSetMetadata left, DataverseOptionSetMetadata right)
         {
             if (left.Name != right.Name || left.IsGlobal != right.IsGlobal || left.OptionSetType != right.OptionSetType ||
-                left.DisplayName?.UserLocalizedText != right.DisplayName?.UserLocalizedText ||
-                left.Description?.UserLocalizedText != right.Description?.UserLocalizedText)
+                left.OptionsState != right.OptionsState ||
+                !EquivalentLabel(left.DisplayName, right.DisplayName) ||
+                !EquivalentLabel(left.Description, right.Description))
                 return false;
-            var leftOptions = left.Options ?? [];
-            var rightOptions = right.Options ?? [];
-            return leftOptions.Length == rightOptions.Length && leftOptions.Zip(rightOptions).All(pair =>
+            if (left.Options is null || right.Options is null)
+                return left.Options is null && right.Options is null;
+            return left.Options.Length == right.Options.Length && left.Options.Zip(right.Options).All(pair =>
                 pair.First.Value == pair.Second.Value &&
-                pair.First.Label?.UserLocalizedText == pair.Second.Label?.UserLocalizedText &&
-                pair.First.Description?.UserLocalizedText == pair.Second.Description?.UserLocalizedText);
+                EquivalentLabel(pair.First.Label, pair.Second.Label) &&
+                EquivalentLabel(pair.First.Description, pair.Second.Description));
+        }
+
+        static bool EquivalentLabel(DataverseLabelMetadata? left, DataverseLabelMetadata? right)
+        {
+            if (left is null || right is null)
+                return left is null && right is null;
+            if (!string.Equals(left.UserLocalizedText, right.UserLocalizedText, StringComparison.Ordinal))
+                return false;
+            if (left.LocalizedLabels is null || right.LocalizedLabels is null)
+                return left.LocalizedLabels is null && right.LocalizedLabels is null;
+            return left.LocalizedLabels.SequenceEqual(right.LocalizedLabels);
         }
 
         void AddReferencedEntity(string? logicalName)

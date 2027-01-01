@@ -59,7 +59,8 @@ sealed record DataverseTableMetadata(DataverseColumnMetadata[] Columns, Datavers
     string? DisplayName = null, string? TableType = null, string? Description = null, string? PrimaryIdAttribute = null,
     string? EntitySetName = null, string? LogicalName = null, string? DisplayLabel = null, string? DescriptionText = null,
     string? SchemaName = null, string? PrimaryNameAttribute = null, string? LogicalCollectionName = null,
-    DataverseMetadataCollectionState ColumnsState = DataverseMetadataCollectionState.Unrequested);
+    DataverseMetadataCollectionState ColumnsState = DataverseMetadataCollectionState.Unrequested,
+    DataverseLabelMetadata? DisplayNameMetadata = null, DataverseLabelMetadata? DescriptionMetadata = null);
 
 internal sealed record ExplorerTableChildren(DataverseTableMetadata Metadata, ExplorerForm[] Forms, ExplorerView[] Views);
 

@@ -121,11 +121,7 @@ public static class GenerationDeclarationAnalyzer
         }
         Record("plugins-and-dependencies");
 
-        var entityArray = entityDeclarations
-            .OrderBy(entity => entity.LogicalName, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(entity => entity.SourcePath, StringComparer.Ordinal)
-            .ThenBy(entity => entity.SpanStart)
-            .ToImmutableArray();
+        var entityArray = entityDeclarations.ToImmutableArray();
         var pluginArray = plugins.ToImmutable();
         var implementationMappings = CreateImplementationMappings(implementationMap);
         Record("implementation-models");
@@ -920,7 +916,8 @@ public static class GenerationDeclarationAnalyzer
     {
         var requirements = new List<GenerationMetadataRequirements>();
         const DataverseTableFields tableFields =
-            DataverseTableFields.SchemaName | DataverseTableFields.PrimaryIdAttribute |
+            DataverseTableFields.SchemaName | DataverseTableFields.DisplayName | DataverseTableFields.Description |
+            DataverseTableFields.PrimaryIdAttribute |
             DataverseTableFields.PrimaryNameAttribute | DataverseTableFields.EntitySetName |
             DataverseTableFields.LogicalCollectionName;
         const DataverseAttributeFields attributeFields =
