@@ -8,6 +8,13 @@ using XrmTools.CodeGeneration;
 if (args.Length == 2 && args[0] == "render" && int.TryParse(args[1], out var renderIterations))
     return await RenderBench.RunAsync(renderIterations);
 
+if (args.Length == 3 && args[0] == "semantic" && int.TryParse(args[2], out var semanticIterations))
+    return await SemanticBench.RunAsync(args[1], semanticIterations);
+
+if (args.Length == 4 && args[0] == "semantic-profile" && int.TryParse(args[2], out var profileIterations) &&
+    int.TryParse(args[3], out var syntheticPlugins))
+    return await SemanticProfile.RunAsync(args[1], profileIterations, syntheticPlugins);
+
 if (args.Length == 3 && args[2] == "profile")
     return await Profile.RunAsync(args[0]);
 
