@@ -13,6 +13,58 @@ using XrmTools.Runtime.Metadata;
 public sealed class EntityGenerationTests
 {
     [Fact]
+    public async Task EntityArtifactFingerprintAndOutputIgnoreUnrelatedMethodEdits()
+    {
+        string root = FindRepositoryRoot();
+        string directory = Path.Combine(root, "src", "Testbed", "SdkStyle", "SdkPluginsCS10");
+        string projectPath = Path.Combine(directory, "SdkPluginsCS10.csproj");
+        string inputPath = Path.Combine(directory, "Entities.cs");
+        var opened = await ProjectContextLoader.OpenAsync(new(projectPath, "Release", "AnyCPU"),
+            TestContext.Current.CancellationToken);
+        Assert.True(opened.Context is not null, string.Join(Environment.NewLine, opened.Diagnostics));
+        using var project = opened.Context!;
+        var template = EntityTemplateResolver.Resolve(new FileTemplateContentSource(), inputPath,
+            projectDirectory: directory);
+        Assert.NotNull(template.Value);
+        var options = new EntityRenderOptions("SdkPluginsCS10", "Entities.cs",
+            "[GeneratedCode(\"TemplatedCodeGenerator\", \"2.10.0.0\")]");
+        var session = new DataverseMetadataSession(
+            new EnvironmentProfile("Synthetic", new Uri("https://example.invalid/")),
+            new SyntheticG1Sender(), TestContext.Current.CancellationToken);
+        var additionalInputs = new[]
+        {
+            new GenerationArtifactFingerprintPart("effective-namespace", options.DefaultNamespace),
+            new GenerationArtifactFingerprintPart("template", template.Value!.Content)
+        };
+
+        var before = await project.AnalyzeDeclarationsAsync(TestContext.Current.CancellationToken);
+        string fingerprintBefore = GenerationArtifactFingerprint.ForDeclarations(before,
+            GenerationArtifactFamily.Entity, "Entities.cs", additionalInputs);
+        var first = await EntityGeneration.GenerateAsync(project, inputPath, session, template.Value!,
+            options, TestContext.Current.CancellationToken);
+        Assert.NotNull(first.Value);
+
+        string source = await File.ReadAllTextAsync(inputPath, TestContext.Current.CancellationToken);
+        project.UpdateDocument(inputPath, source + """
+
+            // This handwritten method does not contribute to entity generation.
+            public static class UnrelatedSource
+            {
+                public static int ReadValue() => 1;
+            }
+            """);
+
+        var after = await project.AnalyzeDeclarationsAsync(TestContext.Current.CancellationToken);
+        string fingerprintAfter = GenerationArtifactFingerprint.ForDeclarations(after,
+            GenerationArtifactFamily.Entity, "Entities.cs", additionalInputs);
+        var second = await EntityGeneration.GenerateAsync(project, inputPath, session, template.Value!,
+            options, TestContext.Current.CancellationToken);
+
+        Assert.Equal(fingerprintBefore, fingerprintAfter);
+        Assert.Equal(first.Value, second.Value);
+    }
+
+    [Fact]
     public async Task GeneratesSdkG1AccountFromDeclarationThroughRuntimeAndCompiles()
     {
         string root = FindRepositoryRoot();

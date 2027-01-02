@@ -40,6 +40,12 @@ public sealed record GenerationAssemblyModel(
     string PublicKeyToken,
     ImmutableArray<GenerationAttributeModel> Attributes);
 
+public sealed record GenerationReferenceModel(
+    string Identity,
+    string Kind,
+    ImmutableArray<string> Aliases,
+    bool EmbedInteropTypes);
+
 public sealed record GenerationEntityDeclaration(
     string LogicalName,
     ImmutableArray<string> AttributeNames,
@@ -155,6 +161,7 @@ public sealed class GenerationDeclarationSnapshot
         string languageVersion,
         string nullableContext,
         ImmutableArray<string> preprocessorSymbols,
+        ImmutableArray<GenerationReferenceModel> references,
         GenerationAssemblyModel assembly,
         ImmutableArray<GenerationEntityDeclaration> entities,
         ImmutableArray<GenerationPluginDeclaration> plugins,
@@ -169,6 +176,7 @@ public sealed class GenerationDeclarationSnapshot
         LanguageVersion = languageVersion;
         NullableContext = nullableContext;
         PreprocessorSymbols = preprocessorSymbols;
+        References = references;
         Assembly = assembly;
         Entities = entities;
         Plugins = plugins;
@@ -184,6 +192,7 @@ public sealed class GenerationDeclarationSnapshot
     public string LanguageVersion { get; }
     public string NullableContext { get; }
     public ImmutableArray<string> PreprocessorSymbols { get; }
+    public ImmutableArray<GenerationReferenceModel> References { get; }
     public GenerationAssemblyModel Assembly { get; }
     public ImmutableArray<GenerationEntityDeclaration> Entities { get; }
     public ImmutableArray<GenerationPluginDeclaration> Plugins { get; }
@@ -196,7 +205,7 @@ public sealed class GenerationDeclarationSnapshot
 
     internal GenerationDeclarationSnapshot WithProjectVersion(long version) => new(
         version, Fingerprint, TargetFramework, LanguageVersion, NullableContext, PreprocessorSymbols,
-        Assembly, Entities, Plugins, ImplementationMappings, Diagnostics, MetadataRequirements, DocumentsAnalyzed);
+        References, Assembly, Entities, Plugins, ImplementationMappings, Diagnostics, MetadataRequirements, DocumentsAnalyzed);
 
     public GenerationInputDeclarations ForInput(string sourcePath)
     {

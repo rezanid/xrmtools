@@ -137,16 +137,14 @@ public static class GenerationDeclarationAnalyzer
             var identity = compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol assembly
                 ? assembly.Identity.ToString()
                 : reference.Properties.Kind.ToString();
-            return new
-            {
-                Identity = identity,
-                reference.Properties.Kind,
-                Aliases = reference.Properties.Aliases.Order(StringComparer.Ordinal).ToArray(),
-                reference.Properties.EmbedInteropTypes
-            };
+            return new GenerationReferenceModel(
+                identity,
+                reference.Properties.Kind.ToString(),
+                reference.Properties.Aliases.Order(StringComparer.Ordinal).ToImmutableArray(),
+                reference.Properties.EmbedInteropTypes);
         }).OrderBy(reference => reference.Identity, StringComparer.Ordinal)
             .ThenBy(reference => string.Join(",", reference.Aliases), StringComparer.Ordinal)
-            .ToArray();
+            .ToImmutableArray();
         var fingerprint = ComputeFingerprint(
             targetFramework ?? "",
             languageVersion,
@@ -166,6 +164,7 @@ public static class GenerationDeclarationAnalyzer
             languageVersion,
             nullableContext,
             preprocessorSymbols,
+            references,
             assemblyModel,
             entityArray,
             pluginArray,
