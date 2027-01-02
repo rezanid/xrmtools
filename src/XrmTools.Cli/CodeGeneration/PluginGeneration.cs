@@ -854,11 +854,32 @@ public static class PluginGeneration
                     ? "InjectDependencies.Cli.sbncs" : Path.GetFileName(path);
                 if (!TryReadBundled(fallback, out content))
                     return false;
-                cache.Add(path, content);
-                return true;
             }
+            if (preferCliDependencyInclude)
+                content = ApplyCliNullableTemplateOverrides(Path.GetFileName(path), content);
             cache.Add(path, content);
             return true;
+        }
+
+        private static string ApplyCliNullableTemplateOverrides(string fileName, string content)
+        {
+            string nullableString = "{{plugintype.is_nullable_enabled ? 'string?' : 'string'}}";
+            return fileName.ToLowerInvariant() switch
+            {
+                "string.sbncs" => content.Replace("public string {{prop_name}}",
+                    $"public {nullableString} {{{{prop_name}}}}", StringComparison.Ordinal),
+                "target.sbncs" or "images.sbncs" => content
+                    .Replace("out string attribute",
+                        $"out {{{{plugintype.is_nullable_enabled ? 'string?' : 'string'}}}} attribute",
+                        StringComparison.Ordinal)
+                    .Replace("TryGet(logicalName, out var value)",
+                        "TryGet(logicalName, out var value) && value is not null", StringComparison.Ordinal),
+                "plugin_steps.sbncs" => content.Replace(
+                    "public {{image_type_name}} {{image.name}} { get => EntityOrDefault<",
+                    "public {{image_type_name}}{{if plugintype.is_nullable_enabled}}?{{end}} {{image.name}} { get => EntityOrDefault<",
+                    StringComparison.Ordinal),
+                _ => content
+            };
         }
 
         private bool TryReadBundled(string name, out string content)
