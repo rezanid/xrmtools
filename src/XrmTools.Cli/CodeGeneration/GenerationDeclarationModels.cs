@@ -72,13 +72,16 @@ public sealed record GenerationImageDeclaration(
 
 public sealed record GenerationCustomApiProperty(
     string Name,
+    string UniqueName,
     string TypeName,
+    string FullTypeName,
     string? CustomApiType,
     string? LogicalEntityName,
     bool IsOptional,
     ImmutableArray<GenerationAttributeModel> Attributes,
     string? SourcePath,
-    int SpanStart);
+    int SpanStart,
+    bool IsValueType = false);
 
 public sealed record GenerationCustomApiDeclaration(
     string UniqueName,
@@ -90,6 +93,8 @@ public sealed record GenerationCustomApiDeclaration(
     string? BoundEntityLogicalName,
     bool IsFunction,
     bool IsPrivate,
+    string? BindingType,
+    string? StepType,
     string? ExecutePrivilegeName,
     ImmutableArray<GenerationCustomApiProperty> RequestParameters,
     ImmutableArray<GenerationCustomApiProperty> ResponseProperties,
@@ -116,7 +121,9 @@ public sealed record GenerationDependencyNode(
     bool IsCycleEdge,
     string? ProvidedByProperty,
     string? ProvidedByName,
-    ImmutableArray<GenerationDependencyNode> Dependencies);
+    ImmutableArray<GenerationDependencyNode> Dependencies,
+    bool IsConstructible = false,
+    bool IsDisposable = false);
 
 public sealed record GenerationPluginDeclaration(
     string TypeName,
@@ -129,7 +136,8 @@ public sealed record GenerationPluginDeclaration(
     GenerationCustomApiDeclaration? CustomApi,
     ImmutableArray<GenerationDependencyProvider> DependencyProviders,
     GenerationDependencyNode DependencyGraph,
-    ImmutableArray<string> SourcePaths);
+    ImmutableArray<string> SourcePaths,
+    ImmutableArray<GenerationAnalysisDiagnostic> DependencyDiagnostics = default);
 
 public sealed record GenerationInputDeclarations(
     string SourcePath,

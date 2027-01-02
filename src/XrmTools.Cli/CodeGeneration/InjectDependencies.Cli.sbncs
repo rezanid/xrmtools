@@ -1,0 +1,37 @@
+{{-existing_method = plugintype.base_type_methods | find_method "CreateScope"-}}
+/// <summary>
+/// Creates the execution-local dependency scope used by generated targets and dependencies.
+/// </summary>
+protected {{existing_method ? 'override ' : '' }}IDisposable CreateScope(IServiceProvider serviceProvider)
+{
+    {{~if existing_method && existing_method.is_virtual~}}
+    var scope = (DependencyScope<{{plugintype.type_name | last_segment }}>)base.CreateScope(serviceProvider);
+    {{~else~}}
+    var scope = new DependencyScope<{{plugintype.type_name | last_segment }}>();
+    {{~end~}}
+    scope.Set<IServiceProvider>(serviceProvider);
+{{~for service in plugintype.dependency_graph.framework_services~}}
+    scope.Set<{{service.type_name}}>(({{service.type_name}})(serviceProvider.GetService(typeof({{service.type_name}}))
+        ?? throw new InvalidOperationException("Required Dataverse service '{{service.type_name}}' is unavailable.")));
+{{~end~}}
+{{~for provider in plugintype.dependency_graph.provider_captures~}}
+    var {{provider.variable_name}} = this.{{provider.property_name}};
+{{~end~}}
+{{~for construction in plugintype.dependency_graph.constructions~}}
+    var {{construction.variable_name}} = new {{construction.type_name}}({{construction.constructor_arguments | array.join ", "}})
+    {{~if construction.property_assignments.size > 0~}}
+    {
+        {{construction.property_assignments | array.join ",\n        "}}
+    }
+    {{~end~}};
+    scope.{{construction.is_disposable ? "SetAndTrack" : "Set"}}<{{construction.type_name}}>({{construction.variable_name}});
+{{~end~}}
+{{~for registration in plugintype.dependency_graph.registrations~}}
+    {{~if registration.name~}}
+    scope.Set<{{registration.type_name}}>({{'"' + (registration.name | string.escape) + '"'}}, {{registration.value_expression}});
+    {{~else~}}
+    scope.Set<{{registration.type_name}}>({{registration.value_expression}});
+    {{~end~}}
+{{~end~}}
+    return scope;
+}

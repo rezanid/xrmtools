@@ -405,9 +405,8 @@ public sealed class ProjectContextTests
         Assert.Contains("->", cycle.Message, StringComparison.Ordinal);
         var configNodes = Flatten(snapshot.Plugins[0].DependencyGraph)
             .Where(node => node.IsConfigurationValue).ToArray();
-        Assert.Equal(2, configNodes.Length);
-        Assert.Contains(configNodes, node => node.ProvidedByName == "Config");
-        Assert.Contains(configNodes, node => node.ProvidedByName == "SecureConfig");
+        Assert.Empty(configNodes);
+        Assert.Equal(2, snapshot.Diagnostics.Count(d => d.Code == "dependency.string_provider_required"));
         Assert.False(snapshot.IsComplete);
 
         static IEnumerable<GenerationDependencyNode> Flatten(GenerationDependencyNode node)

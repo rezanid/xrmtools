@@ -14,6 +14,9 @@
     <EmbeddedResource Include="..\..\XrmTools\CodeGenTemplates\*.sbncs"
         Exclude="..\..\XrmTools\CodeGenTemplates\FetchXml.sbncs;..\..\XrmTools\CodeGenTemplates\Plugin*.sbncs;..\..\XrmTools\CodeGenTemplates\Images.sbncs;..\..\XrmTools\CodeGenTemplates\InjectDependencies.sbncs;..\..\XrmTools\CodeGenTemplates\Target.sbncs"
         Link="Templates\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\XrmTools\CodeGenTemplates\Plugin*.sbncs;..\..\XrmTools\CodeGenTemplates\Images.sbncs;..\..\XrmTools\CodeGenTemplates\InjectDependencies.sbncs;..\..\XrmTools\CodeGenTemplates\Target.sbncs"
+        Link="Templates\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="InjectDependencies.Cli.sbncs" Link="Templates\InjectDependencies.Cli.sbncs" />
     <PackageReference Include="GuiLabs.Language.Xml" Version="1.2.119" />
     <!-- The separate VSIX host temporarily uses 7.1.0; remove it before public release. -->
     <PackageReference Include="Scriban" Version="7.7.0" />

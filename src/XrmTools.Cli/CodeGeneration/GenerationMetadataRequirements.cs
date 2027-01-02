@@ -166,7 +166,7 @@ public static class GenerationMetadataLoader
         DataverseSdkMessageFields.Name | DataverseSdkMessageFields.IsPrivate |
         DataverseSdkMessageFields.CustomizationLevel,
         DataverseSdkMessagePairFields.Namespace | DataverseSdkMessagePairFields.Endpoint,
-        DataverseSdkMessageRequestFields.Name,
+        DataverseSdkMessageRequestFields.Name | DataverseSdkMessageRequestFields.PrimaryObjectTypeCode,
         DataverseSdkMessageRequestParameterFields.Name | DataverseSdkMessageRequestParameterFields.Optional |
         DataverseSdkMessageRequestParameterFields.Position | DataverseSdkMessageRequestParameterFields.PublicName |
         DataverseSdkMessageRequestParameterFields.ClrParser | DataverseSdkMessageRequestParameterFields.Parser);

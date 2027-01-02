@@ -77,6 +77,8 @@ public sealed class GenerationMetadataRequirementsTests
         Assert.Equal(1, session.ApiReads);
         Assert.Equal(1, session.MessageReads);
         Assert.Equal(3, session.TableReads);
+        Assert.True(session.MessageProjection!.RequestFields.HasFlag(
+            DataverseSdkMessageRequestFields.PrimaryObjectTypeCode));
         Assert.True(session.Projections["account"].TableFields.HasFlag(DataverseTableFields.DisplayName));
         Assert.True(session.Projections["account"].TableFields.HasFlag(DataverseTableFields.Description));
         Assert.Null(session.Projections["account"].AttributeNames);
@@ -184,6 +186,7 @@ public sealed class GenerationMetadataRequirementsTests
         private int tableReads;
         public int TableReads => Volatile.Read(ref tableReads);
         public int MessageReads { get; private set; }
+        public DataverseSdkMessageProjection? MessageProjection { get; private set; }
         public int ApiReads { get; private set; }
         public bool MissingMessage { get; set; }
         public bool MissingApiMetadata { get; set; }
@@ -212,6 +215,7 @@ public sealed class GenerationMetadataRequirementsTests
         public Task<DataverseSdkMessageMetadata?> GetSdkMessageAsync(string name, DataverseSdkMessageProjection projection)
         {
             MessageReads++;
+            MessageProjection = projection;
             return Task.FromResult<DataverseSdkMessageMetadata?>(MissingMessage ? null :
                 new(null, name, false, null, null, null, null, 0,
                     [], DataverseMetadataCollectionState.Present));

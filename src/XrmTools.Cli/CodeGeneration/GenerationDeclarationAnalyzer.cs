@@ -285,9 +285,10 @@ public static class GenerationDeclarationAnalyzer
             ? null
             : ParseCustomApi(type, customApiAttribute, projectDirectory, expectedGeneratedNames, diagnostics);
 
-        var dependencyProviders = DiscoverProviders(type, projectDirectory);
+        int dependencyDiagnosticStart = diagnostics.Count;
+        var dependencyProviders = DiscoverProviders(type, projectDirectory, diagnostics);
         var graphBuilder = new DependencyGraphBuilder(
-            implementationMap, dependencyProviders, compilation, projectDirectory, expectedGeneratedNames,
+            type, implementationMap, dependencyProviders, compilation, projectDirectory, expectedGeneratedNames,
             diagnostics, cancellationToken);
         var dependencyGraph = graphBuilder.Build(type);
         var baseType = type.BaseType;
@@ -320,7 +321,10 @@ public static class GenerationDeclarationAnalyzer
             customApi,
             dependencyProviders,
             dependencyGraph,
-            sites.Select(site => site.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray());
+            sites.Select(site => site.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),
+            diagnostics.Skip(dependencyDiagnosticStart)
+                .Where(diagnostic => diagnostic.Code.StartsWith("dependency.", StringComparison.Ordinal))
+                .ToImmutableArray());
     }
 
     private static GenerationImageDeclaration ParseImage(AttributeData attribute, string projectDirectory)
@@ -411,20 +415,26 @@ public static class GenerationDeclarationAnalyzer
                     ? CustomApiRequestParameterAttributeName : CustomApiResponsePropertyAttributeName, "UniqueName");
                 string? logicalEntity = GetNamedString(propertyAttributes, isRequest
                     ? CustomApiRequestParameterAttributeName : CustomApiResponsePropertyAttributeName, "LogicalEntityName");
-                bool optional = property.NullableAnnotation == NullableAnnotation.Annotated ||
+                bool nullable = property.NullableAnnotation == NullableAnnotation.Annotated ||
                     property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } ||
-                    (GetNamedBoolean(propertyAttributes, CustomApiRequestParameterAttributeName, "IsOptional") ??
-                     HasAttribute(propertyAttributes, CustomApiRequestParameterAttributeName));
+                    property.Type is IArrayTypeSymbol { NullableAnnotation: NullableAnnotation.Annotated };
+                var requestAttribute = propertyAttributes.FirstOrDefault(a =>
+                    HasAttribute(a, CustomApiRequestParameterAttributeName));
+                bool optional = nullable || (isRequest && requestAttribute is not null &&
+                    (GetNamedBoolean(requestAttribute, "IsOptional") ?? true));
                 var propertyLocation = property.Locations.FirstOrDefault();
                 var model = new GenerationCustomApiProperty(
+                    property.Name,
                     string.IsNullOrWhiteSpace(unique) ? property.Name : unique,
                     property.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                    property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     customType,
                     logicalEntity,
                     optional,
                     propertyAttributes.Select(a => ToAttributeModel(a, projectDirectory)).ToImmutableArray(),
                     NormalizePath(projectDirectory, propertyLocation?.SourceTree?.FilePath),
-                    propertyLocation?.SourceSpan.Start ?? 0);
+                    propertyLocation?.SourceSpan.Start ?? 0,
+                    property.Type.IsValueType);
                 if (isRequest) requests.Add(model);
                 if (isResponse) responses.Add(model);
             }
@@ -441,6 +451,8 @@ public static class GenerationDeclarationAnalyzer
             GetNamedString(attribute, "BoundEntityLogicalName"),
             GetNamedBoolean(attribute, "IsFunction") ?? false,
             GetNamedBoolean(attribute, "IsPrivate") ?? false,
+            GetNamedEnumValue(attribute, "BindingType"),
+            GetNamedEnumValue(attribute, "StepType"),
             GetNamedString(attribute, "ExecutePrivilegeName"),
             requests.ToImmutable(),
             responses.ToImmutable(),
@@ -498,7 +510,8 @@ public static class GenerationDeclarationAnalyzer
 
     private static ImmutableArray<GenerationDependencyProvider> DiscoverProviders(
         INamedTypeSymbol pluginType,
-        string projectDirectory)
+        string projectDirectory,
+        List<GenerationAnalysisDiagnostic> diagnostics)
     {
         var providers = ImmutableArray.CreateBuilder<GenerationDependencyProvider>();
         var hierarchy = new Stack<INamedTypeSymbol>();
@@ -509,9 +522,21 @@ public static class GenerationDeclarationAnalyzer
             foreach (var property in type.GetMembers().OfType<IPropertySymbol>().OrderBy(GetSourcePathKey, StringComparer.Ordinal)
                          .ThenBy(GetSourceSpanStart))
             {
-                if (property.IsWriteOnly || property.Type.TypeKind is not (TypeKind.Class or TypeKind.Interface) ||
-                    !HasAttribute(property.GetAttributes(), DependencyProviderAttributeName))
+                if (!HasAttribute(property.GetAttributes(), DependencyProviderAttributeName))
                     continue;
+                bool inheritedPrivate = !SymbolEqualityComparer.Default.Equals(type, pluginType) &&
+                    (property.DeclaredAccessibility == Accessibility.Private ||
+                     property.GetMethod?.DeclaredAccessibility == Accessibility.Private);
+                if (property.IsStatic || property.IsWriteOnly || inheritedPrivate ||
+                    property.Type.TypeKind is not (TypeKind.Class or TypeKind.Interface) ||
+                    (property.Type.SpecialType != SpecialType.None &&
+                     property.Type.SpecialType != SpecialType.System_String))
+                {
+                    AddSymbolDiagnostic(diagnostics, "dependency.provider_unsupported",
+                        $"Dependency provider property '{property.ToDisplayString(TypeDisplayFormat)}' must be an accessible instance property with a class, interface, or string type.",
+                        GenerationAnalysisDiagnosticKind.UnsupportedDependency, property, projectDirectory);
+                    continue;
+                }
                 var attr = property.GetAttributes().First(a => HasAttribute(a, DependencyProviderAttributeName));
                 string? providerName = GetStringArgument(attr, 0) ?? GetNamedString(attr, "Name");
                 providers.Add(new(property.Name, property.Type.ToDisplayString(TypeDisplayFormat), providerName));
@@ -521,6 +546,7 @@ public static class GenerationDeclarationAnalyzer
     }
 
     private sealed class DependencyGraphBuilder(
+        INamedTypeSymbol pluginType,
         Dictionary<ITypeSymbol, List<INamedTypeSymbol>> implementationMap,
         ImmutableArray<GenerationDependencyProvider> providers,
         Compilation compilation,
@@ -574,13 +600,24 @@ public static class GenerationDeclarationAnalyzer
                 var dependencyAttribute = property.GetAttributes().FirstOrDefault(a => HasAttribute(a, DependencyAttributeName));
                 if (dependencyAttribute is null)
                     continue;
+                bool setterAccessible = property.SetMethod?.DeclaredAccessibility == Accessibility.Public ||
+                    (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly) &&
+                     property.SetMethod?.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal);
+                if (!isRoot && !setterAccessible)
+                    AddSymbolDiagnostic(diagnostics, "dependency.property_not_assignable",
+                        $"Dependency property '{property.ToDisplayString(TypeDisplayFormat)}' must have a public setter for generated property injection.",
+                        GenerationAnalysisDiagnosticKind.UnsupportedDependency, property, projectDirectory);
                 string? dependencyName = GetStringArgument(dependencyAttribute, 0) ?? GetNamedString(dependencyAttribute, "Name");
                 children.Add(BuildDependency(property.Type, property.Name, true, dependencyName, isRoot: false, depth + 1));
             }
 
             if (!isRoot)
             {
-                var constructor = SelectConstructor(type);
+                var constructor = SelectConstructor(type, diagnostics, projectDirectory);
+                if (constructor is null && type.InstanceConstructors.Any(candidate => !candidate.IsImplicitlyDeclared))
+                    AddSymbolDiagnostic(diagnostics, "dependency.constructor_unavailable",
+                        $"Type '{type.ToDisplayString(TypeDisplayFormat)}' has no public or project-accessible constructor for generated dependency injection.",
+                        GenerationAnalysisDiagnosticKind.UnsupportedDependency, type, projectDirectory);
                 if (constructor is not null)
                 {
                     foreach (var parameter in constructor.Parameters)
@@ -607,7 +644,9 @@ public static class GenerationDeclarationAnalyzer
                 false,
                 null,
                 null,
-                children.ToImmutable());
+                children.ToImmutable(),
+                IsDisposable: type.AllInterfaces.Any(i =>
+                    i.ToDisplayString() == "System.IDisposable"));
             completed[type] = node;
             return node;
         }
@@ -632,15 +671,6 @@ public static class GenerationDeclarationAnalyzer
                     null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
             }
 
-            if (requestedType.SpecialType == SpecialType.System_String &&
-                IsConfigurationValue(memberName, dependencyName))
-            {
-                string providerName = dependencyName ??
-                    (memberName.StartsWith("config", StringComparison.OrdinalIgnoreCase) ? "Config" : "SecureConfig");
-                return new(requestedName, requestedName, memberName, isProperty, false, true, false,
-                    providerName, providerName, ImmutableArray<GenerationDependencyNode>.Empty);
-            }
-
             var serviceProvider = compilation.GetTypeByMetadataName("System.IServiceProvider");
             if (serviceProvider is not null && SymbolEqualityComparer.Default.Equals(requestedType, serviceProvider))
                 return new(requestedName, requestedName, memberName, isProperty, true, false, false,
@@ -655,23 +685,52 @@ public static class GenerationDeclarationAnalyzer
                     null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
             }
 
-            var provider = ResolveProvider(requestedType, dependencyName);
-            var resolved = ResolveImplementation(requestedNamed, memberName);
+            var providerResult = ResolveProvider(requestedType, dependencyName);
+            if (providerResult.Ambiguous)
+                return new(requestedName, null, memberName, isProperty, false, false, false,
+                    null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
             if (requestedNamed.ContainingType is not null)
             {
+                var nestedResolved = providerResult.Provider is null
+                    ? ResolveImplementation(requestedNamed, memberName) : requestedNamed;
                 AddSymbolDiagnostic(diagnostics, "dependency.nested_type_unsupported",
                     $"Injected dependency '{memberName}' uses nested type '{requestedName}', which is not supported by plugin generation.",
                     GenerationAnalysisDiagnosticKind.UnsupportedDependency, requestedNamed, projectDirectory);
-                return new(requestedName, resolved?.ToDisplayString(TypeDisplayFormat), memberName, isProperty,
-                    false, false, false, provider?.PropertyName, dependencyName,
+                return new(requestedName, nestedResolved?.ToDisplayString(TypeDisplayFormat), memberName, isProperty,
+                    false, false, false, providerResult.Provider?.PropertyName, dependencyName,
                     ImmutableArray<GenerationDependencyNode>.Empty);
             }
 
-            if (provider is not null)
-                return new(requestedName, resolved?.ToDisplayString(TypeDisplayFormat) ?? requestedName,
-                    memberName, isProperty, false, false, false, provider.PropertyName, dependencyName,
+            if (providerResult.Provider is not null)
+                return new(requestedName, requestedName,
+                    memberName, isProperty, false, false, false, providerResult.Provider.PropertyName, dependencyName,
                     ImmutableArray<GenerationDependencyNode>.Empty);
 
+            if (requestedType.SpecialType == SpecialType.System_String)
+            {
+                AddSymbolDiagnostic(diagnostics, "dependency.string_provider_required",
+                    $"String dependency '{memberName}' must be exposed by an explicit [DependencyProvider] property. " +
+                    "Plugin constructor configuration is supplied by Dataverse and is not automatically injected into downstream services.",
+                    GenerationAnalysisDiagnosticKind.UnsupportedDependency, requestedType, projectDirectory);
+                return new(requestedName, null, memberName, isProperty, false, false, false,
+                    null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
+            }
+
+            if (requestedName.StartsWith("Microsoft.Xrm.Sdk.", StringComparison.Ordinal))
+                return new(requestedName, requestedName, memberName, isProperty, false, false, false,
+                    null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
+
+            if (requestedNamed.SpecialType != SpecialType.None || requestedNamed.IsValueType)
+            {
+                AddSymbolDiagnostic(diagnostics, "dependency.unsupported_type",
+                    $"Injected dependency '{memberName}' uses unsupported value type '{requestedName}'. " +
+                    "Expose it through a matching [DependencyProvider] property.",
+                    GenerationAnalysisDiagnosticKind.UnsupportedDependency, requestedNamed, projectDirectory);
+                return new(requestedName, null, memberName, isProperty, false, false, false,
+                    null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
+            }
+
+            var resolved = ResolveImplementation(requestedNamed, memberName);
             if (resolved is null)
                 return new(requestedName, null, memberName, isProperty, false, false, false,
                     null, dependencyName, ImmutableArray<GenerationDependencyNode>.Empty);
@@ -695,14 +754,26 @@ public static class GenerationDeclarationAnalyzer
                 MemberName = memberName,
                 IsProperty = isProperty,
                 ProvidedByProperty = null,
-                ProvidedByName = dependencyName
+                ProvidedByName = dependencyName,
+                IsConstructible = true
             };
         }
 
         private INamedTypeSymbol? ResolveImplementation(INamedTypeSymbol requestedType, string memberName)
         {
+            bool needsMapping = requestedType.TypeKind == TypeKind.Interface || requestedType.IsAbstract;
             if (!implementationMap.TryGetValue(requestedType, out var candidates) || candidates.Count == 0)
+            {
+                if (needsMapping)
+                {
+                    AddSymbolDiagnostic(diagnostics, "dependency.implementation_missing",
+                        $"Dependency '{memberName}' of type '{requestedType.ToDisplayString(TypeDisplayFormat)}' " +
+                        "has no concrete implementation. Add an implementation or a matching [DependencyProvider] property.",
+                        GenerationAnalysisDiagnosticKind.InvalidDeclaration, requestedType, projectDirectory);
+                    return null;
+                }
                 return requestedType;
+            }
             if (candidates.Count == 1)
                 return candidates[0];
             AddSymbolDiagnostic(diagnostics, "dependency.ambiguous_implementation",
@@ -713,7 +784,7 @@ public static class GenerationDeclarationAnalyzer
             return null;
         }
 
-        private GenerationDependencyProvider? ResolveProvider(ITypeSymbol type, string? name)
+        private ProviderResolution ResolveProvider(ITypeSymbol type, string? name)
         {
             var matches = providers.Where(provider =>
             {
@@ -722,15 +793,36 @@ public static class GenerationDeclarationAnalyzer
             }).ToArray();
             if (!string.IsNullOrEmpty(name))
             {
-                var exact = matches.FirstOrDefault(provider => string.Equals(provider.Name, name, StringComparison.Ordinal));
-                if (exact is not null)
-                    return exact;
+                var exact = matches.Where(provider =>
+                    string.Equals(provider.Name, name, StringComparison.Ordinal)).ToArray();
+                if (exact.Length == 1)
+                    return new(exact[0], false);
+                if (exact.Length > 1)
+                    return Ambiguous();
             }
-            return matches.FirstOrDefault(provider => provider.Name is null) ?? matches.FirstOrDefault();
+            var unnamed = matches.Where(provider => provider.Name is null).ToArray();
+            if (unnamed.Length == 1)
+                return new(unnamed[0], false);
+            if (unnamed.Length > 1 || (unnamed.Length == 0 && matches.Length > 1))
+                return Ambiguous();
+            return new(matches.Length == 1 ? matches[0] : null, false);
+
+            ProviderResolution Ambiguous()
+            {
+                AddSymbolDiagnostic(diagnostics, "dependency.provider_ambiguous",
+                    $"Dependency of type '{type.ToDisplayString(TypeDisplayFormat)}' has multiple matching " +
+                    $"[DependencyProvider] properties{(string.IsNullOrEmpty(name) ? "" : $" for name '{name}'")}: " +
+                    string.Join(", ", matches.Select(provider =>
+                        $"{provider.PropertyName}{(provider.Name is null ? "" : $" (\"{provider.Name}\")")}")
+                        .Order(StringComparer.Ordinal)) + ". Specify one unique provider name.",
+                    GenerationAnalysisDiagnosticKind.InvalidDeclaration,
+                    pluginType, projectDirectory);
+                return new(null, true);
+            }
 
             IPropertySymbol? FindProperty(string propertyName)
             {
-                for (var current = path.LastOrDefault(); current is not null; current = current.BaseType)
+                for (var current = pluginType; current is not null; current = current.BaseType)
                 {
                     var property = current.GetMembers(propertyName).OfType<IPropertySymbol>().FirstOrDefault();
                     if (property is not null)
@@ -767,10 +859,13 @@ public static class GenerationDeclarationAnalyzer
             return result;
         }
 
-        private static IMethodSymbol? SelectConstructor(INamedTypeSymbol type)
+        private IMethodSymbol? SelectConstructor(
+            INamedTypeSymbol type, List<GenerationAnalysisDiagnostic> diagnostics, string projectDirectory)
         {
             var constructors = type.InstanceConstructors
-                .Where(constructor => constructor.DeclaredAccessibility == Accessibility.Public)
+                .Where(constructor => constructor.DeclaredAccessibility == Accessibility.Public ||
+                    (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly) &&
+                     constructor.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal))
                 .OrderBy(GetSourcePathKey, StringComparer.Ordinal)
                 .ThenBy(GetSourceSpanStart)
                 .ToArray();
@@ -778,8 +873,18 @@ public static class GenerationDeclarationAnalyzer
                 return null;
             var marked = constructors.Where(constructor =>
                 HasAttribute(constructor.GetAttributes(), DependencyConstructorAttributeName)).ToArray();
+            if (marked.Length > 1)
+            {
+                AddSymbolDiagnostic(diagnostics, "dependency.constructor_ambiguous",
+                    $"Type '{type.ToDisplayString(TypeDisplayFormat)}' has multiple constructors marked [DependencyConstructor].",
+                    GenerationAnalysisDiagnosticKind.InvalidDeclaration, type, projectDirectory);
+                return null;
+            }
             return marked.Length == 1 ? marked[0] : constructors[0];
         }
+
+        private sealed record ProviderResolution(
+            GenerationDependencyProvider? Provider, bool Ambiguous);
 
         private static GenerationDependencyNode EmptyNode(
             INamedTypeSymbol type, string? memberName, bool isProperty, bool isCycleEdge) =>
@@ -882,11 +987,6 @@ public static class GenerationDeclarationAnalyzer
         }
         return properties;
     }
-
-    private static bool IsConfigurationValue(string memberName, string? dependencyName) =>
-        dependencyName?.EndsWith("config", StringComparison.OrdinalIgnoreCase) == true ||
-        memberName.StartsWith("config", StringComparison.OrdinalIgnoreCase) ||
-        memberName.StartsWith("secureconfig", StringComparison.OrdinalIgnoreCase);
 
     private static IEnumerable<INamedTypeSymbol> EnumerateNamedTypes(INamespaceSymbol root)
     {
@@ -1175,6 +1275,14 @@ public static class GenerationDeclarationAnalyzer
 
     private static bool? GetNamedBoolean(AttributeData attribute, string key) =>
         attribute.NamedArguments.FirstOrDefault(argument => argument.Key == key).Value.Value as bool?;
+
+    private static string? GetNamedEnumValue(AttributeData attribute, string key)
+    {
+        var constant = attribute.NamedArguments.FirstOrDefault(argument => argument.Key == key).Value;
+        return constant.Kind == TypedConstantKind.Enum
+            ? GetEnumConstantName(constant)
+            : constant.Value is null ? null : Convert.ToString(constant.Value, CultureInfo.InvariantCulture);
+    }
 
     private static bool? GetNamedBoolean(
         ImmutableArray<AttributeData> attributes,

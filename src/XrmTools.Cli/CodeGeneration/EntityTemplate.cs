@@ -37,6 +37,23 @@ public static class EntityTemplateResolver
             "The bundled global-choice template is missing.");
     }
 
+    public static GenerationResult<EntityTemplate> ResolvePlugin(
+        ITemplateContentSource source, string inputPath, string? configuredPath = null,
+        string? projectDirectory = null, string? solutionDirectory = null, string? fallbackPath = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
+        string?[] candidates =
+        [
+            Path.ChangeExtension(inputPath, ".sbncs"),
+            configuredPath,
+            projectDirectory is null ? null : Path.Combine(projectDirectory, "CodeGenTemplates", "Plugin.sbncs"),
+            solutionDirectory is null ? null : Path.Combine(solutionDirectory, "CodeGenTemplates", "Plugin.sbncs"),
+            fallbackPath
+        ];
+        return ResolveFrom(source, candidates, "Plugin.sbncs", "The bundled plugin template is missing.");
+    }
+
     private static GenerationResult<EntityTemplate> ResolveFrom(
         ITemplateContentSource source, IEnumerable<string?> candidates, string bundledName, string missingMessage)
     {
